@@ -1047,6 +1047,8 @@ mod tests {
             }
             assert_eq!(read, expected, "batch {}", case[0]);
         }
+        let unavail = Refusal::unavailable("pg down").into_response();
+        assert_eq!(unavail.status(), StatusCode::SERVICE_UNAVAILABLE);
         Ok(())
     }
 }

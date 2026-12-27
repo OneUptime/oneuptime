@@ -341,6 +341,10 @@ mod tests {
                 case["report"]
             );
         }
+        assert!(matches!(
+            write_error(DbError::Database("pg down".to_string())),
+            FeedStoreError::Database(ref msg) if msg == "pg down"
+        ));
         Ok(())
     }
 }

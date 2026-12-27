@@ -633,6 +633,14 @@ mod tests {
         assert_eq!(lanes_of(4, &set), [4, 4, 4, 4]);
         for (at, lane) in ProbeSchedulingLane::ALL.into_iter().enumerate() {
             assert_eq!(lanes_of(50, &[(lane.setting(), "7")])[at], 7, "{lane:?}");
+            assert!(!lane.words().is_empty());
         }
+        assert_eq!(ProbeSchedulingLane::Work.words(), "work");
+        assert_eq!(ProbeSchedulingLane::MonitorList.words(), "monitor list");
+        assert_eq!(
+            ProbeSchedulingLane::NetworkDevices.words(),
+            "network device"
+        );
+        assert_eq!(ProbeSchedulingLane::MonitorTest.words(), "monitor test");
     }
 }

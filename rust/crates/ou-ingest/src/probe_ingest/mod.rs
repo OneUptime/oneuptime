@@ -2127,6 +2127,42 @@ mod tests {
             StatusCode::OK
         );
         assert!(enqueuer.snapshot().len() >= 2);
+
+        // store_failure inside capture_request_id attaches "reference" to both 500 & 503 answers
+        let err_router = Router::new()
+            .route(
+                "/err500",
+                axum::routing::get(|| async {
+                    store_failure(&ProbeStoreError::Database(sqlx::Error::RowNotFound))
+                }),
+            )
+            .route(
+                "/err503",
+                axum::routing::get(|| async {
+                    store_failure(&ProbeStoreError::Write(
+                        ou_db_pg::DbError::ServiceUnavailable("probe db busy".to_string()),
+                    ))
+                }),
+            )
+            .layer(axum::middleware::from_fn(capture_request_id));
+        for (path, expected_status) in [
+            ("/err500", StatusCode::INTERNAL_SERVER_ERROR),
+            ("/err503", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let req = Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .header("x-request-id", "a1b2c3d4-probe-store-1234")
+                .body(Body::empty())?;
+            let resp = err_router.clone().oneshot(req).await?;
+            assert_eq!(resp.status(), expected_status);
+            let bytes = axum::body::to_bytes(resp.into_body(), 4096).await?;
+            let body: Value = serde_json::from_slice(&bytes)?;
+            assert!(
+                body.get("reference").and_then(Value::as_str).is_some(),
+                "expected error reference in {body}"
+            );
+        }
         Ok(())
     }
 }

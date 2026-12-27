@@ -1309,10 +1309,12 @@ mod tests {
     #[test]
     fn memory_evicts_oldest_at_cap() {
         let mut mem = StreamedSeriesMemory::new();
+        assert!(mem.is_empty());
         let now = now_dt();
         for idx in 0..(MAX_REMEMBERED_STREAMED_SERIES + 5) {
             mem.note(format!("series-{idx}"), 1, now);
         }
+        assert!(!mem.is_empty());
         assert_eq!(mem.len(), MAX_REMEMBERED_STREAMED_SERIES);
         assert_eq!(mem.get("series-0", now), None);
         assert_eq!(
@@ -1322,5 +1324,8 @@ mod tests {
             ),
             Some(1)
         );
+        mem.clear();
+        assert!(mem.is_empty());
+        assert_eq!(mem.len(), 0);
     }
 }

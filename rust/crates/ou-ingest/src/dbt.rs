@@ -1439,6 +1439,24 @@ mod tests {
             let order = read_dbt_node_order(raw.as_bytes());
             assert!(order.nodes.len() <= 1);
         }
+        assert!(DbtTables::default().is_empty());
+        let mut one_manifest = Map::new();
+        one_manifest.insert(
+            "nodes".to_string(),
+            json!({"model.w.orders": {"unique_id": "model.w.orders", "resource_type": "model", "name": "orders"}}),
+        );
+        assert!(!read_dbt_manifest(&one_manifest, &DbtNodeOrder::default())
+            .tables
+            .is_empty());
+
+        // js_string mirrors JavaScript String(value) for primitives, arrays, and objects
+        assert_eq!(js_string(&json!("abc")), "abc");
+        assert_eq!(js_string(&Value::Null), "null");
+        assert_eq!(js_string(&json!(true)), "true");
+        assert_eq!(js_string(&json!(42.0)), "42");
+        assert_eq!(js_string(&json!(1.25)), "1.25");
+        assert_eq!(js_string(&json!([1, null, "x", false])), "1,,x,false");
+        assert_eq!(js_string(&json!({"a": 1})), "[object Object]");
         Ok(())
     }
 }

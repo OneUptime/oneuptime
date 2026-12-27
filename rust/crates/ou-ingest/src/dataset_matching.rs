@@ -580,5 +580,6 @@ mod tests {
         let unsafe_name = serde_json::json!({ "databaseName": "a b", "host": "x@y" });
         assert_eq!(read_table_health_target(Some(&unsafe_name)), None);
         assert_eq!(read_table_health_target(Some(&Value::Null)), None);
+        assert!(DatasetCatalog::default().is_empty());
     }
 }
