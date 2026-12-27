@@ -10,18 +10,18 @@ use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::query::written_boolean;
 use ou_db_pg::typed_values::email;
 use ou_db_pg::{
-    relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
+    relation_id, unwrap_typed_wire_scalar, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
+    InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use ou_monitor_text::totp_secret::{read_stored_totp_secret, read_totp_secret};
 use ou_security::disposable_email::{self, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE};
 use ou_security::email_domain_blocklist::{self, BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -54,21 +54,76 @@ impl ModelHooks for MonitorStepLimitHooks {
     }
 }
 
+/// What a probe found when it ran a monitor test. It runs none that has one.
+const TEST_RESULT: &str = "monitorStepProbeResponse";
+
 /// `MonitorTest`: how large a test is and how many a project runs, and its probe told that it
 /// waits.
 #[derive(Clone)]
 pub(super) struct MonitorTestHooks {
-    pub(super) postgres: Option<PgPool>,
     pub(super) cache: Option<Arc<dyn HookCache>>,
 }
 
 impl std::fmt::Debug for MonitorTestHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MonitorTestHooks")
-            .field("postgres", &self.postgres.is_some())
             .field("cache", &self.cache.is_some())
             .finish()
     }
+}
+
+impl MonitorTestHooks {
+    /// Refuses `written`, of a test that is made or changed, where it has more steps than a
+    /// monitor may have, or where one of the projects in `runs` would run more tests in the
+    /// window than it may. A test that is run again counts as a new one does, and one that is
+    /// deleted goes on counting.
+    async fn assert_within_limits(
+        &self,
+        written: &PgRow,
+        runs: &BTreeMap<String, u64>,
+    ) -> Result<(), DbError> {
+        assert_monitor_step_limit(written.get("monitorSteps"))?;
+        let Some(cache) = self.cache.as_deref() else {
+            return Ok(());
+        };
+        for (project, runs) in runs {
+            let key = format!("monitor-test-runs-{}", project.to_ascii_lowercase());
+            let window = Duration::from_secs(60 * MONITOR_TEST_WINDOW_IN_MINUTES);
+            let limit = MAX_MONITOR_TESTS_PER_PROJECT_IN_WINDOW;
+            for _ in 0..*runs {
+                match cache.increment_if_below(&key, limit, window).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        return Err(DbError::TooManyRequests(format!(
+                            "This project has already run {limit} monitor tests in the last {MONITOR_TEST_WINDOW_IN_MINUTES} minutes. Wait a few minutes and try again."
+                        )));
+                    }
+                    // Without the cache, people go on testing their monitors.
+                    Err(error) => {
+                        tracing::warn!(project_id = %project, %error, "a monitor test could not be counted; it runs all the same");
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether an update by `data` may have a probe run the tests it changes: it puts them into the
+/// queue, takes their results away, or gives them to a probe.
+fn may_start_runs(data: &PgRow) -> bool {
+    data.get("isInQueue").and_then(written_boolean) == Some(true)
+        || [TEST_RESULT, "probeId", "probe"]
+            .iter()
+            .any(|column| data.contains_key(*column))
+}
+
+/// Whether `test` has no result once `data` is written to it.
+fn is_without_result(test: &PgRow, data: &PgRow) -> bool {
+    data.get(TEST_RESULT)
+        .or_else(|| test.get(TEST_RESULT))
+        .is_none_or(|result| unwrap_typed_wire_scalar(result).is_ok_and(|result| result.is_null()))
 }
 
 #[async_trait]
@@ -78,33 +133,38 @@ impl ModelHooks for MonitorTestHooks {
         _ctx: HookContext<'_>,
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        assert_monitor_step_limit(create_by.data.get("monitorSteps"))?;
-        if !create_by.props.is_root {
-            if let (Some(pool), Some(pid_str)) = (
-                self.postgres.as_ref(),
-                project_id_of(&create_by.data, &create_by.props),
-            ) {
-                if let Ok(pid) = Uuid::parse_str(&pid_str) {
-                    let cutoff =
-                        Utc::now() - ChronoDuration::minutes(MONITOR_TEST_WINDOW_IN_MINUTES);
-                    let recent_count: i64 = sqlx::query_scalar(
-                        r#"SELECT COUNT(*) FROM "MonitorTest"
-                           WHERE "projectId" = $1 AND "createdAt" >= $2 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(pid)
-                    .bind(cutoff)
-                    .fetch_one(pool)
-                    .await
-                    .map_err(|e| DbError::Database(e.to_string()))?;
-                    if recent_count >= MAX_MONITOR_TESTS_PER_PROJECT_IN_WINDOW {
-                        return Err(DbError::TooManyRequests(format!(
-                            "This project has already run {MAX_MONITOR_TESTS_PER_PROJECT_IN_WINDOW} monitor tests in the last {MONITOR_TEST_WINDOW_IN_MINUTES} minutes. Wait a few minutes and try again."
-                        )));
-                    }
+        let project = project_id_of(&create_by.data, &create_by.props)
+            .filter(|_| !create_by.props.is_root)
+            .map(|project| (project, 1));
+        self.assert_within_limits(&create_by.data, &project.into_iter().collect())
+            .await?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let mut runs = BTreeMap::new();
+        if !update_by.props.is_root && may_start_runs(&update_by.data) {
+            let select = select_of(&["_id", "projectId", TEST_RESULT]);
+            let tests = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            for test in tests {
+                if let Some(project) = test
+                    .get("projectId")
+                    .and_then(relation_id::read)
+                    .filter(|_| is_without_result(&test, &update_by.data))
+                {
+                    *runs.entry(project).or_default() += 1;
                 }
             }
         }
-        Ok(OnCreate::new(create_by))
+        self.assert_within_limits(&update_by.data, &runs).await?;
+        Ok(OnUpdate::new(update_by))
     }
 
     /// The probe asks for the test within seconds, not at its next fallback poll up to a minute
@@ -906,6 +966,54 @@ impl ModelHooks for UserEmailChangeHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_update_that_has_a_probe_run_a_test_is_told_from_one_that_does_not() {
+        let (none, some) = (json!(null), json!({"step": {"isOnline": true}}));
+        for (result, data, runs) in [
+            (&none, json!({"isInQueue": true}), true),
+            (&none, json!({"isInQueue": "true"}), true),
+            (&none, json!({"isInQueue": false}), false),
+            (&none, json!({"probeId": "p2"}), true),
+            (&none, json!({"probe": {"_id": "p2"}}), true),
+            (
+                &none,
+                json!({"testedAt": "2026-12-27T00:00:00.000Z"}),
+                false,
+            ),
+            (&none, json!({"monitorSteps": {"value": {}}}), false),
+            (&some, json!({ (TEST_RESULT): null }), true),
+            (
+                &some,
+                json!({ (TEST_RESULT): {"_type": "Name", "value": null} }),
+                true,
+            ),
+            // "JSON" is not a wire scalar envelope: Postgres stores that object, not NULL.
+            (
+                &some,
+                json!({ (TEST_RESULT): {"_type": "JSON", "value": null} }),
+                false,
+            ),
+            (&some, json!({"isInQueue": true, (TEST_RESULT): null}), true),
+            // It has its result, so no probe runs it.
+            (&some, json!({"isInQueue": true}), false),
+            (&some, json!({"probeId": "p2"}), false),
+            (
+                &none,
+                json!({"isInQueue": true, (TEST_RESULT): {"step": {}}}),
+                false,
+            ),
+        ] {
+            let row = |value: &Value| value.as_object().cloned().unwrap_or_default();
+            let (test, data) = (row(&json!({ (TEST_RESULT): result })), row(&data));
+            assert_eq!(
+                may_start_runs(&data) && is_without_result(&test, &data),
+                runs,
+                "{data:?} written to a test with the result {result}"
+            );
+        }
+    }
 
     /// Nothing but the cache bounds how often an address is emailed.
     #[tokio::test]
