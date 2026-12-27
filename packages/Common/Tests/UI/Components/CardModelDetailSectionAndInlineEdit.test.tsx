@@ -348,6 +348,52 @@ describe("CardModelDetail opt-in inline field editing", () => {
     expect(screen.queryByTestId("inline-edit-editor-name")).toBeNull();
   });
 
+  it("takes a stored secret away once its box is emptied", async () => {
+    const probe: Probe = makeProbe();
+    probe.key = "stored-key";
+    getItemMock.mockResolvedValue(probe);
+
+    render(
+      <CardModelDetail<Probe>
+        name="Probe Details"
+        cardProps={{ title: "Probe Details" }}
+        isEditable={true}
+        enableInlineEdit={true}
+        formFields={[
+          {
+            field: { key: true },
+            title: "Probe Key",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+          },
+        ]}
+        modelDetailProps={{
+          modelType: Probe,
+          id: "probe-secret-detail",
+          modelId: PROBE_ID,
+          fields: [{ field: { key: true }, title: "Probe Key" }],
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("stored-key")).toBeVisible();
+    });
+
+    fireEvent.click(screen.getByTestId("inline-edit-trigger-key"));
+    fireEvent.change(screen.getByTestId("inline-edit-input-key"), {
+      target: { value: "" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("inline-edit-save-button"));
+    });
+
+    expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    const { model } = createOrUpdateMock.mock.calls[0]![0] as { model: Probe };
+    expect(model.key).toBeNull();
+  });
+
   it("keeps the inline editor open and displays the error if saving fails", async () => {
     createOrUpdateMock.mockRejectedValueOnce(new Error("Name already taken"));
 

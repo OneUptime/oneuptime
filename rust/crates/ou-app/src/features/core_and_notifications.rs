@@ -1,6 +1,5 @@
 //! Core API, admin, identity, notifications, frontends, docs, workers, telemetry, and workflow feature-set mounts.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::docs_site_links::AppDocsSiteLinks;
@@ -20,7 +19,6 @@ use ou_base_api::{
 use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{EnvSource, FeatureSet};
-use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::PgService;
 use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
@@ -43,7 +41,7 @@ use ou_notifications::remediation_approval::{
 };
 use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
 use ou_notifications::router::{
-    notification_router, read_push_relay_server_enabled, EmailEventSecrets, NotificationRouterState,
+    notification_router, read_push_relay_server_enabled, NotificationRouterState,
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{
@@ -444,7 +442,6 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
             fallback_product_name: context.config.product_name.clone(),
         })),
         chat_ai: Some(chat_ai_answerer),
-        email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets: telephony_webhook_secrets(env),
         client_ip_resolver: ClientIpResolver::from_env(env),
         verification_code_expiry_minutes: env.parse_int(
@@ -603,82 +600,6 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
     cloud_cost_groups(context, builder, Arc::clone(&resolver));
     cloud_tags(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver, exception_ai);
-}
-
-type EmailEventSecretsRow = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
-
-/// Loads `GlobalConfig` email delivery webhook secrets (matching Node's
-/// `Notification/Config.ts::getEmailEventSecrets`, `#13848`). Propagates
-/// PostgreSQL errors so a boot-time DB outage retries instead of permanently
-/// caching empty secrets (`#14407`).
-pub(super) async fn load_email_event_secrets(
-    pool: &sqlx::PgPool,
-    env: &EnvSource,
-) -> Result<EmailEventSecrets, String> {
-    let secret = keys::encryption_secret(env);
-    let previous = env.previous_encryption_secret();
-    let row: Option<EmailEventSecretsRow> = sqlx::query_as(
-        r#"SELECT "sendgridEventWebhookVerificationKey",
-                  "mailgunWebhookSigningKey",
-                  "postmarkWebhookUsername",
-                  "postmarkWebhookPassword",
-                  "resendWebhookSigningSecret",
-                  "amazonSesEventTopicArns"
-           FROM "GlobalConfig"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(uuid::Uuid::nil())
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| {
-        tracing::error!(error = %err, "failed to load email webhook secrets from GlobalConfig");
-        format!("failed to load email webhook secrets from GlobalConfig: {err}")
-    })?;
-
-    let Some((sg, mg, pm_user, pm_pass, resend, sns_arns)) = row else {
-        return Ok(EmailEventSecrets::default());
-    };
-    let decrypt_opt = |raw: Option<String>| -> Option<String> {
-        raw.and_then(|v| {
-            let trimmed = v.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
-                decrypt_with_rotation(trimmed, &secret, previous.as_deref())
-                    .ok()
-                    .map(|d| d.trim().to_string())
-                    .filter(|d| !d.is_empty())
-            } else {
-                Some(trimmed.to_string())
-            }
-        })
-    };
-    let sns_allowed_topic_arns = sns_arns
-        .unwrap_or_default()
-        .split([',', '\n'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    Ok(EmailEventSecrets {
-        sendgrid_verification_key: decrypt_opt(sg),
-        mailgun_signing_key: decrypt_opt(mg),
-        postmark_basic_username: pm_user
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
-        postmark_basic_password: decrypt_opt(pm_pass),
-        resend_webhook_secret: decrypt_opt(resend),
-        sns_allowed_topic_arns,
-        sns_cert_pem_by_url: HashMap::new(),
-    })
 }
 
 /// What the SMS and call providers' webhooks are checked with, from the registered
@@ -1086,7 +1007,6 @@ impl RemediationApprovalPresses for BrandedRemediationApprovalPresses {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_crypto::encrypt;
     use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceType};
     use ou_db_pg::SqlxPgExecutor;
     use ou_db_pg::{InteractionProps, PgServiceConfig};
@@ -1224,52 +1144,5 @@ mod tests {
             ("BILLING_ENABLED", "true"),
             ("GOOGLE_TAG_MANAGER_ENABLED", "false"),
         ])));
-    }
-
-    #[tokio::test]
-    async fn load_email_event_secrets_reads_plaintext_encrypted_and_errors(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let dead_pool = PgPoolOptions::new()
-            .acquire_timeout(Duration::from_millis(50))
-            .connect_lazy("postgres://127.0.0.1:1/unused")?;
-        assert!(load_email_event_secrets(&dead_pool, &EnvSource::default())
-            .await
-            .is_err());
-
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
-        let secret = "email-webhook-test-secret";
-        let env = EnvSource::from_pairs([("ENCRYPTION_SECRET", secret)]);
-        sqlx::query(
-            r#"UPDATE "GlobalConfig"
-               SET "sendgridEventWebhookVerificationKey" = $1,
-                   "mailgunWebhookSigningKey" = $2,
-                   "postmarkWebhookUsername" = '  pm-user  ',
-                   "postmarkWebhookPassword" = '   ',
-                   "resendWebhookSigningSecret" = 'plain-resend',
-                   "amazonSesEventTopicArns" = E'arn:aws:sns:us-east-1:1:a, \n arn:aws:sns:us-east-1:1:b'
-               WHERE "_id" = $3"#,
-        )
-        .bind(encrypt("sg-key", secret))
-        .bind(encrypt("mg-key", secret))
-        .bind(uuid::Uuid::nil())
-        .execute(&pool)
-        .await?;
-
-        let loaded = load_email_event_secrets(&pool, &env).await?;
-        assert_eq!(loaded.sendgrid_verification_key.as_deref(), Some("sg-key"));
-        assert_eq!(loaded.mailgun_signing_key.as_deref(), Some("mg-key"));
-        assert_eq!(loaded.postmark_basic_username.as_deref(), Some("pm-user"));
-        assert_eq!(loaded.postmark_basic_password, None);
-        assert_eq!(
-            loaded.resend_webhook_secret.as_deref(),
-            Some("plain-resend")
-        );
-        assert_eq!(
-            loaded.sns_allowed_topic_arns,
-            vec!["arn:aws:sns:us-east-1:1:a", "arn:aws:sns:us-east-1:1:b"]
-        );
-        Ok(())
     }
 }

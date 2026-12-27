@@ -288,7 +288,9 @@ const InlineEditableField: <TBaseModel extends BaseModel>(
         ).toLowerCase();
       }
 
-      clearBlankColumnValues(valuesToSend, tempModel);
+      clearBlankColumnValues(valuesToSend, tempModel, {
+        [props.fieldKey]: rawValue,
+      });
 
       const columnMetadata: TableColumnMetadata | undefined =
         tempModel.hasColumn(props.fieldKey)

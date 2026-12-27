@@ -318,7 +318,6 @@ impl Parts {
             otlp: None,
             rum_metrics: None,
             mcp_broadcaster: None,
-            email_event_secrets: Default::default(),
             log_levels: &self.log_levels,
             migrations: None,
             incoming_request_stores: None,

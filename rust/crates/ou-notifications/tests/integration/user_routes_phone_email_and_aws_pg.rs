@@ -55,9 +55,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::{PgEmailStore, GLOBAL_CONFIG_ID};
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::ExpoPushClient;
-use ou_notifications::router::{
-    is_valid_aws_sns_cert_url, EmailEventSecrets, NotificationRouterState,
-};
+use ou_notifications::router::NotificationRouterState;
 use ou_notifications::team_invitation_email::{
     send_team_member_invitation, InvitationAction, InvitationInviter, TeamInvitationEmail,
 };
@@ -1071,7 +1069,7 @@ async fn email_events_senders_and_settings_end_to_end() -> TestResult {
     let project_id = Uuid::new_v4();
     insert_project(&pool, project_id, "Email Events Proj").await?;
 
-    // 1) Seed GlobalConfig with Mailgun, Postmark, and Resend event secrets to test merge_email_event_secrets!
+    // 1) What the mail services' events are checked with is saved.
     let rng = SystemRandom::new();
     let sg_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)?;
     let sg_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, sg_pkcs8.as_ref())?;
@@ -1145,13 +1143,6 @@ async fn email_events_senders_and_settings_end_to_end() -> TestResult {
             .status,
         StatusCode::FORBIDDEN
     );
-    assert!(is_valid_aws_sns_cert_url(
-        "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-123.pem"
-    ));
-    assert!(!is_valid_aws_sns_cert_url(
-        "https://sns.us-east-1.amazonaws.com/not-a-cert.txt"
-    ));
-    assert!(!is_valid_aws_sns_cert_url("http://evil.example/a.pem"));
 
     // SendGrid signed events (delivered + bounce + spamreport, plus duplicate deduped)
     let sg_ts = Utc::now().timestamp().to_string();
@@ -1251,10 +1242,6 @@ async fn email_events_senders_and_settings_end_to_end() -> TestResult {
         let valkey_app = router(
             NotificationRouterState {
                 cache: Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>),
-                email_event_secrets: EmailEventSecrets {
-                    resend_webhook_secret: Some(resend_secret.clone()),
-                    ..EmailEventSecrets::default()
-                },
                 ..NotificationRouterState::default()
             }
             .with_pg_stores(pool.clone(), Arc::clone(&service), None),
