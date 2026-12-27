@@ -1,9 +1,16 @@
 //! Episode member feed hooks (`IncidentEpisodeMember`, `AlertEpisodeMember`) and episode sync.
 
 use super::*;
+use crate::grouping::{
+    add_refusal, episode_in_the_way, mark_first_membership, membership_lock_key, rejoin_refusal,
+};
+use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::writes_with_record::WritesWithRecord;
+use ou_model_hooks::record_entries::display_number;
+use ou_model_hooks::service_references::find_as_caller;
 use ou_schema_ir::PgTableDescriptor;
+use sqlx::PgExecutor;
 
 // ============================================================================
 // Episode Member Feed Hooks (`IncidentEpisodeMember`, `AlertEpisodeMember`)
@@ -23,6 +30,53 @@ impl EpisodeMemberFeedHooks {
         } else {
             ("alertEpisodeId", "alertId")
         }
+    }
+
+    /// The record and the episode that a create names. None for a create that does not name both,
+    /// and for a server without a pool.
+    fn joining(&self, create_by: &CreateBy) -> Option<(&PgPool, Joining)> {
+        let (ep_col, rec_col) = self.columns();
+        let named = |column: &str| Uuid::parse_str(&id_of(&create_by.data, column)).ok();
+        let project = project_of(&create_by.data, create_by.props.tenant_id.as_deref())?;
+        let kind = if self.is_incident {
+            EpisodeKind::Incident
+        } else {
+            EpisodeKind::Alert
+        };
+        let record_id = named(rec_col)?;
+        let joining = Joining {
+            kind,
+            project_id: Uuid::parse_str(&project).ok()?,
+            episode_id: named(ep_col)?,
+            record_id,
+            lock_key: membership_lock_key(kind, record_id),
+        };
+        Some((self.postgres.as_ref()?, joining))
+    }
+
+    /// Why a create is refused, if it is: its record is in the episode already, or in another one
+    /// while the project allows one for each. That one is named where the caller may read it.
+    async fn refusal(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &CreateBy,
+    ) -> Result<Option<String>, DbError> {
+        let Some((pool, joining)) = self.joining(create_by) else {
+            return Ok(None);
+        };
+        let Some(holder) = joining.episode_in_the_way(pool).await? else {
+            return Ok(None);
+        };
+        let (episodes, records, number) = if self.is_incident {
+            ("IncidentEpisode", "Incident", "incidentNumber")
+        } else {
+            ("AlertEpisode", "Alert", "alertNumber")
+        };
+        let root = InteractionProps::root();
+        let record = number_of(ctx, (records, number), joining.record_id, &root).await?;
+        let episode = (episodes, "episodeNumber");
+        let episode = number_of(ctx, episode, holder, &create_by.props).await?;
+        Ok(Some(joining.refusal(holder, &record, &episode)))
     }
 
     /// The episode as its channels know it.
@@ -309,30 +363,100 @@ pub(super) async fn count_episode_records(
     Ok((count_i32, changed))
 }
 
-/// Counts the records of an episode in the transaction that adds one to it.
+/// The number that the row `id` of a table is called by, empty where `props` may not read it.
+async fn number_of(
+    ctx: HookContext<'_>,
+    (table, column): (&str, &str),
+    id: Uuid,
+    props: &InteractionProps,
+) -> Result<String, DbError> {
+    let prefixed = format!("{column}WithPrefix");
+    let columns = [column, prefixed.as_str()];
+    let row = find_as_caller(ctx.service, table, &id.to_string(), &columns, props).await?;
+    Ok(row
+        .map(|row| display_number(&row, column))
+        .unwrap_or_default())
+}
+
+/// A record on its way into an episode, decided and written under the lock of its memberships
+/// ([`membership_lock_key`]): of two adds of one record made at the same moment, the second waits
+/// for the first and is then decided as any later one.
 #[derive(Debug)]
-struct CountedWithRecord {
-    is_incident: bool,
+struct Joining {
+    kind: EpisodeKind,
     project_id: Uuid,
     episode_id: Uuid,
+    record_id: Uuid,
+    lock_key: String,
+}
+
+impl Joining {
+    /// The episode that keeps the record out of this one, read through `executor`.
+    async fn episode_in_the_way(
+        &self,
+        executor: impl PgExecutor<'_>,
+    ) -> Result<Option<Uuid>, DbError> {
+        let record = (self.project_id, self.record_id);
+        episode_in_the_way(executor, self.kind, record, Some(self.episode_id))
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))
+    }
+
+    /// Why the record does not join while it is in the episode `holder`. Both are named by their
+    /// numbers, which are empty for one that is not named.
+    fn refusal(&self, holder: Uuid, record: &str, episode: &str) -> String {
+        if holder == self.episode_id {
+            rejoin_refusal(self.kind)
+        } else {
+            add_refusal(self.kind, record, episode)
+        }
+    }
 }
 
 #[async_trait]
-impl WritesWithRecord for CountedWithRecord {
+impl CreateLimit for Joining {
+    fn lock_key(&self) -> &str {
+        &self.lock_key
+    }
+
+    /// Refuses as a taken value, which [`EpisodeMemberFeedHooks::word_lost_create`] words again
+    /// with the names the caller may read.
+    async fn check(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        let Some(holder) = self.episode_in_the_way(connection).await? else {
+            return Ok(());
+        };
+        Err(DbError::ValueTaken {
+            message: self.refusal(holder, "", ""),
+            key_columns: Vec::new(),
+            constraint: None,
+            field: None,
+            taken_by: None,
+        })
+    }
+}
+
+#[async_trait]
+impl WritesWithRecord for Joining {
     fn columns(&self) -> &'static [&'static str] {
         &["_id"]
     }
 
+    /// Says whether the membership is the record's first, and counts the episode's records.
     async fn write(
         &self,
         connection: &mut PgConnection,
         _before: &PgRow,
         _after: &PgRow,
     ) -> Result<(), DbError> {
-        let episode = (self.project_id, self.episode_id);
-        count_episode_records(connection, self.is_incident, episode, true)
+        let failed = |error: sqlx::Error| DbError::Database(error.to_string());
+        mark_first_membership(connection, self.kind, self.record_id, self.episode_id)
             .await
-            .map_err(|error| DbError::Database(error.to_string()))?;
+            .map_err(failed)?;
+        let is_incident = self.kind == EpisodeKind::Incident;
+        let episode = (self.project_id, self.episode_id);
+        count_episode_records(connection, is_incident, episode, true)
+            .await
+            .map_err(failed)?;
         Ok(())
     }
 }
@@ -626,27 +750,9 @@ pub(crate) async fn sync_episode_after_member_change(
 impl ModelHooks for EpisodeMemberFeedHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let (ep_col, rec_col, member_table, limit_col, noun) = if self.is_incident {
-            (
-                "incidentEpisodeId",
-                "incidentId",
-                "IncidentEpisodeMember",
-                "limitIncidentsToOneEpisode",
-                "incident",
-            )
-        } else {
-            (
-                "alertEpisodeId",
-                "alertId",
-                "AlertEpisodeMember",
-                "limitAlertsToOneEpisode",
-                "alert",
-            )
-        };
-
         if !is_set(&create_by.data, "addedAt") {
             create_by
                 .data
@@ -659,73 +765,23 @@ impl ModelHooks for EpisodeMemberFeedHooks {
                     .insert("addedByUserId".to_string(), Value::String(uid.clone()));
             }
         }
-
-        let ep_id = id_of(&create_by.data, ep_col);
-        let rec_id = id_of(&create_by.data, rec_col);
-        let project_id =
-            project_of(&create_by.data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
-
-        if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid), Ok(rec_uuid)) = (
-            self.postgres.as_ref(),
-            Uuid::parse_str(&project_id),
-            Uuid::parse_str(&ep_id),
-            Uuid::parse_str(&rec_id),
-        ) {
-            let dup: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "{member_table}"
-                       WHERE "{ep_col}" = $1
-                         AND "{rec_col}" = $2
-                         AND "deletedAt" IS NULL
-                   )"#
-            )))
-            .bind(ep_uuid)
-            .bind(rec_uuid)
-            .fetch_one(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            if dup {
-                return refuse(format!("This {noun} is already a member of this episode."));
-            }
-
-            let in_other: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "{member_table}"
-                       WHERE "{rec_col}" = $1
-                         AND "{ep_col}" <> $2
-                         AND "deletedAt" IS NULL
-                   )"#
-            )))
-            .bind(rec_uuid)
-            .bind(ep_uuid)
-            .fetch_one(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-
-            let limit_one: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                r#"SELECT COALESCE("{limit_col}", FALSE)
-                   FROM "Project"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-            )))
-            .bind(proj_uuid)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?
-            .unwrap_or(false);
-            if limit_one && in_other {
-                return refuse(format!(
-                    "This {noun} is already in another episode, and this project allows each {noun} in only one episode."
-                ));
-            }
-
-            if !is_set(&create_by.data, "isFirstMembership") {
-                create_by
-                    .data
-                    .insert("isFirstMembership".to_string(), Value::Bool(!in_other));
-            }
+        match self.refusal(ctx, &create_by).await? {
+            Some(refusal) => refuse(refusal),
+            None => Ok(OnCreate::new(create_by)),
         }
+    }
 
-        Ok(OnCreate::new(create_by))
+    /// An add that came second is refused as any later one.
+    async fn word_lost_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &CreateBy,
+        refusal: DbError,
+    ) -> DbError {
+        match self.refusal(ctx, create_by).await {
+            Ok(Some(words)) => DbError::BadData(words),
+            _ => refusal,
+        }
     }
 
     /// The record names the episode, and the episode counts the record, in the transaction that
@@ -737,29 +793,19 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
         let create_by = &mut on_create.create_by;
-        let (ep_col, rec_col) = self.columns();
-        let project_id =
-            project_of(&create_by.data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
-        let (Some(_), Ok(proj_uuid), Ok(ep_uuid), Ok(rec_uuid)) = (
-            self.postgres.as_ref(),
-            Uuid::parse_str(&project_id),
-            Uuid::parse_str(&id_of(&create_by.data, ep_col)),
-            Uuid::parse_str(&id_of(&create_by.data, rec_col)),
-        ) else {
+        let Some((_, joining)) = self.joining(create_by) else {
             return Ok(());
         };
-        create_by.writes.push(Arc::new(CountedWithRecord {
-            is_incident: self.is_incident,
-            project_id: proj_uuid,
-            episode_id: ep_uuid,
-        }));
         on_create.updates.extend(record_episode_pointer(
             self.is_incident,
-            &project_id,
-            rec_uuid,
-            Some(ep_uuid),
+            &joining.project_id.to_string(),
+            joining.record_id,
+            Some(joining.episode_id),
             &create_by.props,
         ));
+        let joining = Arc::new(joining);
+        create_by.limits.push(joining.clone());
+        create_by.writes.push(joining);
         Ok(())
     }
 

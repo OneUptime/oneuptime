@@ -1,8 +1,8 @@
 //! What an episode that a grouping rule opens is called, and its description (#18518): by the
-//! rule's templates and the first of its records. The engines ask here as they open one, and so
-//! does the preview of who is told, which is matched against the same title.
+//! rule's templates and the first of its records. The engine asks here as it opens one, and so does
+//! the preview of who is told, which is matched against the same title.
 
-use super::{GroupableRecord, EPISODE_TITLE_MAX_LENGTH};
+use super::EPISODE_TITLE_MAX_LENGTH;
 use crate::state::EpisodeKind;
 use ou_markdown::fit::fit_text_to_length;
 
@@ -29,19 +29,6 @@ pub struct NamedAfter<'a> {
     pub monitor_name: &'a str,
     /// The name of its severity.
     pub severity_name: &'a str,
-}
-
-impl<'a> From<&'a GroupableRecord> for NamedAfter<'a> {
-    fn from(record: &'a GroupableRecord) -> Self {
-        Self {
-            kind: record.kind,
-            title: &record.title,
-            description: record.description.as_deref().unwrap_or_default(),
-            is_private: record.is_private,
-            monitor_name: record.monitor_name.as_deref().unwrap_or_default(),
-            severity_name: record.severity_name.as_deref().unwrap_or_default(),
-        }
-    }
 }
 
 /// What a grouping rule says of the episodes it opens.

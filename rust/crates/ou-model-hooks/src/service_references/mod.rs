@@ -692,16 +692,17 @@ pub(crate) async fn find_one(
     Ok(rows.into_iter().next())
 }
 
-/// Node's `CallerVisibleRead.find`: the record as the caller may read it, none when the
-/// permission layer refuses it.
-async fn find_as_caller(
+/// Node's `CallerVisibleRead.find`: `columns` of the record as the caller may read it, none when
+/// the permission layer refuses it.
+pub async fn find_as_caller(
     service: &PgService,
     target: &str,
     id: &str,
+    columns: &[&str],
     props: &InteractionProps,
 ) -> Result<Option<PgRow>, DbError> {
     let query = json!({ "_id": id });
-    match find_one(service, target, query, &["_id", "projectId"], props).await {
+    match find_one(service, target, query, columns, props).await {
         Ok(row) => Ok(row),
         Err(
             DbError::NotAuthorized(_)
@@ -891,7 +892,7 @@ async fn check_readable_by_caller(
     props: &InteractionProps,
     refusal: &str,
 ) -> Result<(), DbError> {
-    let record = find_as_caller(service, target, id, props).await?;
+    let record = find_as_caller(service, target, id, &["_id", "projectId"], props).await?;
     let project = normalize(project);
     if record.is_some_and(|record| row_text(&record, "projectId").map(normalize) == Some(project)) {
         return Ok(());
