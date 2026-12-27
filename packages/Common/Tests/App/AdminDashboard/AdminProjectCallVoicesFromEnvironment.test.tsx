@@ -9,6 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { computeAccessibleDescription } from "dom-accessibility-api";
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
 import path from "path";
@@ -127,17 +128,19 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
+import {
+  CALL_VOICE,
+  PROJECT_CALL_VOICES,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Utils/SetByEnvironment";
 import ServerTwilioEnvironment, {
-  SERVER_TWILIO_CALL_VOICE_VARIABLE,
   SERVER_TWILIO_ENVIRONMENT_ROUTE,
-  SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE,
-  ServerTwilioEnvironmentAnswer,
-  ServerTwilioEnvironmentVariable,
 } from "../../../Types/CallAndSMS/ServerTwilioEnvironment";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import API from "../../../UI/Utils/API/API";
+import { withoutIsolates } from "../../../UI/Utils/CodeReadsAsWritten";
 import UserUtil from "../../../UI/Utils/User";
+import { answerSendingEnvironmentAs } from "../../Helpers/SendingEnvironmentAnswers";
 
 const WAIT_FOR_TIMEOUT: number = 20000;
 
@@ -164,7 +167,11 @@ function readLocale(language: string): Locale {
 
 const ENGLISH: Locale = readLocale("en");
 
-const VARIABLE: string = SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE;
+const VARIABLE: string = PROJECT_CALL_VOICES.variable;
+
+// The card's description, and why its switch is locked, while the variable is the switch.
+const SET_BY: string =
+  "Set by GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE in config.env (twilio.letProjectsChooseCallVoice in the Helm chart's values). Change it there and restart OneUptime.";
 
 // The server's row, as the page's cards read it, per test.
 let savedRow: Record<string, unknown>;
@@ -190,31 +197,14 @@ async function answerGetItem(options: unknown): Promise<unknown> {
   return item;
 }
 
-// The answer the server gives for these variables, on a self-hosted server, as it sends it.
-function answerFor(
-  values: Record<string, string>,
-): () => Promise<HTTPResponse<JSONObject>> {
-  const answer: ServerTwilioEnvironmentAnswer =
-    ServerTwilioEnvironment.toAnswer(
-      ServerTwilioEnvironment.read(values),
-      ServerTwilioEnvironment.readCallVoice(values),
-      ServerTwilioEnvironment.readLetProjectsChooseCallVoice(values, {
-        isBillingEnabled: false,
-      }),
-    );
-
-  return async (): Promise<HTTPResponse<JSONObject>> => {
-    return new HTTPResponse<JSONObject>(
-      200,
-      JSON.parse(JSON.stringify(answer)) as JSONObject,
-      {},
-    );
-  };
+// What the server answers in the case of this name, one its own test holds it to.
+function answerAs(name: string): () => Promise<HTTPResponse<JSONObject>> {
+  return answerSendingEnvironmentAs("twilio", name);
 }
 
-function switchVariable(value: string): Record<string, string> {
-  return { [VARIABLE]: value };
-}
+const ON: string = "a voice, and projects that choose theirs";
+const OFF: string = "projects that do not choose theirs";
+const NEITHER: string = "a voice that is none, and a switch that is neither";
 
 async function settle(): Promise<void> {
   for (let index: number = 0; index < 20; index++) {
@@ -277,7 +267,7 @@ beforeEach(() => {
   // Everyone in the admin dashboard is a master admin.
   getJestSpyOn(UserUtil, "isMasterAdmin").mockReturnValue(true);
 
-  environmentAnswer = answerFor({});
+  environmentAnswer = answerAs("nothing is set");
 
   getJestSpyOn(API, "fetch").mockImplementation(
     async (options: unknown): Promise<unknown> => {
@@ -300,7 +290,7 @@ afterEach(() => {
 
 describe("set to true", () => {
   test("the card says the variable sets it, and where to change it, in place of its description", async () => {
-    environmentAnswer = answerFor(switchVariable("true"));
+    environmentAnswer = answerAs(ON);
 
     await renderPage();
     await theSwitch();
@@ -310,18 +300,17 @@ describe("set to true", () => {
     expect(
       within(card).getByText(PROJECT_CALL_VOICES_COPY.cardTitle),
     ).toBeVisible();
-    expect(
-      within(card).getByText(PROJECT_CALL_VOICES_COPY.environmentDescription),
-    ).toBeVisible();
-    expect(card).toHaveTextContent(VARIABLE);
-    expect(card).toHaveTextContent("twilio.letProjectsChooseCallVoice");
+    // The locked switch says it too, to a screen reader.
+    expect(within(card).getByTestId("card-description")).toHaveTextContent(
+      SET_BY,
+    );
     expect(card).not.toHaveTextContent(
       PROJECT_CALL_VOICES_COPY.cardDescription,
     );
   });
 
   test("the switch is on - though the saved one is off - and locked, saying why to a screen reader", async () => {
-    environmentAnswer = answerFor(switchVariable("true"));
+    environmentAnswer = answerAs(ON);
 
     await renderPage();
 
@@ -330,9 +319,7 @@ describe("set to true", () => {
     expect(toggle).toBeChecked();
     expect(toggle).toHaveAttribute("aria-disabled", "true");
     expect(toggle).toHaveAccessibleDescription(
-      new RegExp(
-        escapeRegExp(PROJECT_CALL_VOICES_COPY.environmentLockedReason),
-      ),
+      new RegExp(escapeRegExp(SET_BY)),
     );
     expect(environmentCard()).toHaveTextContent(
       PROJECT_CALL_VOICES_COPY.switchOnDescription,
@@ -340,7 +327,7 @@ describe("set to true", () => {
   });
 
   test("pressing it changes nothing, and saves nothing: the variable is the switch", async () => {
-    environmentAnswer = answerFor(switchVariable("true"));
+    environmentAnswer = answerAs(ON);
 
     await renderPage();
 
@@ -354,7 +341,7 @@ describe("set to true", () => {
   });
 
   test("the switch is never read from the saved row: no switch of the row's is drawn", async () => {
-    environmentAnswer = answerFor(switchVariable("true"));
+    environmentAnswer = answerAs(ON);
 
     await renderPage();
     await theSwitch();
@@ -374,7 +361,7 @@ describe("set to true", () => {
   });
 
   test("still says what the voices cost the account", async () => {
-    environmentAnswer = answerFor(switchVariable("true"));
+    environmentAnswer = answerAs(ON);
 
     await renderPage();
     await theSwitch();
@@ -397,7 +384,7 @@ describe("set to true", () => {
 describe("set to false", () => {
   test("off - though the saved switch is on - locked, saying what off means", async () => {
     savedRow = { letProjectsChooseCallVoice: true };
-    environmentAnswer = answerFor(switchVariable("FALSE"));
+    environmentAnswer = answerAs(OFF);
 
     await renderPage();
 
@@ -417,7 +404,7 @@ describe("set to false", () => {
 describe("set to neither true nor false", () => {
   test("what is wrong is said above the switch, by the variable's name, in a line of its own direction - and the switch is off, locked", async () => {
     savedRow = { letProjectsChooseCallVoice: true };
-    environmentAnswer = answerFor(switchVariable("yes"));
+    environmentAnswer = answerAs(NEITHER);
 
     await renderPage();
 
@@ -448,14 +435,9 @@ describe("set to neither true nor false", () => {
 
 describe("beside the account's and the voice's variables", () => {
   test("each card shows what its own variable sets", async () => {
-    environmentAnswer = answerFor({
-      [ServerTwilioEnvironmentVariable.AccountSid]:
-        "AC22222222222222222222222222222222",
-      [ServerTwilioEnvironmentVariable.AuthToken]: "token-sentinel-11462",
-      [ServerTwilioEnvironmentVariable.PrimaryPhoneNumber]: "+14155550100",
-      [SERVER_TWILIO_CALL_VOICE_VARIABLE]: "Polly.Brian-Neural",
-      [VARIABLE]: "true",
-    });
+    environmentAnswer = answerAs(
+      "an account, its voice, and projects that choose theirs",
+    );
 
     await renderPage();
 
@@ -463,8 +445,7 @@ describe("beside the account's and the voice's variables", () => {
 
     expect(toggle).toBeChecked();
     expect(toggle).toHaveAttribute("aria-disabled", "true");
-    expect(document.body).toHaveTextContent(SERVER_TWILIO_CALL_VOICE_VARIABLE);
-    expect(document.body).not.toHaveTextContent("token-sentinel-11462");
+    expect(document.body).toHaveTextContent(CALL_VOICE.variable);
   });
 });
 
@@ -488,9 +469,7 @@ describe("not set by it", () => {
   });
 
   test("the voice's variable alone leaves the switch to flip", async () => {
-    environmentAnswer = answerFor({
-      [SERVER_TWILIO_CALL_VOICE_VARIABLE]: "Polly.Matthew-Neural",
-    });
+    environmentAnswer = answerAs("a voice alone");
 
     await renderPage();
 
@@ -597,81 +576,45 @@ describe("in the reader's language", () => {
         return word as string;
       };
 
-      environmentAnswer = answerFor(switchVariable("true"));
+      environmentAnswer = answerAs(ON);
 
       await renderPage(language);
 
       const toggle: HTMLElement = await theSwitch(
         wordOf(PROJECT_CALL_VOICES_COPY.switchTitle),
       );
+      // The sentence that every such card says (AdminSetByEnvironment).
+      const setBy: string = wordOf(
+        "Set by {{variable}} in config.env ({{helmValue}} in the Helm chart's values). Change it there and restart OneUptime.",
+      )
+        .replace("{{variable}}", VARIABLE)
+        .replace("{{helmValue}}", PROJECT_CALL_VOICES.helmValue);
 
-      expect(environmentCard()).toHaveTextContent(
-        wordOf(PROJECT_CALL_VOICES_COPY.environmentDescription),
-      );
-      expect(toggle).toHaveAccessibleDescription(
-        new RegExp(
-          escapeRegExp(
-            wordOf(PROJECT_CALL_VOICES_COPY.environmentLockedReason),
-          ),
-        ),
-      );
-      // The variable's name and the Helm value as they are written, in every language.
-      expect(environmentCard()).toHaveTextContent(VARIABLE);
-      expect(environmentCard()).toHaveTextContent(
-        "twilio.letProjectsChooseCallVoice",
+      expect(
+        withoutIsolates(environmentCard().textContent as string),
+      ).toContain(setBy);
+      expect(withoutIsolates(computeAccessibleDescription(toggle))).toContain(
+        setBy,
       );
     },
   );
 
-  test("every language words the three new sentences, keeping the variable's name and the Helm value", () => {
+  test("every language words what is wrong with the variable", () => {
     for (const language of fs
       .readdirSync(LOCALES_DIR)
       .filter((file: string): boolean => {
-        return file.endsWith(".json");
+        return file.endsWith(".json") && file !== "en.json";
       })
       .map((file: string): string => {
         return file.replace(/\.json$/, "");
       })) {
-      const locale: Locale = readLocale(language);
+      const key: string = PROJECT_CALL_VOICES_COPY.environmentProblemTitle;
+      const word: unknown = readLocale(language)[key];
 
-      for (const key of [
-        PROJECT_CALL_VOICES_COPY.environmentDescription,
-        PROJECT_CALL_VOICES_COPY.environmentLockedReason,
-        PROJECT_CALL_VOICES_COPY.environmentProblemTitle,
-      ]) {
-        const word: unknown = locale[key];
-
-        expect({ language, key, worded: typeof word === "string" }).toEqual({
-          language,
-          key,
-          worded: true,
-        });
-
-        if (language !== "en") {
-          expect({ language, key, translated: word !== key }).toEqual({
-            language,
-            key,
-            translated: true,
-          });
-        }
-      }
-
-      const description: string = locale[
-        PROJECT_CALL_VOICES_COPY.environmentDescription
-      ] as string;
-
-      expect([language, description.includes(VARIABLE)]).toEqual([
+      expect({
         language,
-        true,
-      ]);
-      expect([
-        language,
-        description.includes("twilio.letProjectsChooseCallVoice"),
-      ]).toEqual([language, true]);
-      expect([language, description.includes("config.env")]).toEqual([
-        language,
-        true,
-      ]);
+        worded: typeof word === "string" && word !== key,
+      }).toEqual({ language, worded: true });
     }
   });
 });

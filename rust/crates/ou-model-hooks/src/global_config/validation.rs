@@ -2,9 +2,9 @@
 //! validation for `GlobalConfigHooks`.
 
 use super::hooks::touches_any;
+use super::overridden::assert_not_set_by_environment;
 use super::*;
 use crate::js;
-use ou_config::EnvSource;
 use ou_db_pg::{DbError, HookContext, InteractionProps, PgRow};
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
 use rand::Rng;
@@ -118,54 +118,6 @@ pub(super) fn validate_choice_log_retentions(data: &mut PgRow) -> Result<(), DbE
                 format_choices_list(rule.choices)
             )));
         }
-    }
-    Ok(())
-}
-
-pub(super) fn assert_not_set_by_environment(
-    data: &PgRow,
-    props: &InteractionProps,
-    is_billing_enabled: bool,
-) -> Result<(), DbError> {
-    if props.is_root {
-        return Ok(());
-    }
-    // The variables as the process holds them, as Node read `process.env`. None of the four is
-    // read from a `*_FILE` secret, so a secret file that cannot be read never hides them.
-    let env = EnvSource::from_os_pairs(std::env::vars_os());
-
-    if touches_any(data, TWILIO_ACCOUNT_COLUMNS)
-        && env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_some()
-    {
-        return Err(DbError::BadData(
-            "This server's Twilio account is set by environment variables (GLOBAL_TWILIO_ACCOUNT_SID and the other GLOBAL_TWILIO_ variables), so it cannot be changed in the Admin Dashboard. Change those variables - twilio in the Helm chart's values, or config.env with Docker Compose - and restart OneUptime.".to_string(),
-        ));
-    }
-    if data.contains_key("twilioCallVoice")
-        && env.get_non_empty("GLOBAL_TWILIO_CALL_VOICE").is_some()
-    {
-        return Err(DbError::BadData(
-            "This server's call voice is set by the GLOBAL_TWILIO_CALL_VOICE environment variable, so it cannot be changed in the Admin Dashboard. Change it - twilio.callVoice in the Helm chart's values, or config.env with Docker Compose - and restart OneUptime.".to_string(),
-        ));
-    }
-    // On a server that bills its projects the variable is never the switch
-    // (`readLetProjectsChooseCallVoice`): a write of it is the write's own to answer.
-    if data.contains_key("letProjectsChooseCallVoice")
-        && !is_billing_enabled
-        && env
-            .get_non_empty("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE")
-            .is_some()
-    {
-        return Err(DbError::BadData(
-            "Whether projects choose their call voice is set by the GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE environment variable on this server, so it cannot be changed in the Admin Dashboard. Change it - twilio.letProjectsChooseCallVoice in the Helm chart's values, or config.env with Docker Compose - and restart OneUptime.".to_string(),
-        ));
-    }
-    if touches_any(data, EMAIL_SETTINGS_COLUMNS)
-        && env.get_non_empty("GLOBAL_EMAIL_SERVER_TYPE").is_some()
-    {
-        return Err(DbError::BadData(
-            "This server's email settings are set by environment variables (GLOBAL_EMAIL_SERVER_TYPE and the other GLOBAL_EMAIL_ variables), so they cannot be changed in the Admin Dashboard. Change those variables - email in the Helm chart's values, or config.env with Docker Compose - and restart OneUptime.".to_string(),
-        ));
     }
     Ok(())
 }

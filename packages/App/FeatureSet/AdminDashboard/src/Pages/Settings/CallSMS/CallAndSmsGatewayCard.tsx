@@ -1,3 +1,5 @@
+import { CALL_PROVIDER, SMS_PROVIDER } from "../../../Utils/SetByEnvironment";
+import { UseServerTwilioEnvironmentResult } from "./ServerTwilioEnvironmentCard";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
@@ -9,17 +11,21 @@ import CallAndSmsProviders, {
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { translationKey } from "Common/Types/Translator";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Card from "Common/UI/Components/Card/Card";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
+import { joinSentences } from "Common/UI/Utils/SentenceSeparator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
@@ -44,6 +50,11 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
  * with one name, and on a server that sends through Twilio it only said it
  * had nothing to try (#7029). Now it says what it checks, and is offered
  * only while the server sends through its gateway.
+ *
+ * What GLOBAL_SMS_PROVIDER names is what SMS go out through, and what
+ * GLOBAL_CALL_PROVIDER names is what calls do (#20647): with one of them set
+ * the card says that it counts for the other alone, and with both, which
+ * leave it nothing to count for, it is not drawn.
  */
 
 export const CALL_AND_SMS_GATEWAY_CARD_TEST_ID: string =
@@ -66,6 +77,24 @@ export const CHECK_GATEWAY_COPY: {
   answered: "Your gateway answered the test request.",
 };
 
+export const CALL_AND_SMS_GATEWAY_CARD_COPY: {
+  title: string;
+  description: string;
+  countsForCallsOnly: string;
+  countsForSmsOnly: string;
+} = {
+  title: translationKey("SMS and Call Provider"),
+  description: translationKey(
+    "What OneUptime sends SMS and calls through: the Twilio account below, or your own gateway. Projects with a Twilio config of their own still send through it.",
+  ),
+  countsForCallsOnly: translationKey(
+    "This counts for calls only: {{variable}} sets what SMS go out through.",
+  ),
+  countsForSmsOnly: translationKey(
+    "This counts for SMS only: {{variable}} sets what calls go out through.",
+  ),
+};
+
 const advancedSection: FormFieldCollapsibleSection<GlobalConfig> =
   getAdvancedFormSection<GlobalConfig>();
 
@@ -86,6 +115,8 @@ const sendsThroughGateway: (item: GlobalConfig) => boolean = (
 export interface ComponentProps {
   // The provider was saved: the page reads again where SMS and calls stand.
   onSaveSuccess?: (() => void) | undefined;
+  // What the server says its variables set, the page's one reading.
+  environment: UseServerTwilioEnvironmentResult;
 }
 
 const CallAndSmsGatewayCard: FunctionComponent<ComponentProps> = (
@@ -133,14 +164,53 @@ const CallAndSmsGatewayCard: FunctionComponent<ComponentProps> = (
     setIsTesting(false);
   };
 
+  // Until the server says what the variables set: no button that may not apply.
+  if (props.environment.isLoading) {
+    return (
+      <div data-testid={CALL_AND_SMS_GATEWAY_CARD_TEST_ID}>
+        <Card
+          title={CALL_AND_SMS_GATEWAY_CARD_COPY.title}
+          description={CALL_AND_SMS_GATEWAY_CARD_COPY.description}
+        >
+          <DetailListSkeleton fields={1} />
+        </Card>
+      </div>
+    );
+  }
+
+  const isSmsSet: boolean = Boolean(props.environment.answer?.smsProvider);
+  const isCallSet: boolean = Boolean(props.environment.answer?.callProvider);
+
+  if (isSmsSet && isCallSet) {
+    return <></>;
+  }
+
+  const getWhatItCountsFor: () => string = (): string => {
+    if (!isSmsSet && !isCallSet) {
+      return "";
+    }
+
+    return translator.translateTemplate(
+      isSmsSet
+        ? CALL_AND_SMS_GATEWAY_CARD_COPY.countsForCallsOnly
+        : CALL_AND_SMS_GATEWAY_CARD_COPY.countsForSmsOnly,
+      { variable: (isSmsSet ? SMS_PROVIDER : CALL_PROVIDER).variable },
+      { setsValuesApart: true },
+    );
+  };
+
   return (
     <div data-testid={CALL_AND_SMS_GATEWAY_CARD_TEST_ID}>
       <CardModelDetail<GlobalConfig>
         name="SMS and Call Provider"
         cardProps={{
-          title: "SMS and Call Provider",
-          description:
-            "What OneUptime sends SMS and calls through: the Twilio account below, or your own gateway. Projects with a Twilio config of their own still send through it.",
+          title: CALL_AND_SMS_GATEWAY_CARD_COPY.title,
+          description: joinSentences([
+            getWhatItCountsFor(),
+            translator.translateText(
+              CALL_AND_SMS_GATEWAY_CARD_COPY.description,
+            ) || "",
+          ]),
           buttons: isGatewaySaved
             ? [
                 {

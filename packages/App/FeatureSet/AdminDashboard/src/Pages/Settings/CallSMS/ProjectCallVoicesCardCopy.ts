@@ -32,8 +32,6 @@ export const PROJECT_CALL_VOICES_COPY: {
   switchTitle: string;
   switchOnDescription: string;
   switchOffDescription: string;
-  environmentDescription: string;
-  environmentLockedReason: string;
   environmentProblemTitle: string;
 } = {
   cardTitle: translationKey("Project Call Voices"),
@@ -48,17 +46,6 @@ export const PROJECT_CALL_VOICES_COPY: {
   // What "off" does.
   switchOffDescription: translationKey(
     "Every project's calls through this server's Twilio account speak with the voice above.",
-  ),
-  /*
-   * Said in place of the description when GLOBAL_TWILIO_LET_PROJECTS_
-   * CHOOSE_CALL_VOICE sets the switch: what sets it, and where it changes.
-   */
-  environmentDescription: translationKey(
-    "Set by the GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE environment variable: twilio.letProjectsChooseCallVoice with Helm, or config.env with Docker Compose. Change it there and restart OneUptime.",
-  ),
-  // Why the switch is locked, behind its help icon and to a screen reader.
-  environmentLockedReason: translationKey(
-    "An environment variable sets this switch, so it cannot be changed here.",
   ),
   // Above the server's line when the variable is neither true nor false.
   environmentProblemTitle: translationKey(

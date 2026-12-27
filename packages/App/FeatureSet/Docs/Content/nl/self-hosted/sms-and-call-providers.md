@@ -73,7 +73,7 @@ Projecten kunnen hun eigen inloggegevens voor sms- of spraakproviders gebruiken 
 
 ## Omgevings- en Helm-overschrijvingen
 
-Voor GitOps-, Terraform- of Kubernetes-implementaties die inloggegevens opslaan in Secrets in plaats van PostgreSQL, stelt u `GLOBAL_SMS_PROVIDER` en `GLOBAL_CALL_PROVIDER` onafhankelijk in. Wanneer deze zijn ingesteld, toont het Admin Dashboard de actieve provider als beheerd door de omgevingsconfiguratie.
+Voor GitOps-, Terraform- of Kubernetes-implementaties die inloggegevens opslaan in Secrets in plaats van PostgreSQL, stelt u `GLOBAL_SMS_PROVIDER` en `GLOBAL_CALL_PROVIDER` onafhankelijk in. Zolang een van beide is ingesteld, toont het Admin Dashboard de provider die deze noemt en wat er mis is met de instellingen ervan. De provider wordt daar niet gewijzigd: wijzig de variabele en herstart OneUptime.
 
 :::tabs
 @tab Docker Compose

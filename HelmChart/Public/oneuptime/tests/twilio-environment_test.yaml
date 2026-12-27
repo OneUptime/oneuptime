@@ -8,7 +8,8 @@
 #     to hold that byte for byte, and to check that no workload was missed);
 #   - with it set, every workload that runs the server's env helper
 #     (oneuptime.env.runtime) gets all six GLOBAL_TWILIO_ variables, which
-#     packages/Common/Types/CallAndSMS/ServerTwilioEnvironment.ts reads;
+#     rust/crates/ou-notifications/src/telephony_config/twilio_variables.rs
+#     reads;
 #   - the auth token comes from twilio.authToken, or from the Secret
 #     twilio.existingSecret names - under authToken unless authTokenKey
 #     names another key - and then never as a plain value too;

@@ -268,7 +268,7 @@ async fn a_message_is_sent_through_what_the_server_has_for_it_or_says_what_is_mi
             ],
             [
                 [r#"GLOBAL_SMS_PROVIDER is set to an unknown provider "telnix"."#; 2],
-                ["GLOBAL_CALL_PROVIDER (Plivo): Plivo: Auth Token is required."; 2],
+                ["GLOBAL_CALL_PROVIDER: Plivo: Auth Token is required."; 2],
             ],
         ),
     ];
