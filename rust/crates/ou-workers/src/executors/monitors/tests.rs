@@ -1,4 +1,8 @@
 use super::probe_status::*;
+use super::template_change_auth::{
+    ACTOR_BLOCKED_MESSAGE, ACTOR_CANNOT_EDIT_MONITORS_MESSAGE, ACTOR_GONE_MESSAGE,
+    ACTOR_NOT_MEMBER_MESSAGE, PROJECT_UNREACHABLE_MESSAGE,
+};
 use super::template_sync::*;
 use super::*;
 use crate::executors::support::AutoImportRuleMonitors;
@@ -9,7 +13,7 @@ use crate::receiving_coverage::{
 use crate::user_notifications::UserNotificationService;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
-use ou_db_pg::{DbError, HookContext, ModelHooks, OnUpdate, PgHookRegistry};
+use ou_db_pg::{DbError, HookContext, ModelHooks, OnUpdate, PgHookRegistry, PlanType};
 use ou_model_hooks::monitor_template_change::{running_criteria_change, ResolvedRecords};
 use serde_json::json;
 
@@ -774,17 +778,11 @@ async fn live_pg_a_probe_started_in_an_outage_has_the_time_to_register(
     Ok(())
 }
 
-/// A person's roll-out reads its template while a failed payment of the project is tried again,
-/// and no more once the plan's subscription or the metered one has ended (#17243).
-#[tokio::test]
-async fn live_pg_a_persons_roll_out_goes_by_the_projects_subscriptions(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let pid = Uuid::new_v4();
-    let pid_str = pid.to_string();
+/// Somebody on a team of `project` that may change what is in it, and a template there.
+async fn an_editor(pool: &PgPool, project: Uuid) -> Result<(Uuid, Uuid), sqlx::Error> {
     let (user, team, template) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     for (table, row) in [
-        ("Project", json!({ "_id": pid, "name": "Acme" })),
+        ("Project", json!({ "_id": project, "name": "Acme" })),
         (
             "MonitorTemplate",
             json!({ "_id": template, "templateName": "Web", "monitorType": "Website" }),
@@ -803,14 +801,116 @@ async fn live_pg_a_persons_roll_out_goes_by_the_projects_subscriptions(
             json!({ "teamId": team, "permission": "ProjectMember" }),
         ),
     ] {
-        crate::test_helpers::seed_row(&pool, &pid_str, table, row).await?;
+        crate::test_helpers::seed_row(pool, &project.to_string(), table, row).await?;
     }
-    let pg_service = Arc::new(ou_db_pg::PgService::new(
+    Ok((user, template))
+}
+
+fn deps_without_hooks(pool: &PgPool) -> ExecutorDeps {
+    let service = Arc::new(ou_db_pg::PgService::new(
         Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
         ou_db_pg::PgServiceConfig::default(),
     ));
-    let cache = Arc::new(LocalCacheBackend::new(32));
-    let deps = ExecutorDeps::new(pool.clone(), pg_service, cache).with_billing_enabled(true);
+    ExecutorDeps::new(pool.clone(), service, Arc::new(LocalCacheBackend::new(32)))
+}
+
+/// A change goes on for as long as whoever asked for it may make it: in OneUptime and on a team of
+/// the project, neither of the two blocked, and allowed to edit monitors there. An admin of the
+/// server needs no team, and no project that is open to its members.
+#[tokio::test]
+async fn a_change_goes_on_while_whoever_asked_for_it_may_make_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const AS_IT_WAS: &str = r#"
+        UPDATE "User" SET "isBlocked" = false, "isMasterAdmin" = false, "deletedAt" = NULL;
+        UPDATE "Project" SET "isBlocked" = false, "deletedAt" = NULL;
+        UPDATE "TeamMember" SET "hasAcceptedInvitation" = true, "deletedAt" = NULL;
+        UPDATE "TeamPermission" SET "permission" = 'ProjectMember';"#;
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    let (user, _) = an_editor(&pool, project).await?;
+    let deps = deps_without_hooks(&pool);
+    for (now, refused) in [
+        (r#"SELECT 1"#, None),
+        (
+            r#"UPDATE "User" SET "deletedAt" = now()"#,
+            Some(ACTOR_GONE_MESSAGE),
+        ),
+        (
+            r#"UPDATE "User" SET "isBlocked" = true"#,
+            Some(ACTOR_BLOCKED_MESSAGE),
+        ),
+        (
+            r#"UPDATE "TeamMember" SET "deletedAt" = now()"#,
+            Some(ACTOR_NOT_MEMBER_MESSAGE),
+        ),
+        (
+            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false"#,
+            Some(ACTOR_NOT_MEMBER_MESSAGE),
+        ),
+        (
+            r#"UPDATE "TeamPermission" SET "permission" = 'Viewer'"#,
+            Some(ACTOR_CANNOT_EDIT_MONITORS_MESSAGE),
+        ),
+        (
+            r#"UPDATE "Project" SET "isBlocked" = true"#,
+            Some(PROJECT_UNREACHABLE_MESSAGE),
+        ),
+        (
+            r#"UPDATE "Project" SET "deletedAt" = now()"#,
+            Some(PROJECT_UNREACHABLE_MESSAGE),
+        ),
+        (
+            r#"UPDATE "User" SET "isMasterAdmin" = true;
+               UPDATE "TeamMember" SET "deletedAt" = now();
+               UPDATE "Project" SET "isBlocked" = true"#,
+            None,
+        ),
+        (
+            r#"UPDATE "User" SET "isMasterAdmin" = true, "isBlocked" = true"#,
+            Some(ACTOR_BLOCKED_MESSAGE),
+        ),
+    ] {
+        sqlx::raw_sql(AS_IT_WAS).execute(&pool).await?;
+        sqlx::raw_sql(now).execute(&pool).await?;
+        let told = match TemplateChangeActor::load(&deps, project, Some(user), None).await {
+            Ok(_) => None,
+            Err(CannotAct::Refused(told)) => Some(told),
+            Err(CannotAct::NotRead(error)) => return Err(error.into()),
+        };
+        assert_eq!(told, refused, "{now}");
+    }
+    Ok(())
+}
+
+/// A person's roll-out reads its template while a failed payment of the project is tried again,
+/// and no more once the plan's subscription or the metered one has ended (#17243). Its plan is
+/// the one the server's settings define for what it pays, the free one like any other.
+#[tokio::test]
+async fn live_pg_a_persons_roll_out_goes_by_the_projects_subscriptions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = Uuid::new_v4();
+    let (user, template) = an_editor(&pool, pid).await?;
+    let plans = ou_config::EnvSource::from_pairs([
+        ("SUBSCRIPTION_PLAN_FREE", "Free,free_m,free_y,0,0,1,0"),
+        ("SUBSCRIPTION_PLAN_SCALE", "Scale,scale_m,scale_y,99,84,3,0"),
+    ]);
+    let deps = deps_without_hooks(&pool)
+        .with_env(plans)
+        .with_billing_enabled(true);
+
+    for (pays, plan) in [
+        ("free_m", Some(PlanType::Free)),
+        ("scale_y", Some(PlanType::Scale)),
+        ("no_more", None),
+    ] {
+        sqlx::query(r#"UPDATE "Project" SET "paymentProviderPlanId" = $1"#)
+            .bind(pays)
+            .execute(&pool)
+            .await?;
+        let actor = TemplateChangeActor::load(&deps, pid, Some(user), None).await?;
+        assert_eq!(actor.props().current_plan, plan, "{pays}");
+    }
 
     for (column, status, goes_on) in [
         ("paymentProviderSubscriptionStatus", "past_due", true),
@@ -830,9 +930,7 @@ async fn live_pg_a_persons_roll_out_goes_by_the_projects_subscriptions(
             .bind(status)
             .execute(&pool)
             .await?;
-        let actor = TemplateChangeActor::load(&deps, pid, Some(user), None)
-            .await
-            .map_err(std::io::Error::other)?;
+        let actor = TemplateChangeActor::load(&deps, pid, Some(user), None).await?;
         let reads = actor_can_read_template(&deps, &actor, template).await?;
         assert_eq!(reads, goes_on, "{column} {status}");
     }
@@ -1042,15 +1140,8 @@ impl AutoImportRuleMonitors for NoMonitorsLeft {
 #[tokio::test]
 async fn a_template_or_a_rule_that_cannot_be_read_does_not_end_a_change(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let service = Arc::new(ou_db_pg::PgService::new(
-        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-        ou_db_pg::PgServiceConfig::default(),
-    ));
-    let cache = Arc::new(LocalCacheBackend::new(32));
-    let deps = ExecutorDeps::new(pool.clone(), service, cache);
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = deps_without_hooks(&pool);
     let [project, template, rule] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
     let actor = TemplateChangeActor::load(&deps, project, None, Some(Uuid::new_v4())).await?;
     pool.close().await;

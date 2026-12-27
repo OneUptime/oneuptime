@@ -4,14 +4,13 @@
 
 use crate::cron::HandlerError;
 use crate::executors::support::{failed, ExecutorDeps};
+use ou_base_api::pg_auth::props_of_person_in_project;
+use ou_billing::SubscriptionPlans;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::rbac::RbacEngine;
-use ou_db_pg::{
-    DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
-};
+use ou_db_pg::{DatabaseRequestType, DbError, InteractionProps, PlanType};
 use serde_json::{Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -20,12 +19,13 @@ use uuid::Uuid;
 pub(super) const PERMISSION_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(super) const ACTOR_GONE_MESSAGE: &str = "The person who asked for this change is no longer in OneUptime, so it was stopped. What it changed is kept.";
+pub(super) const ACTOR_BLOCKED_MESSAGE: &str = "The person who asked for this change is blocked in OneUptime, so it was stopped. What it changed is kept.";
 pub(super) const ACTOR_NOT_MEMBER_MESSAGE: &str = "The person who asked for this change is no longer a member of the project, so it was stopped. What it changed is kept.";
 pub(super) const ACTOR_CANNOT_EDIT_MONITORS_MESSAGE: &str = "You may not edit monitors in this project, so you cannot change their template. Ask a Project Owner or Project Admin.";
 pub(super) const MONITOR_UNREACHABLE_MESSAGE: &str =
     "This monitor does not exist in this project, or you do not have access to it.";
 
-const PROJECT_UNREACHABLE_MESSAGE: &str =
+pub(super) const PROJECT_UNREACHABLE_MESSAGE: &str =
     "This project is no longer available, so the change was stopped. What it changed is kept.";
 
 /// Why a monitor was not changed when the reason is the database's, whose words are for the log.
@@ -42,14 +42,9 @@ pub(super) enum CannotAct {
     NotRead(#[from] HandlerError),
 }
 
-type TeamPermissionRow = (
-    String,
-    Option<bool>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Vec<String>,
-);
+/// Whether the project of a change is blocked, its plan, and what became of the plan's
+/// subscription and of the one for what is metered.
+type ProjectNow = (Option<bool>, Option<String>, Option<String>, Option<String>);
 
 /// Live execution identity for a `MonitorTemplateChange` run.
 pub(super) struct TemplateChangeActor {
@@ -118,191 +113,86 @@ impl TemplateChangeActor {
     }
 }
 
-fn parse_permission_scope(raw: Option<&str>) -> Option<PermissionScope> {
-    match raw.map(str::trim) {
-        Some("All") => Some(PermissionScope::All),
-        Some("Owned") => Some(PermissionScope::Owned),
-        Some("Labels") => Some(PermissionScope::Labels),
-        _ => None,
-    }
-}
-
-fn resolve_plan_type(deps: &ExecutorDeps, plan_id: Option<&str>) -> Option<PlanType> {
-    let target = plan_id.map(str::trim).filter(|s| !s.is_empty())?;
-    for key in [
-        "SUBSCRIPTION_PLAN_BASIC",
-        "SUBSCRIPTION_PLAN_GROWTH",
-        "SUBSCRIPTION_PLAN_SCALE",
-        "SUBSCRIPTION_PLAN_ENTERPRISE",
-    ] {
-        if let Some(raw) = deps.env.get(key) {
-            let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
-            if parts.len() >= 3 && (parts[1] == target || parts[2] == target) {
-                return PlanType::parse(parts[0]);
-            }
-        }
-    }
-    None
-}
-
+/// What the person who asked for a change may do in its project now. The change goes on while they
+/// are in OneUptime and on a team of the project, neither of the two is blocked, and they may edit
+/// monitors there. An admin of the server is asked for the first alone, and not to be blocked.
 async fn load_and_verify_user_props(
     deps: &ExecutorDeps,
     user_id: Uuid,
     project_id: Uuid,
 ) -> Result<InteractionProps, CannotAct> {
-    let user_row = sqlx::query(
-        r#"SELECT "isMasterAdmin" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(user_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let Some(user_row) = user_row else {
-        return Err(CannotAct::Refused(ACTOR_GONE_MESSAGE));
-    };
-    let is_master_admin: bool = user_row
-        .try_get::<Option<bool>, _>("isMasterAdmin")
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-
-    let proj_row = sqlx::query(
-        r#"SELECT "isBlocked", "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
-                  "paymentProviderMeteredSubscriptionStatus"
-           FROM "Project"
+    let person: Option<(Option<bool>, Option<bool>)> = sqlx::query_as(
+        r#"SELECT "isMasterAdmin", "isBlocked" FROM "User"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
+    .bind(user_id)
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(failed)?;
+    let is_master_admin = match person {
+        None => return Err(CannotAct::Refused(ACTOR_GONE_MESSAGE)),
+        // Their memberships stay when they are blocked: only this says that they may do nothing.
+        Some((_, Some(true))) => return Err(CannotAct::Refused(ACTOR_BLOCKED_MESSAGE)),
+        Some((is_master_admin, _)) => is_master_admin == Some(true),
+    };
+
+    let project: Option<ProjectNow> = sqlx::query_as(
+        r#"SELECT "isBlocked", "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
+                  "paymentProviderMeteredSubscriptionStatus"
+           FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
     .bind(project_id)
     .fetch_optional(&deps.pool)
     .await
     .map_err(failed)?;
-    let Some(proj_row) = proj_row else {
+    let Some((_, plan_id, plan_status, metered_status)) = project
+        .filter(|(is_project_blocked, ..)| is_master_admin || *is_project_blocked != Some(true))
+    else {
         return Err(CannotAct::Refused(PROJECT_UNREACHABLE_MESSAGE));
     };
-    let is_blocked: bool = proj_row
-        .try_get::<Option<bool>, _>("isBlocked")
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-    if is_blocked && !is_master_admin {
-        return Err(CannotAct::Refused(PROJECT_UNREACHABLE_MESSAGE));
-    }
 
-    let team_uuids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "teamId"
-           FROM "TeamMember"
-           WHERE "userId" = $1
-             AND "projectId" = $2
-             AND "hasAcceptedInvitation" = true
-             AND "teamId" IS NOT NULL
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC, "_id" ASC"#,
-    )
-    .bind(user_id)
-    .bind(project_id)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if !is_master_admin && team_uuids.is_empty() {
-        return Err(CannotAct::Refused(ACTOR_NOT_MEMBER_MESSAGE));
-    }
-
-    let mut permissions: Vec<UserPermission> = Vec::new();
-    if !team_uuids.is_empty() {
-        permissions.push(UserPermission::allow("CurrentUser"));
-        permissions.push(UserPermission::allow("UnAuthorizedSsoUser"));
-        let rows: Vec<TeamPermissionRow> = sqlx::query_as(
-            r#"SELECT tp."permission",
-                      tp."isBlockPermission",
-                      tp."scope",
-                      tp."teamId"::text AS "teamId",
-                      t."name" AS "teamName",
-                      ARRAY(
-                          SELECT tpl."labelId"::text
-                          FROM "TeamPermissionLabel" tpl
-                          JOIN "Label" l ON l."_id" = tpl."labelId" AND l."deletedAt" IS NULL
-                          WHERE tpl."teamPermissionId" = tp."_id"
-                          ORDER BY tpl."labelId"
-                      ) AS "labelIds"
-               FROM "TeamPermission" tp
-               LEFT JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
-               WHERE tp."teamId" = ANY($1::uuid[])
-                 AND tp."projectId" = $2
-                 AND tp."deletedAt" IS NULL
-               ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,
-        )
-        .bind(&team_uuids)
-        .bind(project_id)
-        .fetch_all(&deps.pool)
+    let project = project_id.to_string();
+    let mut props = props_of_person_in_project(&deps.pool, &user_id.to_string(), &project)
         .await
         .map_err(failed)?;
-
-        for (perm_name, is_block, scope, team_id, team_name, label_ids) in rows {
-            let mut row = if is_block.unwrap_or(false) {
-                UserPermission::block(perm_name)
-            } else {
-                UserPermission::allow(perm_name)
-            };
-            row.scope = parse_permission_scope(scope.as_deref());
-            row.team_id = team_id;
-            row.team_name = team_name;
-            row.label_ids = label_ids;
-            permissions.push(row);
-        }
-        if !permissions.iter().any(|p| p.permission == "ProjectUser") {
-            permissions.push(UserPermission::allow("ProjectUser"));
-        }
-    }
-
-    let project_str = project_id.to_string();
-    let mut props = InteractionProps::for_user(user_id.to_string(), Some(project_str.clone()));
     props.is_master_admin = is_master_admin;
-    props.user_team_ids = team_uuids.iter().map(Uuid::to_string).collect();
-    props.user_global_access_permission = Some(UserGlobalAccessPermission {
-        project_ids: vec![project_str.clone()],
-        global_permissions: vec!["User".to_string(), "CurrentUser".to_string()],
-    });
-    if !permissions.is_empty() {
-        props.user_tenant_access_permission.insert(
-            project_str.clone(),
-            UserTenantAccessPermission {
-                is_sso_sign_in_awaited: false,
-                permissions,
-            },
-        );
-    }
-
     if deps.billing_enabled {
-        let text = |column: &str| proj_row.try_get::<Option<String>, _>(column).ok().flatten();
-        props.current_plan = resolve_plan_type(deps, text("paymentProviderPlanId").as_deref());
-        props.is_subscription_unpaid = [
-            "paymentProviderSubscriptionStatus",
-            "paymentProviderMeteredSubscriptionStatus",
-        ]
-        .into_iter()
-        .any(|column| !ou_billing::is_subscription_active(text(column).as_deref()));
+        props.current_plan = plan_id.and_then(|id| plan_of(deps, id.trim()));
+        props.is_subscription_unpaid = [plan_status, metered_status]
+            .iter()
+            .any(|status| !ou_billing::is_subscription_active(status.as_deref()));
     }
-
-    if !props.is_master_admin {
-        let Some(monitor_table) = find_table("Monitor") else {
-            return Err(failed("Monitor table missing from schema.").into());
-        };
-        let held = RbacEngine::held_permissions_for(&props, Some(&project_str));
-        if let Err(err) = deps.service.rbac().check_table_permission(
-            monitor_table,
-            &props,
-            DatabaseRequestType::Update,
-            &held,
-        ) {
-            if err.is_refusal() {
-                return Err(CannotAct::Refused(ACTOR_CANNOT_EDIT_MONITORS_MESSAGE));
-            }
-            return Err(failed(err).into());
+    if is_master_admin {
+        return Ok(props);
+    }
+    if props.tenant_access(&project).is_none() {
+        return Err(CannotAct::Refused(ACTOR_NOT_MEMBER_MESSAGE));
+    }
+    let Some(monitor_table) = find_table("Monitor") else {
+        return Err(failed("Monitor table missing from schema.").into());
+    };
+    let held = RbacEngine::held_permissions_for(&props, Some(&project));
+    let may_edit = deps.service.rbac().check_table_permission(
+        monitor_table,
+        &props,
+        DatabaseRequestType::Update,
+        &held,
+    );
+    match may_edit {
+        Ok(()) => Ok(props),
+        Err(error) if error.is_refusal() => {
+            Err(CannotAct::Refused(ACTOR_CANNOT_EDIT_MONITORS_MESSAGE))
         }
+        Err(error) => Err(failed(error).into()),
     }
+}
 
-    Ok(props)
+/// The plan whose price is `plan_id`, of those the server's settings define.
+fn plan_of(deps: &ExecutorDeps, plan_id: &str) -> Option<PlanType> {
+    let plans = SubscriptionPlans::from_settings(|name| deps.env.get_non_empty(name));
+    plans
+        .by_id(plan_id)
+        .and_then(|plan| PlanType::parse(plan.name()))
 }
 
 pub(super) async fn actor_can_read_template(

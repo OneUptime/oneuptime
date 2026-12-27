@@ -197,17 +197,11 @@ pub async fn member_props(
     project_id: Uuid,
     user_id: Uuid,
 ) -> Result<InteractionProps, ChatRefusal> {
-    let team_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT "teamId" FROM "TeamMember"
-           WHERE "userId" = $1 AND "projectId" = $2 AND "hasAcceptedInvitation" = true
-             AND "deletedAt" IS NULL AND "teamId" IS NOT NULL"#,
-    )
-    .bind(user_id)
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| unreadable(&e))?;
-    if team_ids.is_empty() {
+    let project = project_id.to_string();
+    let mut props = props_of_person_in_project(pool, &user_id.to_string(), &project)
+        .await
+        .map_err(|error| unreadable(&error))?;
+    if props.tenant_access(&project).is_none() {
         return Err(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE));
     }
     // Asked after membership, so somebody who is not a member is told only that.
@@ -236,17 +230,6 @@ pub async fn member_props(
         Some(Some(true)) => return Err(ChatRefusal::said(USER_BLOCKED_MESSAGE)),
         Some(_) => {}
     }
-    let project = project_id.to_string();
-    let mut props = props_of_person_in_project(pool, &user_id.to_string(), &project)
-        .await
-        .map_err(|error| {
-            tracing::warn!(error = %error, "Could not read a chat member's permissions.");
-            ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
-        })?;
-    if !props.user_tenant_access_permission.contains_key(&project) {
-        return Err(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE));
-    }
-    props.user_team_ids = team_ids.iter().map(Uuid::to_string).collect();
     if let Some(auth) = auth {
         props.is_enterprise_edition = auth.is_enterprise_edition().await;
         match auth.get_current_plan(&project).await {

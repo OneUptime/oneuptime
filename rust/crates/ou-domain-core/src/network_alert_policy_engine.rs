@@ -105,15 +105,6 @@ struct ProjectMonitorPlanInfo {
     limit: Option<ActiveMonitorPlanLimit>,
 }
 
-/// The standard plans' variables (`SUBSCRIPTION_PLAN_*`).
-const SUBSCRIPTION_PLAN_VARS: [&str; 5] = [
-    "SUBSCRIPTION_PLAN_FREE",
-    "SUBSCRIPTION_PLAN_BASIC",
-    "SUBSCRIPTION_PLAN_GROWTH",
-    "SUBSCRIPTION_PLAN_SCALE",
-    "SUBSCRIPTION_PLAN_ENTERPRISE",
-];
-
 /// What a project's plan has against another monitor.
 enum PlanRefusal {
     /// The subscription is unpaid.
@@ -141,16 +132,9 @@ impl MonitorPlanCheck {
     /// `billing_enabled`: the plans `SUBSCRIPTION_PLAN_*` define, and what the Free plan allows
     /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, 10 unless set).
     pub fn from_env(env: &EnvSource, billing_enabled: bool) -> Self {
-        let vars: Vec<(String, String)> = SUBSCRIPTION_PLAN_VARS
-            .iter()
-            .filter_map(|name| {
-                env.get_non_empty(name)
-                    .map(|value| (name.to_string(), value))
-            })
-            .collect();
         Self {
             billing_enabled,
-            plans: SubscriptionPlans::from_env(vars),
+            plans: SubscriptionPlans::from_settings(|name| env.get_non_empty(name)),
             free_plan_limit: env
                 .get_non_empty("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN")
                 .and_then(|raw| raw.trim().parse::<usize>().ok())
