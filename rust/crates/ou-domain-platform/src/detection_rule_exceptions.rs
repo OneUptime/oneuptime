@@ -818,5 +818,98 @@ mod tests {
             columns.get("reason"),
             Some(&serde_json::json!("our scanner"))
         );
+
+        let value_shape = ExceptionShape {
+            kind: Some(KIND_VALUE.into()),
+            entity_type: Some("User".into()),
+            field_name: Some(" http.user_agent ".into()),
+            value: Some("  bot-** ".into()),
+            reason: Some(" health check ".into()),
+            ..ExceptionShape::default()
+        };
+        let value_cols = exception_columns(&value_shape);
+        assert_eq!(
+            value_cols.get("fieldName"),
+            Some(&serde_json::json!("http.user_agent"))
+        );
+        assert_eq!(value_cols.get("value"), Some(&serde_json::json!("bot-*")));
+        assert_eq!(value_cols.get("entityType"), Some(&serde_json::Value::Null));
+
+        let now = Utc::now();
+        let window_shape = ExceptionShape {
+            kind: Some(KIND_TIME_WINDOW.into()),
+            starts_at: Some(now),
+            ends_at: Some(now + Duration::hours(2)),
+            value: Some("ignored".into()),
+            reason: Some(" deploy window ".into()),
+            ..ExceptionShape::default()
+        };
+        let window_cols = exception_columns(&window_shape);
+        assert_eq!(window_cols.get("value"), Some(&serde_json::Value::Null));
+        assert!(window_cols.get("startsAt").is_some_and(|v| !v.is_null()));
+        assert!(window_cols.get("endsAt").is_some_and(|v| !v.is_null()));
+    }
+
+    #[test]
+    fn exception_match_builds_predicates_for_time_windows_cidrs_and_all_value_field_kinds() {
+        let now = Utc::now();
+        let mut window = exception(KIND_TIME_WINDOW);
+        window.starts_at = Some(now);
+        window.ends_at = Some(now);
+        assert!(exception_match(&window).is_none());
+        window.ends_at = Some(now + Duration::hours(1));
+        let win_sql = exception_match(&window).map(|s| s.sql).unwrap_or_default();
+        assert!(
+            win_sql.contains("time >= ") && win_sql.contains("AND time < "),
+            "{win_sql}"
+        );
+
+        let mut cidr = exception(KIND_ENTITY);
+        cidr.entity_type = Some("IP Address".into());
+        cidr.value = Some("198.51.100.0/24".into());
+        let cidr_sql = exception_match(&cidr).map(|s| s.sql).unwrap_or_default();
+        assert!(
+            cidr_sql.contains("principalIp") && cidr_sql.contains("targetIp"),
+            "{cidr_sql}"
+        );
+
+        // Value on Attribute, Number, Array, Text (other), and Text (principalUser + API key).
+        let mut attr = exception(KIND_VALUE);
+        attr.field_name = Some("http.user_agent".into());
+        attr.value = Some("probe/*".into());
+        let attr_sql = exception_match(&attr).map(|s| s.sql).unwrap_or_default();
+        assert!(attr_sql.contains("attributes["), "{attr_sql}");
+
+        let mut num = exception(KIND_VALUE);
+        num.field_name = Some("severityId".into());
+        num.value = Some("4".into());
+        let num_sql = exception_match(&num).map(|s| s.sql).unwrap_or_default();
+        assert!(num_sql.contains("toString(severityId)"), "{num_sql}");
+
+        let mut arr = exception(KIND_VALUE);
+        arr.field_name = Some("observables".into());
+        arr.value = Some("scanner*".into());
+        let arr_sql = exception_match(&arr).map(|s| s.sql).unwrap_or_default();
+        assert!(arr_sql.contains("arrayExists"), "{arr_sql}");
+
+        let mut user_val = exception(KIND_VALUE);
+        user_val.field_name = Some("principalUser".into());
+        user_val.value = Some("ci-bot".into());
+        user_val.api_key_principals = vec!["api-key:001".into()];
+        let user_sql = exception_match(&user_val)
+            .map(|s| s.sql)
+            .unwrap_or_default();
+        assert!(
+            user_sql.contains("lowerUTF8(principalUser) IN "),
+            "{user_sql}"
+        );
+
+        let mut proc_val = exception(KIND_VALUE);
+        proc_val.field_name = Some("processName".into());
+        proc_val.value = Some("curl".into());
+        let proc_sql = exception_match(&proc_val)
+            .map(|s| s.sql)
+            .unwrap_or_default();
+        assert!(proc_sql.contains("processName"), "{proc_sql}");
     }
 }

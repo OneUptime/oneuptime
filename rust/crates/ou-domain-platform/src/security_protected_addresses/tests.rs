@@ -168,3 +168,40 @@ fn cloud_endpoints_and_properties_and_node_addresses_are_read_as_node_reads_them
         vec!["10.0.0.4".to_string(), "203.0.113.50".to_string()]
     );
 }
+
+#[tokio::test]
+async fn dns_cache_returns_cached_answers_and_classifies_no_address_errors() {
+    for msg in [
+        "failed to lookup address information: Name or service not known",
+        "No address associated with hostname",
+        "nodename nor servname provided, or not known",
+        "DNS lookup returned no data",
+    ] {
+        assert!(
+            is_no_address(&std::io::Error::other(msg)),
+            "expected no-address classification for: {msg}"
+        );
+    }
+    assert!(!is_no_address(&std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "DNS server timed out"
+    )));
+
+    let cache = DnsCache::default();
+    cache.answers.lock().insert(
+        "lb.example.test".to_string(),
+        DnsAnswer {
+            addresses: vec!["203.0.113.42".to_string()],
+            is_resolved: true,
+            until: Instant::now() + Duration::from_secs(60),
+        },
+    );
+    assert_eq!(
+        cache.lookup(" LB.Example.Test. ").await,
+        (vec!["203.0.113.42".to_string()], true)
+    );
+    // Loopback literal resolves cleanly via OS lookup without external network.
+    let (loopback, resolved) = cache.lookup("127.0.0.1").await;
+    assert!(resolved);
+    assert_eq!(loopback, vec!["127.0.0.1".to_string()]);
+}
