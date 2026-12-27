@@ -1015,6 +1015,7 @@ async fn the_ai_buttons_are_refused_with_exceptions_off() -> TestResult {
         format!("/telemetry-exception/similar-ai-check/{TARGET}"),
         format!("/telemetry-exception/ai-explanation/{TARGET}"),
         "/telemetry-exception/ai-digest".to_string(),
+        format!("/telemetry-exception/create-ai-agent-task/{TARGET}"),
     ] {
         let (status, answer) = off.json(Method::POST, &path).await?;
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {answer}");
@@ -1028,6 +1029,10 @@ async fn the_ai_buttons_are_refused_with_exceptions_off() -> TestResult {
         );
     }
     assert!(off.model.sent().is_empty());
+    let tasks: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM "AIRun""#)
+        .fetch_one(&off.pool)
+        .await?;
+    assert_eq!(tasks, 0);
     Ok(())
 }
 
