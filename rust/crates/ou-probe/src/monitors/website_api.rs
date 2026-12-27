@@ -21,6 +21,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::Utc;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use indexmap::IndexMap;
 use ou_config::js_json;
 use ou_http_kit::{
     causes, classify_ip, given_up_after, header_texts, most_telling, multipart_form,
@@ -32,7 +33,8 @@ use parking_lot::Mutex;
 use reqwest::{redirect, Client};
 use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::value::RawValue;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error as StdError;
@@ -852,22 +854,17 @@ fn content_type_media_type(headers: &HeaderMap) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn json_value_to_form_string(val: &Value) -> String {
-    match val {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => s.clone(),
-        Value::Array(_) | Value::Object(_) => val.to_string(),
+/// The fields of the JSON object `json` as a URL-encoded form, in the order they are written in.
+/// A text is sent without its quotes, and anything else as it is written. There is none of what
+/// is no object.
+fn url_encoded_form(json: &str) -> Option<String> {
+    let fields: IndexMap<String, Box<RawValue>> = serde_json::from_str(json).ok()?;
+    let mut form = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in &fields {
+        let text: Option<String> = serde_json::from_str(value.get()).ok();
+        form.append_pair(name, text.as_deref().unwrap_or(value.get()));
     }
-}
-
-fn encode_object_as_urlencoded(obj: &Map<String, Value>) -> Bytes {
-    let mut ser = form_urlencoded::Serializer::new(String::new());
-    for (k, v) in obj {
-        ser.append_pair(k, &json_value_to_form_string(v));
-    }
-    Bytes::from(ser.finish().into_bytes())
+    Some(form.finish())
 }
 
 fn same_hostname(a: &Url, b: &Url) -> bool {
@@ -1007,11 +1004,12 @@ async fn prepare_http_attempt_request(
                     };
 
                 let media_type = content_type_media_type(&req_headers);
-                let bytes = match (&parsed_val, media_type.as_deref()) {
-                    (Value::Object(obj), Some("application/x-www-form-urlencoded")) => {
-                        encode_object_as_urlencoded(obj)
+                let bytes = match media_type.as_deref() {
+                    Some("application/x-www-form-urlencoded") => {
+                        let form = url_encoded_form(&strict_json_text);
+                        Bytes::from(form.unwrap_or(strict_json_text))
                     }
-                    (Value::Object(_), Some("multipart/form-data")) => {
+                    Some("multipart/form-data") if parsed_val.is_object() => {
                         // Read anew, for its fields in the order they are written in.
                         let object = js_json::parse(&strict_json_text);
                         let form = object.and_then(|object| multipart_form(&object).ok());
@@ -1024,7 +1022,7 @@ async fn prepare_http_attempt_request(
                         }
                         Bytes::from(form.body)
                     }
-                    _ => Bytes::from(strict_json_text.into_bytes()),
+                    _ => Bytes::from(strict_json_text),
                 };
                 (Some(bytes), Some(DEFAULT_JSON_CONTENT_TYPE))
             }
