@@ -10,8 +10,7 @@ use super::snmp_trap_users::{AddressedDevice, DNS_BUDGET};
 use super::{active_statuses, parse_uuid, PgProbeWorkStore};
 use crate::probe_heartbeat::VALKEY_FAST_TIMEOUT;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use fred::prelude::Client as ValkeyClient;
-use ou_cache::{valkey_hash_delete, valkey_hash_entries, valkey_hash_set_with_expiry};
+use ou_cache::{CacheBackend, CacheStructures};
 use ou_config::js;
 use ou_monitor::device_names::resolve_hostnames;
 use ou_monitor::snmp_trap_routing::{
@@ -140,20 +139,20 @@ impl TrapReceiverReport {
         })
     }
 
-    /// The probe's report: this one of a replica, with the latest of its other replicas. Each
-    /// trap reaches one replica, so that each says only what it saw. Without Valkey, or from a
-    /// probe that does not say which replica it is, this one stands for the probe.
+    /// The probe's report: this one of a replica, with the latest of its other replicas, which
+    /// the server's `cache` holds. Each trap reaches one replica, so that each says only what it
+    /// saw. From a probe that does not say which replica it is, this one stands for the probe.
     pub(crate) async fn with_other_replicas(
         self,
-        valkey: Option<&ValkeyClient>,
+        cache: Option<&dyn CacheBackend>,
         probe_id: &str,
         replica: Option<&str>,
         now: DateTime<Utc>,
     ) -> Self {
-        let (Some(valkey), Some(replica)) = (valkey, replica) else {
+        let (Some(cache), Some(replica)) = (cache, replica) else {
             return self;
         };
-        let kept = self.keep_as_replica(valkey, probe_id, replica, now);
+        let kept = self.keep_as_replica(cache, probe_id, replica, now);
         match tokio::time::timeout(VALKEY_FAST_TIMEOUT, kept).await {
             Ok(Ok(others)) => Self::merged(std::iter::once(self).chain(others).collect()),
             Ok(Err(error)) => {
@@ -171,7 +170,7 @@ impl TrapReceiverReport {
     /// first.
     async fn keep_as_replica(
         &self,
-        valkey: &ValkeyClient,
+        cache: &dyn CacheBackend,
         probe_id: &str,
         replica: &str,
         now: DateTime<Utc>,
@@ -179,10 +178,12 @@ impl TrapReceiverReport {
         let key = format!("snmp-trap-receiver-replica-reports:{probe_id}");
         let now = now.timestamp_millis();
         let kept = json!({ "at": now, "report": self }).to_string();
-        valkey_hash_set_with_expiry(valkey, &key, replica, &kept, REPLICAS_KEPT_FOR).await?;
+        cache
+            .hash_set_with_expiry(&key, replica, &kept, REPLICAS_KEPT_FOR)
+            .await?;
         let mut others = Vec::new();
         let mut gone = Vec::new();
-        for (other, kept) in valkey_hash_entries(valkey, &key).await? {
+        for (other, kept) in cache.hash_entries(&key).await? {
             if other == replica {
                 continue;
             }
@@ -191,7 +192,7 @@ impl TrapReceiverReport {
                 None => gone.push(other),
             }
         }
-        valkey_hash_delete(valkey, &key, &gone).await?;
+        cache.hash_delete(&key, &gone).await?;
         others.sort_by_key(|(at, _)| Reverse(*at));
         others.truncate(MAX_REPLICAS - 1);
         Ok(others.into_iter().map(|(_, report)| report).collect())

@@ -1,9 +1,9 @@
 //! What a probe reports of its SNMP trap receiver, and who can read which part of it (#17352).
 
-use super::probe_heartbeat_live::connect_valkey;
 use super::probe_work_claims_on_postgres::{insert_project, post_json, TestResult};
 use super::snmp_trap_users_on_postgres::{fleet, Fallible, Fleet};
 use axum::http::StatusCode;
+use ou_cache::testing::each_server_cache;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -230,32 +230,32 @@ async fn a_global_probe_tells_a_project_of_its_own_refused_traps_only() -> TestR
     Ok(())
 }
 
-/// Each trap reaches one replica of a probe, so that each reports only what it saw.
+/// Each trap reaches one replica of a probe, so that each reports only what it saw. A server
+/// without Valkey puts them together as one with it does (#20961).
 #[tokio::test]
 async fn the_replicas_of_a_probe_are_reported_together() -> TestResult {
-    let Some((_db, fleet)) = fleet().await? else {
-        return Ok(());
-    };
-    let Some(valkey) = connect_valkey().await? else {
-        return Ok(());
-    };
-    let fleet = fleet.with_valkey(valkey.client().clone());
-    let mut report = json!({
-        "isEnabled": true, "port": 162, "userCount": 0,
-        "refusals": [refused("10.6.0.1", "unknownUser", "core", 3)],
-    });
-    fleet.report(&report, Some("replica-1")).await?;
-    report["refusals"][0]["count"] = json!(4);
-    report["listenError"] = json!("EADDRINUSE");
-    fleet.report(&report, Some("replica-2")).await?;
-    let mut together = report.clone();
-    together["refusals"][0]["count"] = json!(7);
-    assert_eq!(fleet.on_the_probe().await?, together);
+    for cache in each_server_cache().await? {
+        let Some((_db, fleet)) = fleet().await? else {
+            return Ok(());
+        };
+        let fleet = fleet.with_cache(cache);
+        let mut report = json!({
+            "isEnabled": true, "port": 162, "userCount": 0,
+            "refusals": [refused("10.6.0.1", "unknownUser", "core", 3)],
+        });
+        fleet.report(&report, Some("replica-1")).await?;
+        report["refusals"][0]["count"] = json!(4);
+        report["listenError"] = json!("EADDRINUSE");
+        fleet.report(&report, Some("replica-2")).await?;
+        let mut together = report.clone();
+        together["refusals"][0]["count"] = json!(7);
+        assert_eq!(fleet.on_the_probe().await?, together);
 
-    // One of them is switched off.
-    let off = json!({ "isEnabled": false, "refusals": [] });
-    let (_, answer) = fleet.report(&off, Some("replica-1")).await?;
-    assert_eq!(answer["users"], json!([]));
-    assert_eq!(fleet.on_the_probe().await?, report);
+        // One of them is switched off.
+        let off = json!({ "isEnabled": false, "refusals": [] });
+        let (_, answer) = fleet.report(&off, Some("replica-1")).await?;
+        assert_eq!(answer["users"], json!([]));
+        assert_eq!(fleet.on_the_probe().await?, report);
+    }
     Ok(())
 }

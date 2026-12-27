@@ -7,7 +7,7 @@ use super::probe_work_claims_on_postgres::{
 };
 use axum::http::StatusCode;
 use axum::Router;
-use fred::prelude::Client as ValkeyClient;
+use ou_cache::CacheBackend;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::probe_heartbeat::ProbeHeartbeatStores;
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
@@ -97,10 +97,10 @@ impl Fleet {
         Ok(saved.record["_id"].as_str().ok_or("_id")?.to_string())
     }
 
-    /// The same with a server that has a Valkey.
-    pub(super) fn with_valkey(self, valkey: ValkeyClient) -> Self {
+    /// The same with a server that keeps things in `cache`.
+    pub(super) fn with_cache(self, cache: Arc<dyn CacheBackend>) -> Self {
         let stores = ProbeHeartbeatStores {
-            valkey: Some(valkey),
+            cache: Some(cache),
             ..ProbeHeartbeatStores::default()
         };
         let state = self.state.with_heartbeat_stores(stores);
