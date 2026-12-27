@@ -285,6 +285,41 @@ fn a_windows_event_is_found_by_the_rule_that_is_about_it_and_its_neighbour_by_no
     Ok(())
 }
 
+/// What the guide on Active Directory shows for a service that may copy the directory: a rule that
+/// leaves its account out, and no other.
+#[test]
+fn the_exception_that_the_guide_shows_leaves_out_one_account() -> TestResult {
+    const GUIDE: &str = include_str!(
+        "../../../../../packages/App/FeatureSet/Docs/Content/en/telemetry/active-directory.md"
+    );
+    const COPIED: &str = "Password hashes of a Windows domain requested";
+    let shown = GUIDE
+        .split_once("```yaml\n")
+        .and_then(|(_, rest)| rest.split_once("```"))
+        .ok_or("no example")?
+        .0;
+    let entry = all_library_rules()
+        .iter()
+        .find(|entry| entry.title == COPIED)
+        .ok_or("no such rule")?;
+    let (header, _) = entry
+        .sigma_rule_yaml
+        .split_once("detection:")
+        .ok_or("no detection")?;
+    let DetectionRuleDefinition::Single { rule, .. } =
+        parse_definition(&format!("{header}{shown}"), None)?
+    else {
+        return Err("a rule of several steps".into());
+    };
+    let rules = [rule];
+    let events: Vec<Value> = serde_json::from_str(EVENTS)?;
+    let mut copy = sent_of_the_domain(&named(&events, "a person copies the password hashes")?);
+    assert_eq!(rules_that_find(&rules, &copy), [COPIED]);
+    copy["event_data"]["SubjectUserName"] = json!("svc-backup");
+    assert!(rules_that_find(&rules, &copy).is_empty());
+    Ok(())
+}
+
 /// What the Rule Library's own test held of every rule, before the server had the engine.
 #[test]
 fn every_rule_of_the_library_is_one_the_engine_reads() -> TestResult {

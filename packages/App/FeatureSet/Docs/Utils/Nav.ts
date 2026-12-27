@@ -850,6 +850,11 @@ const DocsNav: NavGroup[] = [
         url: "/docs/telemetry/host-otel-collector",
       },
       {
+        title: "Active Directory",
+        url: "/docs/telemetry/active-directory",
+        isGuide: true,
+      },
+      {
         title: "Kubernetes Agent",
         url: "/docs/telemetry/kubernetes-agent",
       },
