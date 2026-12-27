@@ -391,9 +391,9 @@ pub(super) async fn snmp_trap_receiver(
     // The users are for the replica that asks, whose own receiver may be off.
     let takes_users = report.is_enabled;
     let replica = data.get("probeInstanceId").and_then(replica_id);
-    let valkey = state.heartbeat_stores.valkey.as_ref();
+    let cache = state.heartbeat_stores.cache.as_deref();
     let report = report
-        .with_other_replicas(valkey, &probe.id, replica, Utc::now())
+        .with_other_replicas(cache, &probe.id, replica, Utc::now())
         .await;
     let (users, is_report_kept) = work
         .sync_snmp_trap_receiver(&probe.id, &report)
