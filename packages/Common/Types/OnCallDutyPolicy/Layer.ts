@@ -27,9 +27,9 @@ export interface LayerProps {
   rotation: Recurring;
   /*
    * IANA timezone (e.g. "America/New_York") the schedule's wall-clock
-   * restriction/handoff times are authored in. When omitted (existing
-   * schedules), restriction windows are reconstructed in the server's local
-   * time exactly as before — fully backward compatible.
+   * restriction/handoff times are read in: the one the schedule pages in
+   * (ScheduleTimezone.getPagedTimezone). Left out, they are read on this
+   * machine's own clock, which nobody is paged by: a page always gives it.
    */
   timezone?: string | undefined;
   /*

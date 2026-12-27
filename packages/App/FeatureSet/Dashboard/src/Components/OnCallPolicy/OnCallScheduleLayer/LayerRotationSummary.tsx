@@ -54,7 +54,8 @@ export const LAYER_TURN_PILL_CLASS_NAME: string =
 export interface ComponentProps {
   layer: OnCallDutyPolicyScheduleLayer;
   users: Array<OnCallDutyPolicyScheduleLayerUser>;
-  timezone?: string | undefined;
+  // The zone the schedule pages in (getPagedTimezone).
+  timezone: string;
   // Pre-computed events + reference instant, so the parent runs LayerUtil once.
   events: Array<CalendarEvent>;
   now: Date;

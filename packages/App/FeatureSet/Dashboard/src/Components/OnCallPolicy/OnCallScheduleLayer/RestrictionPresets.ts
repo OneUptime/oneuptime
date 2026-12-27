@@ -1,4 +1,4 @@
-import OneUptimeDate, { Moment } from "Common/Types/Date";
+import { Moment } from "Common/Types/Date";
 import DayOfWeek from "Common/Types/Day/DayOfWeek";
 import RestrictionTimes, {
   RestrictionType,
@@ -40,12 +40,6 @@ const ISO_DAYS: ReadonlyArray<DayOfWeek> = [
   DayOfWeek.Saturday,
   DayOfWeek.Sunday,
 ];
-
-function resolveZone(timezone: string | undefined): string {
-  const candidate: string =
-    timezone || OneUptimeDate.getCurrentTimezone().toString();
-  return WorkingHours.isKnownTimezone(candidate) ? candidate.trim() : "UTC";
-}
 
 function buildCanonicalWindow(data: {
   startDayIndex: number;
@@ -99,10 +93,8 @@ function buildCanonicalWindow(data: {
 
 export function buildRestrictionPreset(
   preset: RestrictionPresetKind,
-  timezone?: string | undefined,
+  timezone: string,
 ): RestrictionTimes {
-  const zone: string = resolveZone(timezone);
-
   if (preset === RestrictionPresetKind.Always) {
     const none: RestrictionTimes = new RestrictionTimes();
     none.removeAllRestrictions();
@@ -114,7 +106,7 @@ export function buildRestrictionPreset(
       days: WEEKDAYS,
       from: "09:00",
       to: "17:00",
-      timezone: zone,
+      timezone: timezone,
     });
   }
 
@@ -130,7 +122,7 @@ export function buildRestrictionPreset(
         endDayIndex: 5, // Saturday 00:00 (covers Mon–Fri full 24h)
         endHour: 0,
         endMinute: 0,
-        timezone: zone,
+        timezone: timezone,
       }),
     ];
     return weekdays;
@@ -148,7 +140,7 @@ export function buildRestrictionPreset(
       endDayIndex: 1,
       endHour: 9,
       endMinute: 0,
-      timezone: zone,
+      timezone: timezone,
     }),
     buildCanonicalWindow({
       startDayIndex: 1,
@@ -157,7 +149,7 @@ export function buildRestrictionPreset(
       endDayIndex: 2,
       endHour: 9,
       endMinute: 0,
-      timezone: zone,
+      timezone: timezone,
     }),
     buildCanonicalWindow({
       startDayIndex: 2,
@@ -166,7 +158,7 @@ export function buildRestrictionPreset(
       endDayIndex: 3,
       endHour: 9,
       endMinute: 0,
-      timezone: zone,
+      timezone: timezone,
     }),
     buildCanonicalWindow({
       startDayIndex: 3,
@@ -175,7 +167,7 @@ export function buildRestrictionPreset(
       endDayIndex: 4,
       endHour: 9,
       endMinute: 0,
-      timezone: zone,
+      timezone: timezone,
     }),
     buildCanonicalWindow({
       startDayIndex: 4,
@@ -184,7 +176,7 @@ export function buildRestrictionPreset(
       endDayIndex: 7, // Monday 09:00
       endHour: 9,
       endMinute: 0,
-      timezone: zone,
+      timezone: timezone,
     }),
   ];
   return offHours;
@@ -192,7 +184,7 @@ export function buildRestrictionPreset(
 
 export function detectRestrictionPreset(
   restrictionTimes: RestrictionTimes | undefined,
-  timezone?: string | undefined,
+  timezone: string,
 ): RestrictionPresetKind | null {
   if (!restrictionTimes) {
     return RestrictionPresetKind.Always;
@@ -208,10 +200,9 @@ export function detectRestrictionPreset(
     return null;
   }
 
-  const zone: string = resolveZone(timezone);
   const simple: SimpleWorkingHours | null = WorkingHours.toSimpleHours({
     hours: parsed,
-    timezone: zone,
+    timezone: timezone,
   });
 
   if (
@@ -228,7 +219,7 @@ export function detectRestrictionPreset(
 
   const windows: Array<WindowOnClock> = (parsed.weeklyRestrictionTimes || [])
     .map((window: WeeklyResctriction): WindowOnClock | null => {
-      return WeeklyWindowDays.readWindowOnClock(window, zone);
+      return WeeklyWindowDays.readWindowOnClock(window, timezone);
     })
     .filter((window: WindowOnClock | null): window is WindowOnClock => {
       return window !== null;

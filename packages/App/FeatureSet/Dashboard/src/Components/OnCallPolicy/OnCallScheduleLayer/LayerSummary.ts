@@ -138,13 +138,13 @@ export function hasWeeklyWindowsToCheck(
 export function summarizeRestriction(
   restrictionTimes: RestrictionTimes | undefined,
   /*
-   * The schedule's timezone. Restriction wall-clock hours are ENFORCED by the
-   * engine in this zone, so the summary must render them in it too — otherwise
-   * the chip shows the viewer's browser-zone hours and contradicts both the
-   * schedule-timezone preview on the same screen and who actually gets paged
-   * (audit F10). Omitted => viewer local time (legacy behavior).
+   * The zone the schedule pages in (getPagedTimezone). Restriction wall-clock
+   * hours are ENFORCED by the engine in this zone, so the summary must render
+   * them in it too — otherwise the chip shows the viewer's browser-zone hours
+   * and contradicts both the preview on the same screen and who actually gets
+   * paged (audit F10).
    */
-  timezone?: string | undefined,
+  timezone: string,
 ): string {
   if (!restrictionTimes) {
     return translateTemplate("On call 24/7");
@@ -158,7 +158,7 @@ export function summarizeRestriction(
   }
 
   // A short "(<tz>)" suffix so it is unambiguous which zone the hours are in.
-  const tzSuffix: string = timezone ? ` (${timezone})` : "";
+  const tzSuffix: string = ` (${timezone})`;
 
   if (restrictionType === RestrictionType.Daily) {
     const day: { startTime: Date; endTime: Date } | null =
@@ -221,7 +221,7 @@ export function summarizeRestriction(
 
   const simple: SimpleWorkingHours | null = WorkingHours.toSimpleHours({
     hours: restrictionTimes,
-    timezone: timezone || OneUptimeDate.getCurrentTimezone().toString(),
+    timezone: timezone,
   });
 
   if (simple) {
@@ -300,11 +300,9 @@ export function summarizeStartsAt(startsAt: Date | undefined): string {
 
 /*
  * The following helpers format the concrete rotation SHIFTS the summaries list
- * ("Alice is on call from Mon 9:00 AM to Tue 9:00 AM"). They format the shift's
- * absolute instants in the schedule's timezone when one is set — the same zone
- * the engine pages people in — so the summary can never disagree with who is
- * actually on call. When no timezone is set they fall back to the viewer's
- * local zone.
+ * ("Alice is on call from Mon 9:00 AM to Tue 9:00 AM"): the shift's absolute
+ * instants in the zone given - on a layer's card the one the schedule pages in,
+ * under the timeline the one it is viewed in - or in the reader's own.
  */
 
 // e.g. "Mon, Jul 7, 2025, 9:00 AM EDT"

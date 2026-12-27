@@ -96,7 +96,8 @@ const toLayerUsers: (
 export interface LayerPreviewParams {
   layer: OnCallDutyPolicyScheduleLayer;
   users: Array<OnCallDutyPolicyScheduleLayerUser>;
-  timezone?: string | undefined;
+  // The zone the schedule pages in (getPagedTimezone).
+  timezone: string;
   numberOfShifts?: number | undefined;
   /*
    * User overrides in force for the schedule this layer belongs to, already

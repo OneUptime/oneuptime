@@ -16,6 +16,7 @@ import {
   restoreRemovedLayerUser,
   sortInPriorityOrder,
   sortInTurnOrder,
+  stageLayerInTimezone,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayersDraft";
 import {
   getScheduleLayersSaveUrl,
@@ -413,6 +414,98 @@ describe("a layer moved up or down", () => {
         direction: "down",
       }),
     ).toBe(order);
+  });
+});
+
+/*
+ * The Layers page shows a layer as the server will have it once another zone
+ * is saved for its schedule. The layer hands off at 09:00 in Berlin.
+ */
+describe("another time zone picked for the schedule", () => {
+  const BERLIN: string = "Europe/Berlin";
+  const TOKYO: string = "Asia/Tokyo";
+  const NINE_IN_BERLIN: string = "2026-01-06T08:00:00.000Z";
+  const NINE_IN_TOKYO: string = "2026-01-06T00:00:00.000Z";
+
+  interface PickedZone {
+    name: string;
+    savedTimezone: string | undefined;
+    fromTimezone: string | undefined;
+    toTimezone: string | undefined;
+    // The hand-off before and after it.
+    before: string;
+    after: string;
+  }
+
+  test.each([
+    {
+      name: "a first zone keeps the moment",
+      savedTimezone: undefined,
+      fromTimezone: undefined,
+      toTimezone: BERLIN,
+      before: NINE_IN_BERLIN,
+      after: NINE_IN_BERLIN,
+    },
+    {
+      name: "and so does one picked after another that was not saved",
+      savedTimezone: undefined,
+      fromTimezone: BERLIN,
+      toTimezone: TOKYO,
+      before: NINE_IN_BERLIN,
+      after: NINE_IN_BERLIN,
+    },
+    {
+      name: "and one picked for a zone that OneUptime does not know",
+      savedTimezone: "Mars/Olympus",
+      fromTimezone: "Mars/Olympus",
+      toTimezone: BERLIN,
+      before: NINE_IN_BERLIN,
+      after: NINE_IN_BERLIN,
+    },
+    {
+      name: "from one zone to another it stays at 09:00",
+      savedTimezone: BERLIN,
+      fromTimezone: BERLIN,
+      toTimezone: TOKYO,
+      before: NINE_IN_BERLIN,
+      after: NINE_IN_TOKYO,
+    },
+    {
+      name: "no zone any more keeps the moment",
+      savedTimezone: BERLIN,
+      fromTimezone: BERLIN,
+      toTimezone: undefined,
+      before: NINE_IN_BERLIN,
+      after: NINE_IN_BERLIN,
+    },
+    {
+      name: "the saved moment, after another zone that was not saved",
+      savedTimezone: BERLIN,
+      fromTimezone: TOKYO,
+      toTimezone: undefined,
+      before: NINE_IN_TOKYO,
+      after: NINE_IN_BERLIN,
+    },
+    {
+      name: "a zone after none that was not saved is a change from the saved one",
+      savedTimezone: BERLIN,
+      fromTimezone: undefined,
+      toTimezone: TOKYO,
+      before: NINE_IN_BERLIN,
+      after: NINE_IN_TOKYO,
+    },
+  ])("$name", (picked: PickedZone) => {
+    const draft: OnCallDutyPolicyScheduleLayer = layer(LAYER_A, 1);
+    draft.handOffTime = new Date(picked.before);
+
+    expect(
+      stageLayerInTimezone({
+        layer: draft,
+        savedTimezone: picked.savedTimezone,
+        fromTimezone: picked.fromTimezone,
+        toTimezone: picked.toTimezone,
+      }).handOffTime?.toISOString(),
+    ).toBe(picked.after);
   });
 });
 
