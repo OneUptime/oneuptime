@@ -1,7 +1,10 @@
 //! What Node's StatusAPI says of the datastores, and `/status/ready`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use ou_app::boot::{start, BootPolicy, BootStep};
 use ou_app::datastores::{clickhouse_client, postgres_options, Datastores, PostgresTlsInfo};
 use ou_app::health::{not_ready_answer, within, Health};
@@ -15,18 +18,24 @@ use ou_runtime::app_metrics::health::DEPENDENCY_CHECK_COUNT;
 use ou_testkit::{CapturedLog, TestPgRole};
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Semaphore;
 use url::Url;
 
 use crate::datastores::{postgres, postgres_over_tls_for_sans};
 use crate::support::{closed_port, get, unreachable_pool, Services, TestResult, LIMIT};
 
 fn unreachable() -> TestResult<Datastores> {
+    with_clickhouse_at(closed_port()?)
+}
+
+/// Datastores of which only a ClickHouse at `port` can answer, and no Valkey is set up.
+fn with_clickhouse_at(port: u16) -> TestResult<Datastores> {
     Ok(Datastores {
         postgres: unreachable_pool()?,
         postgres_tls: PostgresTlsInfo::default(),
         read_replica: None,
         clickhouse: clickhouse_client(&ClickHouseSettings {
-            url: format!("http://127.0.0.1:{}", closed_port()?),
+            url: format!("http://127.0.0.1:{port}"),
             username: "default".into(),
             password: String::new(),
             database: "default".into(),
@@ -37,7 +46,7 @@ fn unreachable() -> TestResult<Datastores> {
         cache: None,
         left_in_valkey: None,
         blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
-        local_cache: std::sync::Arc::new(ou_cache::LocalCacheBackend::new(1024)),
+        local_cache: Arc::new(ou_cache::LocalCacheBackend::new(1024)),
     })
 }
 
@@ -126,6 +135,50 @@ async fn datastores_that_do_not_answer_are_reported() -> TestResult {
     assert_eq!(counted("database", "success"), 0.0);
     assert_eq!(counted("global_cache", "success"), 1.0);
     assert_eq!(counted("analytics_database", "failure"), 1.0);
+    Ok(())
+}
+
+/// A ClickHouse that takes its time is asked once for everybody who wants to know, at either
+/// address, and nobody who asks about another datastore waits for it.
+#[tokio::test]
+async fn a_datastore_is_asked_once_for_everybody_who_wants_to_know() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let (counted, may_answer) = (Arc::clone(&asked), Arc::clone(&release));
+    let clickhouse = Router::new().fallback(move || {
+        let (counted, may_answer) = (Arc::clone(&counted), Arc::clone(&may_answer));
+        async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _permit = may_answer.acquire_owned().await;
+            "Ok.\n"
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, clickhouse).await });
+
+    let routes = Health::new(&with_clickhouse_at(port)?).routes();
+    let paths = [
+        "/status/analytics-database",
+        "/api/status/analytics-database",
+    ];
+    let everybody = futures::future::try_join_all((0..10).map(|n| get(&routes, paths[n % 2], &[])));
+    let another = async {
+        while asked.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let cache = get(&routes, "/status/global-cache", &[]).await;
+        release.add_permits(1);
+        cache
+    };
+    let (analytics, cache) =
+        tokio::time::timeout(LIMIT, async { tokio::join!(everybody, another) }).await?;
+    assert_eq!(cache?.status, 200);
+    for answer in analytics? {
+        assert_eq!(answer.json()?, serde_json::json!({ "status": "ok" }));
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    server.abort();
     Ok(())
 }
 
@@ -260,9 +313,9 @@ async fn the_datastores_that_answer_are_ready() -> TestResult {
         "/status/analytics-database",
         "/api/status/database",
     ] {
-        // Each answer is a check of its own, held to `CHECK_TIMEOUT`, which
-        // a loaded machine's datastore can miss once: the route is asked
-        // again until it answers, and a datastore reported down never is.
+        // Each check is held to `CHECK_TIMEOUT`, which a loaded machine's
+        // datastore can miss once: the route is asked again until it
+        // answers, and a datastore reported down never does.
         let deadline = tokio::time::Instant::now() + LIMIT;
         let mut answer = get(&routes, path, &[]).await?;
         while answer.status.as_u16() != 200 && tokio::time::Instant::now() < deadline {
