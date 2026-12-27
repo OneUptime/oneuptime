@@ -52,8 +52,8 @@ export const INVESTIGATION_REASON_PAGE_PATHS: ReadonlyMap<PageMap, string> =
     ],
     [PageMap.INCIDENTS_SETTINGS_AI, "Incidents → AI → Settings"],
     [PageMap.ALERTS_SETTINGS_AI, "Alerts → AI → Settings"],
-    [PageMap.INCIDENTS_AI_LOGS, "Incidents → AI → Logs"],
-    [PageMap.ALERTS_AI_LOGS, "Alerts → AI → Logs"],
+    [PageMap.INCIDENTS_AI_LOGS, "Incidents → AI → Activity"],
+    [PageMap.ALERTS_AI_LOGS, "Alerts → AI → Activity"],
   ]);
 
 // The page every record's own AI settings are on, by its kind.
