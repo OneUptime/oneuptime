@@ -13,6 +13,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::DistributedLock;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::data_check_health::{write_health_of, CheckHealthRow};
+use ou_db_pg::natural_order::natural_sort_key;
 use ou_domain_core::welcome_checklist::{
     parse_welcome_checklist_state, to_welcome_checklist_state_json,
 };
@@ -22,7 +23,6 @@ use ou_domain_incidents::policy_runs::user_on_call_pending::{
 use ou_domain_incidents::rules::{refresh_reminder_schedule, ReminderRecordKind};
 use ou_domain_platform::data_observability::asset_facts::data_asset_late_at;
 use ou_domain_platform::data_observability::pipeline_schedule::data_pipeline_late_at;
-use ou_domain_platform::maintenance_calendar::natural_sort_key;
 use ou_model_hooks::report_schedule::to_current_timezone;
 use ou_workers::execution::{
     take_cron_lock, CronLeaseStore, CronLockConfig, CronLockTakeResult, JobDeadline,

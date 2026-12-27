@@ -124,7 +124,7 @@ fn is_made_with_gaps(name: &str, key: &str, spelled_out: &str) -> bool {
 
 /// Latin letters without their accents, and other forms of a letter as the letter
 /// (`transliterateToAscii`). What has no such form is left for the caller to drop.
-fn transliterate_to_ascii(text: &str) -> String {
+pub(crate) fn transliterate_to_ascii(text: &str) -> String {
     let mut mapped = String::with_capacity(text.len());
     for ch in text.chars() {
         let replacement = match ch {

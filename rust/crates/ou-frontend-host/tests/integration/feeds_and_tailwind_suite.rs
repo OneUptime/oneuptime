@@ -853,7 +853,9 @@ fn ical_folding_escaping_markdown_and_event_rendering() -> TestResult {
                 updated_at: Some(now),
                 version: Some(3),
                 affects: vec!["Core API".to_string()],
-                labels: vec!["10. Storage".to_string(), "2. Network".to_string()],
+                labels: ["10. Storage", "Zone", "Église", "eu-west", "2. Network"]
+                    .map(str::to_string)
+                    .to_vec(),
             },
             MaintenanceCalendarEvent {
                 id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
@@ -910,13 +912,13 @@ fn ical_folding_escaping_markdown_and_event_rendering() -> TestResult {
     assert!(unfolded.contains("…\\n\\nStatus: Scheduled\\nAffects: Core API\\nDetails: https://status.acme.test/scheduled-events/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
     assert!(unfolded.contains("STATUS:CONFIRMED\r\nTRANSP:TRANSPARENT\r\n"));
 
-    // Event B: STATUS:CANCELLED, called-off note, SEQUENCE:2, natural-sorted CATEGORIES ("2. Network,10. Storage").
+    // Event B: STATUS:CANCELLED, called-off note, SEQUENCE:2, and its labels in the order of the Dashboard.
     assert!(unfolded.contains(&format!(
         "DESCRIPTION:{MAINTENANCE_CALENDAR_CALLED_OFF_LINE}\\n\\nMoved to next quarter."
     )));
     assert!(unfolded.contains("SEQUENCE:2\r\n"));
     assert!(unfolded.contains("STATUS:CANCELLED\r\nTRANSP:TRANSPARENT\r\n"));
-    assert!(unfolded.contains("CATEGORIES:2. Network,10. Storage\r\n"));
+    assert!(unfolded.contains("CATEGORIES:2. Network,10. Storage,Église,eu-west,Zone\r\n"));
 
     // Cap at MAINTENANCE_CALENDAR_MAX_EVENTS (1000) with truncation note.
     let many_events: Vec<MaintenanceCalendarEvent> = (0..1005)
