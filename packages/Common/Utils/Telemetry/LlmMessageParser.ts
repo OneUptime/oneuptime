@@ -28,6 +28,7 @@ import {
   LlmEvaluationResult,
 } from "../../Types/Telemetry/LlmAnswerIssue";
 import ModelReasoning, { ModelReasoningReading } from "../LLM/ModelReasoning";
+import { readCutOffJson } from "./CutOffJson";
 
 /*
  * ONE READER FOR WHAT AN AI CALL SAID.
@@ -94,6 +95,11 @@ export interface LlmMessage {
   name: string;
   parts: Array<LlmMessagePart>;
   finishReason: string;
+  /*
+   * Whether its end is missing, and with it what came after it: the client cut
+   * the text off that it is in.
+   */
+  cutOff?: boolean | undefined;
 }
 
 export interface LlmToolRun {
@@ -106,6 +112,8 @@ export interface LlmToolRun {
 export interface LlmCallContent {
   // The system prompt sent apart from the history; "" when none.
   systemInstructions: string;
+  // Whether the client cut it off: its end is missing.
+  areInstructionsCutOff?: boolean | undefined;
   input: Array<LlmMessage>;
   output: Array<LlmMessage>;
   // Lower-cased finish reasons of every choice, deduplicated.
@@ -132,6 +140,8 @@ export interface LlmMessageParserOptions {
    * history must not stall an ingest worker.
    */
   maxJsonLength?: number | undefined;
+  // For a piece of an answer: a blank text is part of what goes on after it.
+  keepsBlankTexts?: boolean | undefined;
 }
 
 type Dictionary = Record<string, unknown>;
@@ -471,6 +481,40 @@ function toStructured(
   return value;
 }
 
+/*
+ * Like toStructured, for a text that its client may have cut off: what there is
+ * of it, and whether its end is missing.
+ */
+function toStructuredOrCut(
+  value: unknown,
+  attributeKey: string,
+  maxJsonLength: number,
+): { value: unknown; isCutOff: boolean } {
+  const whole: unknown = toStructured(value, attributeKey, maxJsonLength);
+  const kept: unknown =
+    typeof whole === "string" && whole.length <= maxJsonLength
+      ? readCutOffJson(whole)
+      : undefined;
+
+  return kept === undefined
+    ? { value: whole, isCutOff: false }
+    : { value: unprefix(kept, attributeKey), isCutOff: true };
+}
+
+// The text that a text is the JSON of, quotes and all; any other as it is.
+function textOfItsJson(text: string): string {
+  if (!text.trimStart().startsWith('"')) {
+    return text;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return typeof parsed === "string" ? parsed : text;
+  } catch {
+    return text;
+  }
+}
+
 function normalizeRole(role: string): string {
   const lower: string = role.trim().toLowerCase();
 
@@ -494,6 +538,54 @@ function normalizeRole(role: string): string {
     default:
       return lower;
   }
+}
+
+const ROLES: ReadonlyArray<string> = [
+  "user",
+  "model",
+  "assistant",
+  "system",
+  "developer",
+  "tool",
+  "function",
+];
+
+/*
+ * Gives the last message of a list that was cut off the role the cut may have
+ * taken from it: the one it has the beginning of or, in a chat, the one whose
+ * turn it is after the message before.
+ */
+function withLastRole(list: unknown, defaultRole: string): unknown {
+  if (!Array.isArray(list)) {
+    return list;
+  }
+
+  const last: Dictionary | null = asDictionary(list[list.length - 1]);
+
+  // The type of an item can say whose it is.
+  if (!last || last["type"] !== undefined) {
+    return list;
+  }
+
+  const begun: string = readString(last, "role");
+  const before: Dictionary | null = asDictionary(list[list.length - 2]);
+  const roleBefore: string =
+    before && defaultRole === "user"
+      ? normalizeRole(readString(before, "role"))
+      : "";
+  let role: string | undefined = undefined;
+
+  if (begun) {
+    role = ROLES.find((known: string): boolean => {
+      return known.startsWith(begun);
+    });
+  } else if (roleBefore === "user" || roleBefore === "tool") {
+    role = "assistant";
+  } else if (roleBefore === "assistant") {
+    role = "user";
+  }
+
+  return role ? [...list.slice(0, -1), { ...last, role: role }] : list;
 }
 
 function mediaPart(
@@ -842,6 +934,56 @@ function toolCallsFromList(list: unknown): Array<LlmMessagePart> {
   return parts;
 }
 
+/*
+ * Gemini CLI calls the model `system` in its details event: where no message is
+ * the assistant's, those are.
+ */
+function withModelNamed(messages: Array<LlmMessage>): Array<LlmMessage> {
+  const namesModel: boolean = messages.some((message: LlmMessage): boolean => {
+    return message.role === "assistant";
+  });
+
+  return messages.map((message: LlmMessage): LlmMessage => {
+    return message.role === "system" && !namesModel
+      ? { ...message, role: "assistant" }
+      : message;
+  });
+}
+
+function saysSomething(part: LlmMessagePart): boolean {
+  return part.type !== LlmMessagePartType.Text || part.text.trim().length > 0;
+}
+
+// An answer with the next piece of it.
+function goOnWith(answer: LlmMessage, piece: LlmMessage): LlmMessage {
+  const parts: Array<LlmMessagePart> = [...answer.parts];
+
+  for (const part of piece.parts) {
+    const isText: boolean =
+      part.type === LlmMessagePartType.Text ||
+      part.type === LlmMessagePartType.Refusal;
+    let at: number = parts.length - 1;
+
+    // A thought in the middle of a text does not end the text.
+    while (isText && parts[at]?.type === LlmMessagePartType.Reasoning) {
+      at--;
+    }
+
+    const before: LlmMessagePart | undefined = parts[at];
+
+    if (
+      before?.type === part.type &&
+      (isText || part.type === LlmMessagePartType.Reasoning)
+    ) {
+      parts[at] = { ...before, text: before.text + part.text };
+    } else {
+      parts.push(part);
+    }
+  }
+
+  return { ...answer, parts: parts, finishReason: piece.finishReason };
+}
+
 export default class LlmMessageParser {
   /*
    * One message object in any provider's shape, or null when it carries
@@ -933,11 +1075,9 @@ export default class LlmMessageParser {
       });
     }
 
-    parts = parts.filter((part: LlmMessagePart): boolean => {
-      return (
-        part.type !== LlmMessagePartType.Text || part.text.trim().length > 0
-      );
-    });
+    if (!options?.keepsBlankTexts) {
+      parts = parts.filter(saysSomething);
+    }
 
     const finishReason: string = readString(
       object,
@@ -1193,6 +1333,109 @@ export default class LlmMessageParser {
   }
 
   /*
+   * The messages of an attribute that lists them. When its client cut the list
+   * off, the last of them says so.
+   */
+  private static readMessages(
+    found: { key: string; value: unknown },
+    defaultRole: string,
+    maxJsonLength: number,
+  ): Array<LlmMessage> {
+    const { value, isCutOff } = toStructuredOrCut(
+      found.value,
+      found.key,
+      maxJsonLength,
+    );
+    const list: unknown = isCutOff ? withLastRole(value, defaultRole) : value;
+    const options: LlmMessageParserOptions = { maxJsonLength: maxJsonLength };
+    const messages: Array<LlmMessage> =
+      found.key === "gen_ai.output.messages" && Array.isArray(list)
+        ? LlmMessageParser.answersIn(list, defaultRole, options)
+        : LlmMessageParser.normalizeMessages(list, defaultRole, options);
+
+    if (!isCutOff) {
+      return messages;
+    }
+
+    const last: LlmMessage = messages.pop() || {
+      role: defaultRole,
+      name: "",
+      parts: [],
+      finishReason: "",
+    };
+    const lastPart: LlmMessagePart | undefined =
+      last.parts[last.parts.length - 1];
+    // Half the name of a part's type is none that is known: the part is its JSON.
+    const isHalfAPart: boolean =
+      lastPart?.type === LlmMessagePartType.Other &&
+      lastPart.text.startsWith("{");
+
+    return [
+      ...messages,
+      {
+        ...last,
+        parts: isHalfAPart ? last.parts.slice(0, -1) : last.parts,
+        cutOff: true,
+      },
+    ];
+  }
+
+  /*
+   * The answers in the list of gen_ai.output.messages. An answer there says why
+   * it ended. What does not is a piece of one, as Gemini CLI lists the stream
+   * of an answer, and the model's next message goes on with it.
+   */
+  private static answersIn(
+    list: Array<unknown>,
+    defaultRole: string,
+    options: LlmMessageParserOptions,
+  ): Array<LlmMessage> {
+    const answers: Array<LlmMessage> = [];
+    const isOfTheModel: (message: LlmMessage) => boolean = (
+      message: LlmMessage,
+    ): boolean => {
+      return (message.role || defaultRole) === "assistant";
+    };
+
+    for (const item of list) {
+      const message: LlmMessage | null = LlmMessageParser.normalizeMessage(
+        item,
+        { ...options, keepsBlankTexts: true },
+      );
+
+      if (!message) {
+        continue;
+      }
+
+      const answer: LlmMessage | undefined = answers[answers.length - 1];
+
+      if (
+        answer &&
+        !answer.finishReason &&
+        isOfTheModel(answer) &&
+        isOfTheModel(message)
+      ) {
+        answers[answers.length - 1] = goOnWith(answer, message);
+      } else {
+        answers.push(message);
+      }
+    }
+
+    return answers
+      .map((answer: LlmMessage): LlmMessage => {
+        return { ...answer, parts: answer.parts.filter(saysSomething) };
+      })
+      .filter((answer: LlmMessage): boolean => {
+        return Boolean(
+          answer.parts.length > 0 || answer.role || answer.finishReason,
+        );
+      })
+      .map((answer: LlmMessage): LlmMessage => {
+        return { ...answer, role: answer.role || defaultRole };
+      });
+  }
+
+  /*
    * Everything the call said. Used by the conversation view and the span
    * panel; the ingest path uses readAnswer, which never reads the prompt.
    */
@@ -1214,13 +1457,16 @@ export default class LlmMessageParser {
       events: events,
       maxJsonLength: maxJsonLength,
     });
-
-    return {
-      systemInstructions: LlmMessageParser.readSystemInstructions(
+    const instructions: { text: string; isCutOff: boolean } =
+      LlmMessageParser.readSystemInstructions(
         reader,
         detailsEvent,
         maxJsonLength,
-      ),
+      );
+
+    return {
+      systemInstructions: instructions.text,
+      ...(instructions.isCutOff ? { areInstructionsCutOff: true } : {}),
       input: LlmMessageParser.readInput(
         reader,
         detailsEvent,
@@ -1416,10 +1662,10 @@ export default class LlmMessageParser {
       ) {
         oversizedText = jsonOutput.value;
       } else {
-        output = LlmMessageParser.normalizeMessages(
-          toStructured(jsonOutput.value, jsonOutput.key, maxJsonLength),
+        output = LlmMessageParser.readMessages(
+          jsonOutput,
           "assistant",
-          { maxJsonLength: maxJsonLength },
+          maxJsonLength,
         );
       }
     }
@@ -1430,10 +1676,12 @@ export default class LlmMessageParser {
 
       if (!isBlank(eventOutput)) {
         recorded = true;
-        output = LlmMessageParser.normalizeMessages(
-          toStructured(eventOutput, "gen_ai.output.messages", maxJsonLength),
-          "assistant",
-          { maxJsonLength: maxJsonLength },
+        output = withModelNamed(
+          LlmMessageParser.readMessages(
+            { key: "gen_ai.output.messages", value: eventOutput },
+            "assistant",
+            maxJsonLength,
+          ),
         );
       }
     }
@@ -1610,7 +1858,7 @@ export default class LlmMessageParser {
     reader: AttributeReader,
     detailsEvent: AttributeReader | null,
     maxJsonLength: number,
-  ): string {
+  ): { text: string; isCutOff: boolean } {
     let found: { key: string; value: unknown } = reader.first(
       LlmSystemInstructionsAttributeKeys,
     );
@@ -1620,28 +1868,34 @@ export default class LlmMessageParser {
     }
 
     if (!found.key) {
-      return "";
+      return { text: "", isCutOff: false };
     }
 
-    const structured: unknown = toStructured(
+    const { value, isCutOff } = toStructuredOrCut(
       found.value,
       found.key,
       maxJsonLength,
     );
 
-    if (typeof structured === "string") {
-      return structured.trim();
+    if (typeof value === "string") {
+      return { text: textOfItsJson(value).trim(), isCutOff: isCutOff };
     }
 
-    return partsFromContent(structured, maxJsonLength)
-      .filter((part: LlmMessagePart): boolean => {
-        return part.type === LlmMessagePartType.Text;
-      })
-      .map((part: LlmMessagePart): string => {
-        return part.text;
-      })
-      .join("\n\n")
-      .trim();
+    // Gemini has them in a message, or in the parts of one.
+    const parts: unknown = asDictionary(value)?.["parts"] ?? value;
+
+    return {
+      text: partsFromContent(parts, maxJsonLength)
+        .filter((part: LlmMessagePart): boolean => {
+          return part.type === LlmMessagePartType.Text;
+        })
+        .map((part: LlmMessagePart): string => {
+          return part.text;
+        })
+        .join("\n\n")
+        .trim(),
+      isCutOff: isCutOff,
+    };
   }
 
   private static readInput(
@@ -1662,22 +1916,25 @@ export default class LlmMessageParser {
         return [];
       }
 
-      return LlmMessageParser.normalizeMessages(
-        toStructured(jsonInput.value, jsonInput.key, maxJsonLength),
-        "user",
-        { maxJsonLength: maxJsonLength },
-      );
+      return LlmMessageParser.readMessages(jsonInput, "user", maxJsonLength);
     }
 
     if (detailsEvent) {
       const eventInput: unknown = detailsEvent.get("gen_ai.input.messages");
 
       if (!isBlank(eventInput)) {
-        return LlmMessageParser.normalizeMessages(
-          toStructured(eventInput, "gen_ai.input.messages", maxJsonLength),
+        const messages: Array<LlmMessage> = LlmMessageParser.readMessages(
+          { key: "gen_ai.input.messages", value: eventInput },
           "user",
-          { maxJsonLength: maxJsonLength },
+          maxJsonLength,
         );
+
+        // A system message is the instructions, unless they stand apart.
+        const areApart: boolean =
+          !isBlank(detailsEvent.get("gen_ai.system_instructions")) &&
+          messages[0]?.role !== "system";
+
+        return areApart ? withModelNamed(messages) : messages;
       }
     }
 

@@ -3,15 +3,15 @@ import { SpanEvent } from "Common/Models/AnalyticsModels/Span";
 import {
   LlmAgentNameAttributeKeys,
   LlmAttributeNamespacePrefixes,
-  LlmCompletionEventNames,
   LlmCompletionIndexedMessageConventions,
   LlmCompletionJsonAttributeKeys,
+  LlmContentEventNames,
   LlmCostAttributeKeys,
   LlmEndUserAttributeKeys,
   LlmFinishReasonAttributeKeys,
+  LlmIndexedMessageConvention,
   LlmMaxTokensAttributeKeys,
   LlmOperationAttributeKeys,
-  LlmPromptEventNames,
   LlmPromptIndexedMessageConventions,
   LlmPromptJsonAttributeKeys,
   LlmRequestModelAttributeKeys,
@@ -24,9 +24,18 @@ import {
   LlmUserEmailAttributeKeys,
   LlmUserIdAttributeKeys,
 } from "Common/Types/Telemetry/LlmConventions";
+import {
+  LlmCallKind,
+  LlmCallKindUtil,
+} from "Common/Types/Telemetry/LlmCallKind";
 import LlmTokenUsageUtil, {
   LlmTokenUsage,
 } from "Common/Types/Telemetry/LlmTokenUsage";
+import LlmMessageParser, {
+  LlmCallContent,
+  LlmMessage as ParsedLlmMessage,
+  LlmMessageParserOptions,
+} from "Common/Utils/Telemetry/LlmMessageParser";
 
 /*
  * Frontend helper for rendering LLM / GenAI / agent spans in a first-class
@@ -34,7 +43,9 @@ import LlmTokenUsageUtil, {
  * (Common/Server/Utils/Telemetry/LlmSpan.ts) but additionally reconstructs the
  * prompt / completion CONTENT for display. Content is intentionally left out of
  * the denormalized DB columns and lives in the span attributes/events map, so
- * this parsing happens at render time on whatever the API returned.
+ * this parsing happens at render time on whatever the API returned. It is read
+ * with LlmMessageParser, as the log events of a call are, so a call says here
+ * what it says in its conversation.
  *
  * The recognized attribute keys / event names / message conventions all come
  * from the shared Common/Types/Telemetry/LlmConventions module, which the
@@ -44,6 +55,8 @@ import LlmTokenUsageUtil, {
 export interface LlmMessage {
   role: string;
   content: string;
+  // Whether the rest of it, and what came after it, never reached OneUptime.
+  cutOff?: boolean | undefined;
 }
 
 export interface LlmSpanDisplay {
@@ -81,11 +94,68 @@ export interface LlmSpanDisplay {
   maxTokens: string;
   topP: string;
   finishReasons: string;
+  // The instructions a call names apart from its messages, if it does.
+  instructions: Array<LlmMessage>;
   promptMessages: Array<LlmMessage>;
   completionMessages: Array<LlmMessage>;
 }
 
 type FlatAttributes = Record<string, string>;
+
+// A span's attributes by their dotted names, each with the value it came with.
+type AttributeValues = Record<string, unknown>;
+
+/*
+ * What these were given and gave back is no chat but a tool's arguments, the
+ * texts to embed, what was found: a conversation has no messages of theirs.
+ */
+const KINDS_WITHOUT_CHAT: ReadonlyArray<LlmCallKind> = [
+  LlmCallKind.Tool,
+  LlmCallKind.Embedding,
+  LlmCallKind.Retrieval,
+];
+
+const JSON_MESSAGE_KEYS: ReadonlyArray<string> = [
+  ...LlmPromptJsonAttributeKeys,
+  ...LlmCompletionJsonAttributeKeys,
+];
+
+const INDEXED_MESSAGE_PREFIXES: ReadonlyArray<string> = [
+  ...LlmPromptIndexedMessageConventions,
+  ...LlmCompletionIndexedMessageConventions,
+].map((convention: LlmIndexedMessageConvention): string => {
+  return `${convention.prefix}.`;
+});
+
+// Messages as the panel shows them: each with all it says as one text.
+export function toPanelMessages(
+  messages: Array<ParsedLlmMessage>,
+): Array<LlmMessage> {
+  return messages.map((message: ParsedLlmMessage): LlmMessage => {
+    return {
+      role: message.role,
+      content: LlmMessageParser.toDisplayText(message),
+      ...(message.cutOff ? { cutOff: true } : {}),
+    };
+  });
+}
+
+// Instructions that stand apart, as the message they are to the model.
+export function toPanelInstructions(
+  content: LlmCallContent,
+): Array<LlmMessage> {
+  if (!content.systemInstructions) {
+    return [];
+  }
+
+  return [
+    {
+      role: "system",
+      content: content.systemInstructions,
+      ...(content.areInstructionsCutOff ? { cutOff: true } : {}),
+    },
+  ];
+}
 
 export default class LlmSpanDisplayUtil {
   /**
@@ -96,7 +166,8 @@ export default class LlmSpanDisplayUtil {
     attributes: JSONObject | undefined;
     events?: Array<SpanEvent> | undefined;
   }): LlmSpanDisplay {
-    const flat: FlatAttributes = this.flatten(data.attributes);
+    const values: AttributeValues = this.flatten(data.attributes);
+    const flat: FlatAttributes = this.toTexts(values);
 
     const display: LlmSpanDisplay = {
       isLlmSpan: false,
@@ -121,6 +192,7 @@ export default class LlmSpanDisplayUtil {
       maxTokens: this.firstString(flat, LlmMaxTokensAttributeKeys),
       topP: this.firstString(flat, LlmTopPAttributeKeys),
       finishReasons: this.firstString(flat, LlmFinishReasonAttributeKeys),
+      instructions: [],
       promptMessages: [],
       completionMessages: [],
     };
@@ -158,13 +230,9 @@ export default class LlmSpanDisplayUtil {
       }
     }
 
-    display.promptMessages = this.extractPromptMessages(flat, data.events);
-    display.completionMessages = this.extractCompletionMessages(
-      flat,
-      data.events,
-    );
+    this.readMessages(values, data.events, display);
 
-    display.isLlmSpan = this.detectIsLlm(flat, display);
+    display.isLlmSpan = this.detectIsLlm(values, data.events, display);
 
     /*
      * Identity is resolved ONLY for LLM spans, gated exactly as the ingest
@@ -204,7 +272,8 @@ export default class LlmSpanDisplayUtil {
   }
 
   private static detectIsLlm(
-    flat: FlatAttributes,
+    values: AttributeValues,
+    events: Array<SpanEvent> | undefined,
     display: LlmSpanDisplay,
   ): boolean {
     if (
@@ -215,211 +284,111 @@ export default class LlmSpanDisplayUtil {
       display.agentName ||
       display.toolName ||
       display.totalTokens > 0 ||
-      display.promptMessages.length > 0 ||
-      display.completionMessages.length > 0
+      // An input.value can be on any span: only a chat in it says so.
+      JSON_MESSAGE_KEYS.some((key: string): boolean => {
+        return this.holdsChat(values[key]);
+      }) ||
+      (Array.isArray(events) &&
+        events.some((event: SpanEvent): boolean => {
+          return LlmContentEventNames.includes(event?.name);
+        }))
     ) {
       return true;
     }
 
-    return Object.keys(flat).some((key: string) => {
+    return Object.keys(values).some((key: string) => {
       return LlmAttributeNamespacePrefixes.some((prefix: string) => {
         return key.startsWith(prefix);
       });
     });
   }
 
-  private static extractPromptMessages(
-    flat: FlatAttributes,
+  /*
+   * What the call was sent and what it answered. Messages in indexed
+   * attributes come first: an OpenInference span has its whole request in
+   * input.value beside them.
+   */
+  private static readMessages(
+    values: AttributeValues,
     events: Array<SpanEvent> | undefined,
-  ): Array<LlmMessage> {
-    // Indexed prompt conventions (OpenLLMetry, then OpenInference).
-    for (const convention of LlmPromptIndexedMessageConventions) {
-      const messages: Array<LlmMessage> = this.collectIndexed(
-        flat,
-        convention.prefix,
-        convention.contentSuffix,
-        convention.roleSuffix,
-      );
-      if (messages.length > 0) {
-        return messages;
-      }
-    }
-
-    // JSON-encoded message arrays.
-    const jsonMessages: Array<LlmMessage> = this.parseMessagesJson(
-      this.firstDefined(flat, LlmPromptJsonAttributeKeys),
+    display: LlmSpanDisplay,
+  ): void {
+    const hasChat: boolean = !KINDS_WITHOUT_CHAT.includes(
+      LlmCallKindUtil.getKind({
+        operation: display.operation,
+        model: display.requestModel,
+        toolName: display.toolName,
+        agentName: display.agentName,
+      }),
     );
-    if (jsonMessages.length > 0) {
-      return jsonMessages;
-    }
+    const indexed: AttributeValues = {};
+    const others: AttributeValues = {};
 
-    // Content events (system/user/tool messages).
-    return this.collectEventMessages(events, LlmPromptEventNames);
-  }
-
-  private static extractCompletionMessages(
-    flat: FlatAttributes,
-    events: Array<SpanEvent> | undefined,
-  ): Array<LlmMessage> {
-    // Indexed completion conventions (OpenLLMetry, then OpenInference).
-    for (const convention of LlmCompletionIndexedMessageConventions) {
-      const messages: Array<LlmMessage> = this.collectIndexed(
-        flat,
-        convention.prefix,
-        convention.contentSuffix,
-        convention.roleSuffix,
+    for (const key of Object.keys(values)) {
+      const isIndexed: boolean = INDEXED_MESSAGE_PREFIXES.some(
+        (prefix: string): boolean => {
+          return key.startsWith(prefix);
+        },
       );
-      if (messages.length > 0) {
-        return messages;
+
+      if (isIndexed) {
+        indexed[key] = values[key];
+      } else if (
+        hasChat ||
+        !JSON_MESSAGE_KEYS.includes(key) ||
+        this.holdsChat(values[key])
+      ) {
+        others[key] = values[key];
       }
     }
 
-    // JSON-encoded message arrays.
-    const jsonMessages: Array<LlmMessage> = this.parseMessagesJson(
-      this.firstDefined(flat, LlmCompletionJsonAttributeKeys),
+    // One call: its messages are read however long they are.
+    const options: LlmMessageParserOptions = { maxJsonLength: Infinity };
+    const first: LlmCallContent = LlmMessageParser.readCallContent({
+      attributes: indexed,
+      options: options,
+    });
+    const rest: LlmCallContent = LlmMessageParser.readCallContent({
+      attributes: others,
+      events: events,
+      options: options,
+    });
+
+    display.instructions = toPanelInstructions(rest);
+    display.promptMessages = toPanelMessages(
+      first.input.length > 0 ? first.input : rest.input,
     );
-    if (jsonMessages.length > 0) {
-      return jsonMessages;
-    }
-
-    return this.collectEventMessages(events, LlmCompletionEventNames);
+    display.completionMessages = toPanelMessages(
+      first.output.length > 0 ? first.output : rest.output,
+    );
   }
 
-  // Collect `${prefix}.${i}.${contentSuffix}` / `${prefix}.${i}.${roleSuffix}`.
-  private static collectIndexed(
-    flat: FlatAttributes,
-    prefix: string,
-    contentSuffix: string,
-    roleSuffix: string,
-  ): Array<LlmMessage> {
-    const byIndex: Map<number, LlmMessage> = new Map();
+  // Whether a value is a chat, or the JSON of one: messages with a role or a content.
+  private static holdsChat(value: unknown): boolean {
+    let list: unknown = value;
 
-    for (const key of Object.keys(flat)) {
-      if (!key.startsWith(`${prefix}.`)) {
-        continue;
-      }
-      const rest: string = key.substring(prefix.length + 1);
-      const dotIndex: number = rest.indexOf(".");
-      if (dotIndex < 0) {
-        continue;
-      }
-      const indexPart: string = rest.substring(0, dotIndex);
-      const index: number = Number(indexPart);
-      if (!Number.isInteger(index)) {
-        continue;
-      }
-      const suffix: string = rest.substring(dotIndex + 1);
-      const existing: LlmMessage = byIndex.get(index) || {
-        role: "",
-        content: "",
-      };
-      if (suffix === contentSuffix) {
-        existing.content = flat[key] || "";
-      } else if (suffix === roleSuffix) {
-        existing.role = flat[key] || "";
-      }
-      byIndex.set(index, existing);
-    }
-
-    return Array.from(byIndex.entries())
-      .sort((a: [number, LlmMessage], b: [number, LlmMessage]): number => {
-        return a[0] - b[0];
-      })
-      .map((entry: [number, LlmMessage]): LlmMessage => {
-        return entry[1];
-      })
-      .filter((message: LlmMessage): boolean => {
-        return Boolean(message.content || message.role);
-      });
-  }
-
-  private static collectEventMessages(
-    events: Array<SpanEvent> | undefined,
-    eventNames: Array<string>,
-  ): Array<LlmMessage> {
-    if (!events || events.length === 0) {
-      return [];
-    }
-
-    const messages: Array<LlmMessage> = [];
-
-    for (const event of events) {
-      if (!event || !eventNames.includes(event.name)) {
-        continue;
-      }
-      const attrs: JSONObject = (event.attributes as JSONObject) || {};
-      const role: string =
-        attrs["role"]?.toString() ||
-        (event.name === "gen_ai.choice" ? "assistant" : event.name);
-      let content: string = attrs["content"]?.toString() || "";
-
-      if (!content && attrs["message"]) {
-        content = this.stringifyMaybeJson(attrs["message"]);
-      }
-
-      if (content || role) {
-        messages.push({ role: role, content: content });
-      }
-    }
-
-    return messages;
-  }
-
-  private static parseMessagesJson(
-    value: string | undefined,
-  ): Array<LlmMessage> {
-    if (!value || typeof value !== "string") {
-      return [];
-    }
-
-    const trimmed: string = value.trim();
-    if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) {
-      return [];
-    }
-
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      const list: Array<unknown> = Array.isArray(parsed) ? parsed : [parsed];
-      const messages: Array<LlmMessage> = [];
-
-      for (const item of list) {
-        if (!item || typeof item !== "object") {
-          continue;
-        }
-        const obj: Record<string, unknown> = item as Record<string, unknown>;
-        const role: string = obj["role"] ? String(obj["role"]) : "";
-        const content: string = this.stringifyMaybeJson(obj["content"]);
-        if (role || content) {
-          messages.push({ role: role, content: content });
-        }
-      }
-
-      return messages;
-    } catch {
-      return [];
-    }
-  }
-
-  private static stringifyMaybeJson(value: unknown): string {
-    if (value === null || value === undefined) {
-      return "";
-    }
     if (typeof value === "string") {
-      return value;
+      try {
+        list = JSON.parse(value);
+      } catch {
+        return false;
+      }
     }
-    try {
-      return JSON.stringify(value, null, 2);
-    } catch {
-      return String(value);
-    }
+
+    return (Array.isArray(list) ? list : [list]).some(
+      (item: unknown): boolean => {
+        const message: JSONObject | null = item as JSONObject | null;
+        return Boolean(message?.["role"] || message?.["content"]);
+      },
+    );
   }
 
-  // Flatten possibly-nested attributes into dotted string key/value pairs.
+  // Flatten possibly-nested attributes into dotted keys.
   private static flatten(
     obj: JSONObject | undefined,
     prefix: string = "",
-    out: FlatAttributes = {},
-  ): FlatAttributes {
+    out: AttributeValues = {},
+  ): AttributeValues {
     if (!obj) {
       return out;
     }
@@ -432,30 +401,26 @@ export default class LlmSpanDisplayUtil {
       if (typeof value === "object" && !Array.isArray(value)) {
         this.flatten(value as JSONObject, full, out);
       } else {
-        out[full] = Array.isArray(value)
-          ? value
-              .map((entry: unknown): string => {
-                return String(entry);
-              })
-              .join(", ")
-          : String(value);
+        out[full] = value;
       }
     }
     return out;
   }
 
-  // First non-empty value among the candidate keys (mirrors `a || b || c`).
-  private static firstDefined(
-    flat: FlatAttributes,
-    keys: Array<string>,
-  ): string | undefined {
-    for (const key of keys) {
-      const value: string | undefined = flat[key];
-      if (value !== undefined && value !== "") {
-        return value;
-      }
+  // The same attributes with each value as one text.
+  private static toTexts(values: AttributeValues): FlatAttributes {
+    const texts: FlatAttributes = {};
+    for (const key of Object.keys(values)) {
+      const value: unknown = values[key];
+      texts[key] = Array.isArray(value)
+        ? value
+            .map((entry: unknown): string => {
+              return String(entry);
+            })
+            .join(", ")
+        : String(value);
     }
-    return undefined;
+    return texts;
   }
 
   private static firstString(
