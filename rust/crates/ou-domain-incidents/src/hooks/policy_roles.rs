@@ -10,22 +10,14 @@
 //! sent nothing about the role: their page told them of the incident. The hooks of an episode's
 //! roles carry it into the episode's incidents.
 
+use super::episode_roles::EPISODE_ROLES;
+use super::incident_roles::INCIDENT_ROLES;
 use super::role_feed_text::RoleCause;
-use super::{columns, find_rows, id_of, is_project_member, object, read, table};
+use super::roles::{IncidentRole, RoleTable};
+use super::{columns, find_rows, id_of, is_project_member, object, table};
 use crate::escalation::{ExecutionLogRecord, TriggeredRecordKind};
-use crate::record_locks::{LockName, LockTimes, RecordLock};
-use ou_db_pg::{CreateBy, DbError, HookContext, InteractionProps, PgRow, PgService};
-use ou_runtime::job_places::WaitsOutside;
+use ou_db_pg::{DbError, HookContext, InteractionProps, PgService};
 use serde_json::{json, Value};
-use std::time::Duration;
-
-/// Held while a role is given on a record: two policies that page at the same moment would both
-/// find a role free that takes one person (`ON_CALL_POLICY_INCIDENT_ROLE_LOCK_NAMESPACE`).
-const ROLE_LOCK: &str = "OnCallPolicyIncidentRole";
-const ROLE_LOCK_TIMES: LockTimes = LockTimes {
-    lasts: Duration::from_secs(15),
-    wait: Duration::from_secs(30),
-};
 
 /// Whom a level of a policy paged, in the order it did, and about what.
 #[derive(Debug, Clone)]
@@ -34,27 +26,17 @@ pub(crate) struct PagedByPolicy {
     policy_id: String,
     people: Vec<String>,
     record_id: String,
-    /// Where the record's roles are, and the column there that names the record.
-    roles_table: &'static str,
-    record_column: &'static str,
-}
-
-/// The role a policy gives.
-struct PolicyRole {
-    id: String,
-    takes_one_person: bool,
-    cause: RoleCause,
+    /// Where the record's roles are.
+    roles: &'static RoleTable,
 }
 
 impl PagedByPolicy {
     /// `people`, whom a level of `run` paged. `None` for a run that gives nobody a role: of no
     /// policy, about no incident, for observers, or a test.
     pub(crate) fn of(run: &ExecutionLogRecord, people: &[String]) -> Option<Self> {
-        let (roles_table, record_column) = match run.record_kind {
-            TriggeredRecordKind::Incident => ("IncidentMember", "incidentId"),
-            TriggeredRecordKind::IncidentEpisode => {
-                ("IncidentEpisodeRoleMember", "incidentEpisodeId")
-            }
+        let roles = match run.record_kind {
+            TriggeredRecordKind::Incident => &INCIDENT_ROLES,
+            TriggeredRecordKind::IncidentEpisode => &EPISODE_ROLES,
             TriggeredRecordKind::Alert
             | TriggeredRecordKind::AlertEpisode
             | TriggeredRecordKind::TestPage => return None,
@@ -68,8 +50,7 @@ impl PagedByPolicy {
             policy_id: run.on_call_duty_policy_id.clone(),
             people: people.to_vec(),
             record_id: run.record_id.clone(),
-            roles_table,
-            record_column,
+            roles,
         })
     }
 
@@ -95,32 +76,32 @@ impl PagedByPolicy {
     async fn try_to_give_role(&self, service: &PgService) -> Result<(), DbError> {
         let ctx = HookContext {
             service,
-            table: table(self.roles_table)?,
+            table: table(self.roles.table)?,
         };
-        let Some(role) = self.role(ctx).await? else {
+        let Some((role, cause)) = self.role(ctx).await? else {
             return Ok(());
         };
-        let lock = format!("{}-{}", self.record_id, role.id).to_lowercase();
-        let held = RecordLock::take(LockName::new(ROLE_LOCK, lock), ROLE_LOCK_TIMES)
-            .outside()
-            .await;
-        let given = self.give(ctx, &role).await;
-        held.release().await;
-        given
+        for person in &self.people {
+            if let Err(error) = self.give_to(ctx, person, &role, &cause).await {
+                self.log(person, &error);
+            }
+        }
+        Ok(())
     }
 
-    /// The role the policy gives. `None` when it gives none, or either is gone.
-    async fn role(&self, ctx: HookContext<'_>) -> Result<Option<PolicyRole>, DbError> {
-        let of_project = |id: &str| {
-            object([
-                ("_id", json!(id)),
-                ("projectId", json!(self.project_id.as_str())),
-            ])
-        };
+    /// The role the policy gives, and why: the policy. `None` when it gives none, or either is
+    /// gone.
+    async fn role(
+        &self,
+        ctx: HookContext<'_>,
+    ) -> Result<Option<(IncidentRole, RoleCause)>, DbError> {
         let policy = find_rows(
             ctx,
             "OnCallDutyPolicy",
-            of_project(&self.policy_id),
+            object([
+                ("_id", json!(self.policy_id)),
+                ("projectId", json!(self.project_id)),
+            ]),
             columns(&["name", "incidentRoleId"]),
             None,
             1,
@@ -133,89 +114,31 @@ impl PagedByPolicy {
         else {
             return Ok(None);
         };
-        let role = find_rows(
-            ctx,
-            "IncidentRole",
-            of_project(&role_id),
-            columns(&["isPrimaryRole", "canAssignMultipleUsers"]),
-            None,
-            1,
-        )
-        .await?;
-        Ok(role.first().map(|role| PolicyRole {
-            // The Incident Commander is one person, whatever the role says.
-            takes_one_person: is_on(role, "isPrimaryRole")
-                || !is_on(role, "canAssignMultipleUsers"),
-            cause: RoleCause::OnCallPolicy {
-                policy_name: policy
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            },
-            id: role_id,
-        }))
+        let role = IncidentRole::read(ctx, &self.project_id, &role_id).await?;
+        let policy_name = policy
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Ok(role.map(|role| (role, RoleCause::OnCallPolicy { policy_name })))
     }
 
-    async fn give(&self, ctx: HookContext<'_>, role: &PolicyRole) -> Result<(), DbError> {
-        let on_record = object([
-            ("projectId", json!(self.project_id)),
-            (self.record_column, json!(self.record_id)),
-            ("incidentRoleId", json!(role.id)),
-        ]);
-        let mut holders: Vec<String> = read(ctx, self.roles_table, on_record, &["userId"], None)
-            .await?
-            .iter()
-            .map(|holder| id_of(holder, "userId"))
-            .filter(|user_id| !user_id.is_empty())
-            .collect();
-        for person in &self.people {
-            if role.takes_one_person && !holders.is_empty() {
-                break;
-            }
-            if holders
-                .iter()
-                .any(|holder| holder.eq_ignore_ascii_case(person))
-            {
-                continue;
-            }
-            match self.give_to(ctx, person, role).await {
-                Ok(true) => holders.push(person.clone()),
-                Ok(false) => {}
-                Err(error) => self.log(person, &error),
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether `person` was given the role: not when they are no member of the project.
+    /// Gives `person` the role where it is free for them: not when they are no member of the
+    /// project.
     async fn give_to(
         &self,
         ctx: HookContext<'_>,
         person: &str,
-        role: &PolicyRole,
-    ) -> Result<bool, DbError> {
+        role: &IncidentRole,
+        cause: &RoleCause,
+    ) -> Result<(), DbError> {
         if !is_project_member(ctx, &self.project_id, person).await? {
-            return Ok(false);
+            return Ok(());
         }
-        let mut member = object([
-            ("projectId", json!(self.project_id)),
-            (self.record_column, json!(self.record_id)),
-            ("userId", json!(person)),
-            ("incidentRoleId", json!(role.id)),
-        ]);
-        if self.roles_table == "IncidentMember" {
-            member.insert("isMemberNotified".to_string(), json!(true));
-        }
-        let mut create_by = CreateBy::new(member, InteractionProps::root());
-        create_by.misc_data_props = role.cause.to_misc();
-        ctx.service
-            .create_with(table(self.roles_table)?, create_by)
+        let record = (self.project_id.as_str(), self.record_id.as_str());
+        let root = InteractionProps::root();
+        role.give(ctx, self.roles, record, person, root, Some(cause))
             .await?;
-        Ok(true)
+        Ok(())
     }
-}
-
-fn is_on(row: &PgRow, column: &str) -> bool {
-    row.get(column).and_then(Value::as_bool).unwrap_or_default()
 }

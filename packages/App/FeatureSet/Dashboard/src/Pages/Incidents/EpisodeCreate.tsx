@@ -37,7 +37,7 @@ import {
   FormFieldCollapsibleSection,
 } from "Common/UI/Components/Forms/Types/Field";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
-import IncidentEpisodeRoleMember from "Common/Models/DatabaseModels/IncidentEpisodeRoleMember";
+import { giveIncidentEpisodeRoleOnDeclare } from "../../Utils/EventRoleAssignment";
 import IncidentRole from "Common/Models/DatabaseModels/IncidentRole";
 import UserUtil from "Common/UI/Utils/User";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -367,18 +367,10 @@ const EpisodeCreate: FunctionComponent<
                   for (const assignment of roleAssignmentsRef.current) {
                     for (const userId of assignment.userIds) {
                       try {
-                        const episodeRoleMember: IncidentEpisodeRoleMember =
-                          new IncidentEpisodeRoleMember();
-                        episodeRoleMember.projectId = projectId;
-                        episodeRoleMember.incidentEpisodeId = episodeId;
-                        episodeRoleMember.incidentRoleId = new ObjectID(
-                          assignment.roleId,
-                        );
-                        episodeRoleMember.userId = new ObjectID(userId);
-
-                        await ModelAPI.create({
-                          model: episodeRoleMember,
-                          modelType: IncidentEpisodeRoleMember,
+                        await giveIncidentEpisodeRoleOnDeclare({
+                          incidentEpisodeId: episodeId,
+                          userId: new ObjectID(userId),
+                          roleId: new ObjectID(assignment.roleId),
                         });
                       } catch {
                         // Continue with other assignments even if one fails
@@ -422,16 +414,10 @@ const EpisodeCreate: FunctionComponent<
                       const roleId: string = primaryRole.id!.toString();
                       if (!assignedRoleIds.has(roleId)) {
                         try {
-                          const episodeRoleMember: IncidentEpisodeRoleMember =
-                            new IncidentEpisodeRoleMember();
-                          episodeRoleMember.projectId = projectId;
-                          episodeRoleMember.incidentEpisodeId = episodeId;
-                          episodeRoleMember.incidentRoleId = primaryRole.id!;
-                          episodeRoleMember.userId = currentUserId;
-
-                          await ModelAPI.create({
-                            model: episodeRoleMember,
-                            modelType: IncidentEpisodeRoleMember,
+                          await giveIncidentEpisodeRoleOnDeclare({
+                            incidentEpisodeId: episodeId,
+                            userId: currentUserId,
+                            roleId: primaryRole.id!,
                           });
                         } catch {
                           // Continue even if assignment fails

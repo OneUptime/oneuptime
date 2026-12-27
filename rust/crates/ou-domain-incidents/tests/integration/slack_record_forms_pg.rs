@@ -563,7 +563,7 @@ async fn the_severity_of_an_incident_is_changed() -> TestResult {
 async fn a_role_is_given_and_handed_on() -> TestResult {
     let chat = ou_testkit::or_skip!(Chat::new().await?);
     let w = &chat.on_call;
-    role(w, "Responder", false, true).await?;
+    let responder = role(w, "Responder", false, true).await?;
     role(w, "Commander", true, false).await?;
     let incident = w.open(Kind::Incident, Severity::Low, &[]).await?;
     let form = chat.opens("U0ADA", "ViewAssignIncidentRole", incident);
@@ -611,6 +611,21 @@ async fn a_role_is_given_and_handed_on() -> TestResult {
         chat.whispered(1).await?,
         ["Cat Stevens is already Commander on Incident #1. Nothing changed."]
     );
+
+    // Bob and Cat have shared Responder since before it took one person. Now it is Ada's alone.
+    run_sql(
+        &w.pool,
+        format!(
+            r#"UPDATE "IncidentRole" SET "canAssignMultipleUsers" = FALSE WHERE "_id" = '{responder}'"#
+        ),
+    )
+    .await?;
+    let form = chat.opens("U0ADA", "ViewAssignIncidentRole", incident);
+    let form = form.await?;
+    let to_ada = json!({ "Role": "Responder", "Person": "Ada Lovelace (you)" });
+    chat.answers("U0ADA", &form, &to_ada).await?;
+    let alone = [("Commander", "Cat"), ("Responder", "Ada")];
+    w.holders(incident, &alone).await?;
     Ok(())
 }
 
