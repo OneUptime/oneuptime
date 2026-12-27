@@ -357,40 +357,37 @@ pub struct OwnerRulePlanEntry {
 }
 
 /// What a record's owner rules will add, worked out before anything is written (Node's
-/// `OwnerRulePlan`): each rule that matched, in the order they ran, and who it adds; and
-/// everyone the rules add, each with whether they are told.
+/// `OwnerRulePlan`): each rule that matched, in the order they ran, and who it adds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerRulePlan {
     /// At least one rule matched, whether or not it adds anyone.
     pub any_rule_matched: bool,
     /// The rules that matched and add something, in the order they ran, with whom each adds.
     pub entries: Vec<OwnerRulePlanEntry>,
-    /// Everyone the rules add, and whether they are told.
-    pub users_to_add: HashMap<Uuid, bool>,
-    /// Every team the rules add, and whether it is told.
-    pub teams_to_add: HashMap<Uuid, bool>,
     /// The people and teams the rules pass on from the record's resources, by slot of
     /// [`INHERITED_OWNER_SOURCES`].
     inherited: [(Vec<Uuid>, Vec<Uuid>); 6],
 }
 
 impl OwnerRulePlan {
-    /// The teams that its rules name, or the people, each once.
-    fn named(&self, of_teams: bool) -> Vec<Uuid> {
-        let named = self.entries.iter().flat_map(|rule| {
-            if of_teams {
+    /// The teams that its rules add, or the people, each once, and whether they are told: when
+    /// one of the rules that add them tells its owners.
+    fn owners(&self, of_teams: bool) -> Vec<(Uuid, bool)> {
+        let mut owners: Vec<(Uuid, bool)> = Vec::new();
+        for rule in &self.entries {
+            let added = if of_teams {
                 &rule.team_ids
             } else {
                 &rule.user_ids
-            }
-        });
-        let mut each_once: Vec<Uuid> = Vec::new();
-        for &owner in named {
-            if !each_once.contains(&owner) {
-                each_once.push(owner);
+            };
+            for &id in added {
+                match owners.iter_mut().find(|(owner, _)| *owner == id) {
+                    Some((_, is_told)) => *is_told |= rule.notify,
+                    None => owners.push((id, rule.notify)),
+                }
             }
         }
-        each_once
+        owners
     }
 
     /// Where owners of the plan come from beside the rules' own lists, as the record's feed says
@@ -424,91 +421,21 @@ async fn plan_owner_rules(
     rules: &[OwnerRuleRow],
     subject: &RuleSubject,
 ) -> Result<OwnerRulePlan, DomainError> {
-    let mut plan = OwnerRulePlan::default();
-    if rules.is_empty() {
-        return Ok(plan);
-    }
-    let rule_ids: Vec<Uuid> = rules.iter().map(|rule| rule.id).collect();
-    let rule_users = load_rule_join_vecs(
-        pool,
-        spec.owner_user_rule_join,
-        spec.rule_fk,
-        "userId",
-        &rule_ids,
-    )
-    .await?;
-    let rule_teams = load_rule_join_vecs(
-        pool,
-        spec.owner_team_rule_join,
-        spec.rule_fk,
-        "teamId",
-        &rule_ids,
-    )
-    .await?;
-
-    // Node's `OwnerRulePlanBuilder`: a single `inheritNotify` flag across all matched rules that
-    // inherit from any source — inherited owners are notified when any matched rule that inherits
-    // has `notifyOwners` enabled.
-    let mut inherit_notify: Option<bool> = None;
-    let mut inherited_sources = [false; 6];
-    let mut matched: Vec<(&OwnerRuleRow, Vec<Uuid>)> = Vec::new();
     let evaluation = RuleEvaluation::of(spec.rule_table, Some(subject.project_id));
-
-    for rule in rules {
-        if !evaluation.matches(|| matches_rule(&rule.filter, subject)) {
-            continue;
-        }
-        plan.any_rule_matched = true;
-        let notify = rule.notify;
-        let named_users = rule_users.get(&rule.id).map_or(&[][..], Vec::as_slice);
-        let named_teams = rule_teams.get(&rule.id).map_or(&[][..], Vec::as_slice);
-        // `CreatorTeams.pick`: teams the rule lists that the creator is an accepted member of,
-        // in the rule's order (empty when the event has no creator).
-        let picked_creator_teams: Vec<Uuid> = if subject.created_by_user_id.is_some() {
-            let mut picked = Vec::new();
-            for &tid in &rule.creator_team_ids {
-                if subject.creator_team_ids.contains(&tid) && !picked.contains(&tid) {
-                    picked.push(tid);
-                }
-            }
-            picked
-        } else {
-            Vec::new()
-        };
-        let rule_inherits_any = rule.inherits.iter().any(|&v| v);
-        if rule_inherits_any {
-            inherit_notify = Some(inherit_notify.unwrap_or(false) || notify);
-            for (slot, &inherits) in rule.inherits.iter().enumerate() {
-                if inherits {
-                    inherited_sources[slot] = true;
-                }
-            }
-        }
-        let adds_something = !named_users.is_empty()
-            || !named_teams.is_empty()
-            || !rule.creator_team_ids.is_empty()
-            || rule_inherits_any;
-        if !adds_something {
-            continue;
-        }
-        for &uid in named_users {
-            plan.users_to_add
-                .entry(uid)
-                .and_modify(|n| *n |= notify)
-                .or_insert(notify);
-        }
-        for &tid in named_teams.iter().chain(picked_creator_teams.iter()) {
-            plan.teams_to_add
-                .entry(tid)
-                .and_modify(|n| *n |= notify)
-                .or_insert(notify);
-        }
-        matched.push((rule, picked_creator_teams));
-    }
+    let matches = |rule: &&OwnerRuleRow| evaluation.matches(|| matches_rule(&rule.filter, subject));
+    let matched: Vec<&OwnerRuleRow> = rules.iter().filter(matches).collect();
+    let mut plan = OwnerRulePlan {
+        any_rule_matched: !matched.is_empty(),
+        ..OwnerRulePlan::default()
+    };
+    let rule_ids: Vec<Uuid> = matched.iter().map(|rule| rule.id).collect();
+    let named = |list, column| load_rule_join_vecs(pool, list, spec.rule_fk, column, &rule_ids);
+    let users_named = named(spec.owner_user_rule_join, "userId").await?;
+    let teams_named = named(spec.owner_team_rule_join, "teamId").await?;
 
     // Who owns the record's resources, for the sources a matching rule inherits from.
     let monitor_ids: Vec<Uuid> = subject.monitors.iter().map(|m| m.id).collect();
-    let source_ids: [&[Uuid]; 6] = [
+    let resource_ids: [&[Uuid]; 6] = [
         &monitor_ids,
         &subject.host_ids,
         &subject.k8s_cluster_ids,
@@ -516,90 +443,78 @@ async fn plan_owner_rules(
         &subject.podman_host_ids,
         &subject.service_ids,
     ];
-    let notify_inherited = inherit_notify.unwrap_or(false);
-    let mut inherited: [(Vec<Uuid>, Vec<Uuid>); 6] = Default::default();
-    for (slot, (_, user_tbl, team_tbl, fk_col, _)) in INHERITED_OWNER_SOURCES.iter().enumerate() {
-        if !inherited_sources[slot] {
+    for (slot, (_, user_table, team_table, resource, _)) in
+        INHERITED_OWNER_SOURCES.into_iter().enumerate()
+    {
+        let ids = resource_ids[slot];
+        if ids.is_empty() || !matched.iter().any(|rule| rule.inherits[slot]) {
             continue;
         }
-        let ids = source_ids[slot];
-        if ids.is_empty() {
-            continue;
-        }
-        let inh_users: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT DISTINCT "userId"
-               FROM "{user_tbl}"
-               WHERE "projectId" = $1 AND "{fk_col}" = ANY($2) AND "deletedAt" IS NULL"#
-        )))
-        .bind(subject.project_id)
-        .bind(ids)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| pg_failed(user_tbl, e))?;
-        for &uid in &inh_users {
-            plan.users_to_add
-                .entry(uid)
-                .and_modify(|n| *n |= notify_inherited)
-                .or_insert(notify_inherited);
-        }
-        let inh_teams: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT DISTINCT "teamId"
-               FROM "{team_tbl}"
-               WHERE "projectId" = $1 AND "{fk_col}" = ANY($2) AND "deletedAt" IS NULL"#
-        )))
-        .bind(subject.project_id)
-        .bind(ids)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| pg_failed(team_tbl, e))?;
-        for &tid in &inh_teams {
-            plan.teams_to_add
-                .entry(tid)
-                .and_modify(|n| *n |= notify_inherited)
-                .or_insert(notify_inherited);
-        }
-        inherited[slot] = (inh_users, inh_teams);
+        let owned = (subject.project_id, resource, ids);
+        plan.inherited[slot] = (
+            owners_of_resources(pool, (user_table, "userId"), owned).await?,
+            owners_of_resources(pool, (team_table, "teamId"), owned).await?,
+        );
     }
 
-    for (rule, picked_creator_teams) in matched {
-        let mut user_ids: Vec<Uuid> = Vec::new();
-        let mut team_ids: Vec<Uuid> = Vec::new();
-        let push = |ids: &mut Vec<Uuid>, id: Uuid| {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        };
-        for &uid in rule_users.get(&rule.id).map_or(&[][..], Vec::as_slice) {
-            push(&mut user_ids, uid);
+    for rule in matched {
+        // `CreatorTeams.pick`: the teams the rule lists that the creator is an accepted member of.
+        let is_the_creators = |team: &&Uuid| subject.creator_team_ids.contains(*team);
+        let creator_teams = rule.creator_team_ids.iter().filter(is_the_creators);
+        let creator_team_ids: Vec<Uuid> = creator_teams.copied().collect();
+        let named_users = users_named.get(&rule.id).map_or(&[][..], Vec::as_slice);
+        let named_teams = teams_named.get(&rule.id).map_or(&[][..], Vec::as_slice);
+        let adds_something = !named_users.is_empty()
+            || !named_teams.is_empty()
+            || !rule.creator_team_ids.is_empty()
+            || rule.inherits.contains(&true);
+        if !adds_something {
+            continue;
         }
-        for &tid in rule_teams.get(&rule.id).map_or(&[][..], Vec::as_slice) {
-            push(&mut team_ids, tid);
-        }
-        for &tid in &picked_creator_teams {
-            push(&mut team_ids, tid);
-        }
-        for (slot, inherits) in rule.inherits.iter().enumerate() {
-            if !*inherits {
-                continue;
-            }
-            for &uid in &inherited[slot].0 {
-                push(&mut user_ids, uid);
-            }
-            for &tid in &inherited[slot].1 {
-                push(&mut team_ids, tid);
-            }
-        }
+        let sources = plan.inherited.iter().zip(rule.inherits);
+        let inherited = sources.filter_map(|(owners, inherits)| inherits.then_some(owners));
+        let inherited_users = inherited.clone().flat_map(|(users, _)| users);
+        let inherited_teams = inherited.flat_map(|(_, teams)| teams);
+        let teams = named_teams.iter().chain(&creator_team_ids);
+        let (user_ids, team_ids) = (
+            each_once(named_users.iter().chain(inherited_users)),
+            each_once(teams.chain(inherited_teams)),
+        );
         plan.entries.push(OwnerRulePlanEntry {
             rule_id: rule.id,
             rule_name: rule.name.clone(),
             notify: rule.notify,
             user_ids,
             team_ids,
-            creator_team_ids: picked_creator_teams,
+            creator_team_ids,
         });
     }
-    plan.inherited = inherited;
     Ok(plan)
+}
+
+/// The people or teams (`column`) that `owner_table` names for the resources `ids` of the project,
+/// which it knows by `resource`.
+async fn owners_of_resources(
+    pool: &PgPool,
+    (owner_table, column): (&str, &str),
+    (project_id, resource, ids): (Uuid, &str, &[Uuid]),
+) -> Result<Vec<Uuid>, DomainError> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT DISTINCT "{column}"
+           FROM "{owner_table}"
+           WHERE "projectId" = $1 AND "{resource}" = ANY($2) AND "deletedAt" IS NULL"#
+    )))
+    .bind(project_id)
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed(owner_table, e))
+}
+
+/// `ids` in their order, each once.
+fn each_once<'a>(ids: impl Iterator<Item = &'a Uuid>) -> Vec<Uuid> {
+    let mut known = HashSet::new();
+    ids.copied().filter(|id| known.insert(*id)).collect()
 }
 
 /// What the project's enabled `*OwnerRule` rules of `kind` would add to `subject`, a record not
@@ -790,9 +705,9 @@ async fn add_those_not_told_of(
         .fetch_all(pool)
         .await
         .map_err(|error| pg_failed(owner_table, error))?;
-        let mut named = plan.named(column == "teamId");
-        named.retain(|owner| not_told_of.contains(owner) || added.contains(&owner.to_string()));
-        *added = named.iter().map(ToString::to_string).collect();
+        let mut of_plan = plan.owners(column == "teamId");
+        of_plan.retain(|(id, _)| not_told_of.contains(id) || added.contains(&id.to_string()));
+        *added = of_plan.iter().map(|(id, _)| id.to_string()).collect();
     }
     Ok(())
 }
@@ -809,11 +724,10 @@ async fn add_owners_of_plan(
     (plan, of_teams): (&OwnerRulePlan, bool),
     owners: &mut OwnersAdded,
 ) -> Result<Vec<DbError>, DomainError> {
-    let (column, owner_table, told, project_owners) = if of_teams {
+    let (column, owner_table, project_owners) = if of_teams {
         (
             "teamId",
             spec.record_owner_team_table,
-            &plan.teams_to_add,
             r#"SELECT "_id" FROM "Team"
                WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
         )
@@ -821,14 +735,13 @@ async fn add_owners_of_plan(
         (
             "userId",
             spec.record_owner_user_table,
-            &plan.users_to_add,
             r#"SELECT DISTINCT "userId" FROM "TeamMember"
                WHERE "projectId" = $1 AND "userId" = ANY($2)
                  AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL"#,
         )
     };
     let record_fk = spec.record_fk;
-    let mut left = plan.named(of_teams);
+    let mut left = plan.owners(of_teams);
     if left.is_empty() {
         return Ok(Vec::new());
     }
@@ -842,17 +755,18 @@ async fn add_owners_of_plan(
     .fetch_all(pool)
     .await
     .map_err(|e| pg_failed(owner_table, e))?;
-    left.retain(|owner| !has_already.contains(owner));
+    left.retain(|(owner, _)| !has_already.contains(owner));
+    let ids_left: Vec<Uuid> = left.iter().map(|(owner, _)| *owner).collect();
     let of_project: Vec<Uuid> = sqlx::query_scalar(project_owners)
         .bind(project_id)
-        .bind(&left)
+        .bind(&ids_left)
         .fetch_all(pool)
         .await
         .map_err(|e| pg_failed(owner_table, e))?;
 
     if let Some(create) = &chosen.create {
-        let is_added = |owner: &&Uuid| of_project.contains(owner);
-        let added: Vec<Uuid> = left.iter().filter(is_added).copied().collect();
+        let is_added = |owner: &Uuid| of_project.contains(owner);
+        let added: Vec<Uuid> = ids_left.into_iter().filter(is_added).collect();
         if !added.is_empty() {
             keep_ids(pool, &create.record, OWNERS_OF_RULES, &added).await;
         }
@@ -862,7 +776,7 @@ async fn add_owners_of_plan(
         .clone()
         .unwrap_or_else(InteractionProps::root);
     let mut failures = Vec::new();
-    for owner in left {
+    for (owner, is_told) in left {
         let owner_id = owner.to_string();
         if !of_project.contains(&owner) {
             owners.not_added.push(OwnerNotAdded {
@@ -872,7 +786,7 @@ async fn add_owners_of_plan(
             });
             continue;
         }
-        let is_told = chosen.may_tell_owners && told.get(&owner).copied().unwrap_or(true);
+        let is_told = chosen.may_tell_owners && is_told;
         let row = Map::from_iter([
             ("projectId".to_string(), json!(project_id.to_string())),
             (record_fk.to_string(), json!(record_id.to_string())),

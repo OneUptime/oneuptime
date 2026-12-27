@@ -1803,11 +1803,9 @@ async fn a_draft_is_previewed_with_the_monitors_its_caller_may_name() -> TestRes
 /// - Creator's Teams (`IncidentOwnerRuleCreatorTeam` / `AlertOwnerRuleCreatorTeam`) add the
 ///   listed teams the creator is an accepted member of, and never gate rule matching;
 /// - Owning Teams (`IncidentOwnerRuleOwningTeam`) control who may edit the rule, never matching;
-/// - Preview fills `creatorTeamIds` and matches the owners written when creating the event;
-/// - Inherited owners share one `inheritNotify` decision across all matched inheriting rules.
+/// - Preview fills `creatorTeamIds` and matches the owners written when creating the event.
 #[tokio::test]
-async fn owner_rules_add_creator_teams_ignore_owning_teams_and_share_inherit_notify() -> TestResult
-{
+async fn owner_rules_add_creator_teams_and_ignore_owning_teams() -> TestResult {
     let Some((_database, w)) = world().await? else {
         return Ok(());
     };
@@ -2071,84 +2069,6 @@ async fn owner_rules_add_creator_teams_ignore_owning_teams_and_share_inherit_not
     .fetch_all(&w.pool)
     .await?;
     assert_eq!(alert_teams, vec![(w.team_b, false)]);
-
-    // Single `inheritNotify` across all matched inheriting rules:
-    // disable earlier incident rules, then add Rule A (inherits monitors, notify=true) and
-    // Rule B (inherits services, notify=false). Both inherited owners must be notified (`isOwnerNotified = false`).
-    sqlx::query(r#"UPDATE "IncidentOwnerRule" SET "isEnabled" = FALSE WHERE "projectId" = $1"#)
-        .bind(w.project)
-        .execute(&w.pool)
-        .await?;
-    let monitor = w.monitor_owned_by(w.holder).await?;
-    let service_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceColor", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'Billing API', $1::text, '#000000', NOW(), NOW())"#,
-    )
-    .bind(service_id)
-    .bind(w.project)
-    .execute(&w.pool)
-    .await?;
-    exec(
-        &w.pool,
-        r#"INSERT INTO "ServiceOwnerUser" ("_id", "version", "projectId", "serviceId", "userId",
-               "isOwnerNotified", "createdAt", "updatedAt")
-           VALUES (gen_random_uuid(), 1, $1, $2, $3, FALSE, NOW(), NOW())"#,
-        &[w.project, service_id, w.next_holder],
-    )
-    .await?;
-    let _inh_mon_rule = Rule {
-        inherits_monitor_owners: true,
-        notify_owners: true,
-        ..Rule::new("IncidentOwnerRule", "Inherit monitors loud", 10)
-    }
-    .insert(&w)
-    .await?;
-    let inh_svc_rule = Rule {
-        notify_owners: false,
-        ..Rule::new("IncidentOwnerRule", "Inherit services quiet", 5)
-    }
-    .insert(&w)
-    .await?;
-    sqlx::query(
-        r#"UPDATE "IncidentOwnerRule" SET "inheritOwnersFromServices" = TRUE WHERE "_id" = $1"#,
-    )
-    .bind(inh_svc_rule)
-    .execute(&w.pool)
-    .await?;
-
-    let inh_inc = w
-        .service
-        .create_with(
-            find_table("Incident").ok_or("Incident")?,
-            CreateBy::new(
-                object(json!({
-                    "projectId": w.project.to_string(),
-                    "title": "Inherited notify check",
-                    "incidentSeverityId": w.severity.to_string(),
-                    "monitors": [{ "_id": monitor.to_string() }],
-                    "services": [{ "_id": service_id.to_string() }],
-                })),
-                InteractionProps::root(),
-            ),
-        )
-        .await?
-        .record;
-    let inh_inc_id = Uuid::parse_str(inh_inc["_id"].as_str().ok_or("_id")?)?;
-    let mut inh_users: Vec<(Uuid, bool)> = sqlx::query_as(
-        r#"SELECT "userId", "isOwnerNotified" FROM "IncidentOwnerUser"
-           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(inh_inc_id)
-    .fetch_all(&w.pool)
-    .await?;
-    inh_users.sort();
-    let mut expected_inh = vec![(w.holder, false), (w.next_holder, false)];
-    expected_inh.sort();
-    assert_eq!(
-        inh_users, expected_inh,
-        "inherited owners from both sources must be notified when any matched inheriting rule notifies"
-    );
     Ok(())
 }
 
