@@ -606,6 +606,8 @@ impl<'a> Parser<'a> {
                 if let Some(c) = self.peek().filter(|c| c.is_ascii_alphabetic()) {
                     self.bump();
                     Ok(char::from((c as u8) % 32))
+                } else if self.unicode {
+                    Err(self.syntax_err("Invalid Unicode escape"))
                 } else {
                     Ok('c')
                 }
@@ -621,11 +623,14 @@ impl<'a> Parser<'a> {
                         }
                     }
                 }
-                Ok('x')
+                if self.unicode {
+                    Err(self.syntax_err("Invalid escape"))
+                } else {
+                    Ok('x')
+                }
             }
             'u' => {
-                if self.peek() == Some('{') {
-                    let save = self.pos;
+                if self.unicode && self.peek() == Some('{') {
                     self.bump();
                     let mut hex = String::new();
                     while let Some(c) = self.peek() {
@@ -642,8 +647,7 @@ impl<'a> Parser<'a> {
                             }
                         }
                     }
-                    self.pos = save;
-                    return Ok('u');
+                    return Err(self.syntax_err("Invalid Unicode escape"));
                 }
                 if (0..4).all(|k| self.peek_at(k).is_some_and(|c| c.is_ascii_hexdigit())) {
                     let mut hex = String::with_capacity(4);
@@ -681,7 +685,11 @@ impl<'a> Parser<'a> {
                         return Ok(char::from_u32(hi).unwrap_or('\u{fffd}'));
                     }
                 }
-                Ok('u')
+                if self.unicode {
+                    Err(self.syntax_err("Invalid Unicode escape"))
+                } else {
+                    Ok('u')
+                }
             }
             other => Ok(other),
         }
@@ -938,5 +946,45 @@ mod tests {
         for pattern in ["(?=a)a)", "(?<b>a)\\k<missing>"] {
             assert!(BacktrackRegex::compile(pattern, "").is_err(), "{pattern}");
         }
+    }
+
+    #[test]
+    fn unicode_and_non_unicode_escapes_follow_ecmascript_rules() -> Result<(), PatternError> {
+        // Without the `u` flag, \u{...} is NOT a braced unicode escape (#21190).
+        let repeated_u = crate::JsRegExp::compile(r"^\u{2}$", "")?;
+        assert!(repeated_u.test("uu"));
+        assert!(!repeated_u.test("\u{0002}"));
+
+        let literal_braced = crate::JsRegExp::compile(r"^\u{1F600}$", "")?;
+        assert!(literal_braced.test("u{1F600}"));
+        assert!(!literal_braced.test("😀"));
+
+        // With the `u` flag, \u{...} decodes code points and malformed escapes are syntax errors.
+        let emoji = crate::JsRegExp::compile(r"^\u{1F600}$", "u")?;
+        assert!(emoji.test("😀"));
+        assert!(!emoji.test("u{1F600}"));
+        assert_eq!(format!("{emoji:?}"), r"/^\u{1F600}$/u");
+
+        for invalid in [
+            r"\u{110000}",
+            r"\u{}",
+            r"\u{zzz}",
+            r"\u123",
+            r"\xGG",
+            r"\c1",
+            r"\c",
+        ] {
+            assert!(
+                crate::JsRegExp::compile(invalid, "u").is_err(),
+                "expected unicode-mode syntax error for {invalid}"
+            );
+        }
+
+        // Surrogate pair decoding, \xXX, \cA, and legacy octal escapes.
+        assert!(crate::JsRegExp::compile(r"^\uD83D\uDE00$", "u")?.test("😀"));
+        assert!(crate::JsRegExp::compile(r"^\uD83D\uDE00$", "")?.test("😀"));
+        assert!(crate::JsRegExp::compile(r"^\x41\cA\101$", "")?.test("A\x01A"));
+        assert!(crate::JsRegExp::compile(r"^\xGG\u123$", "")?.test("xGGu123"));
+        Ok(())
     }
 }
