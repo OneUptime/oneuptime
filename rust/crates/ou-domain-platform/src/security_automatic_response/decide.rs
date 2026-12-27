@@ -37,7 +37,7 @@ use super::markdown::{
     describe_block_count, describe_signed_in_user_names, guessed_markdown, limit_markdown,
     limit_page_description_markdown, spared_markdown, trial_markdown,
 };
-use super::owners;
+use super::owners::{self, OwnersPage};
 use super::policy::{
     is_acted_outcome, is_active_mode, is_listed_by_threat_intel_detection, match_detection,
     read_definition, read_hourly_limit, BlockDuration, DetectionFacts, Outcome, PolicyDefinition,
@@ -92,6 +92,9 @@ const AUTHENTICATION: &str = "Authentication";
 
 /// The most earlier actions on an address a decision reads.
 const EARLIER_ACTIONS_LIMIT: i64 = 50;
+
+/// What the alert about the hourly limit is known by in its project.
+const LIMIT_ALERT: &str = "automatic-response:hourly-limit";
 
 /// The decision's job (`SECURITY_AUTOMATIC_RESPONSE_DECIDE_JOB`).
 pub const DECIDE_JOB: &str = "SecurityAutomaticResponse:Decide";
@@ -1170,18 +1173,26 @@ pub async fn read_limit(pool: &PgPool, project_id: Uuid) -> Result<i64, String> 
 }
 
 /// The page at the limit: the project's security owners are paged about `policy_name` leaving
-/// `address` alone (`SecurityAutomaticResponse.pageAtLimit`). Whether anyone was.
+/// `address` alone (`SecurityAutomaticResponse.pageAtLimit`). Whether anyone was. While nobody can
+/// be, each address asks for the page again: all of them within an hour about one alert.
 async fn page_at_limit(
     deps: &ExecutorDeps,
     project_id: Uuid,
     policy_name: &str,
     address: &str,
     limit: i64,
+    now: DateTime<Utc>,
 ) -> bool {
     let count = describe_block_count(limit);
     let title = format!("Automatic response stopped at its limit of {count} an hour");
     let description = limit_page_description_markdown(policy_name, address, limit);
-    owners::page(deps, project_id, &title, description.as_str()).await
+    let page = OwnersPage {
+        title: &title,
+        description_in_markdown: description.as_str(),
+        known_by: LIMIT_ALERT,
+        raised_since: now - Duration::milliseconds(LIMIT_WINDOW_IN_MS),
+    };
+    owners::page(deps, project_id, &page).await
 }
 
 /// One line on the case's timeline, as OneUptime. Never fails.
@@ -1792,9 +1803,10 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
             })
             .await?;
         // Recorded first, so a decision that is made again pages nobody a second time.
+        let policy_name = &deciding.policy_name;
         let is_paged = !is_trial_run
             && !was_paged
-            && page_at_limit(deps, job.project_id, &deciding.policy_name, &address, limit).await;
+            && page_at_limit(deps, job.project_id, policy_name, &address, limit, now).await;
         if is_paged {
             if let Err(error) = deciding.note_paged(action_id, now).await {
                 tracing::error!(project_id = %job.project_id, %action_id, %error, "SecurityAutomaticResponse: that the project's owners were paged could not be written down, so the next stop at the limit pages them again");
@@ -1803,7 +1815,7 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
         let line = limit_markdown(
             definition.block_action,
             &address,
-            &deciding.policy_name,
+            policy_name,
             limit,
             (was_paged || is_paged, is_trial_run),
         );
