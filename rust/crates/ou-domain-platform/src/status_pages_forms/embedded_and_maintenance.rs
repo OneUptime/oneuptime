@@ -42,9 +42,9 @@ impl EmbeddedForm {
 }
 
 /// The forms a status page shows its visitor, and the visitor's own requests on them
-/// (`StatusPageForms.listFormsAndRequests`): those that are on, of the page's project, open
-/// to the visitor's address, and - where one asks for a sign-in - only to the page's signed
-/// in private users.
+/// (`StatusPageForms.listFormsAndRequests`): those of the page's project, open to the visitor's
+/// address, and - where one asks for a sign-in - only to the page's signed in private users. One
+/// that takes no more submissions is not among the forms, but the requests it took are listed.
 pub(super) async fn status_page_list_forms(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -63,8 +63,7 @@ pub(super) async fn status_page_list_forms(
         let Some(form) = state.store.get_form(form_id).await? else {
             continue;
         };
-        if !form.is_enabled
-            || !form_available_on_plan(&state.config, &form)
+        if !is_form_open(&state.config, &form, FormUse::FollowUp)
             || !form.project_id.eq_ignore_ascii_case(&page.project_id)
             || (form.require_sign_in && reader.is_none())
             || !ip_allowlist_allows(&form.ip_allowlist, headers.client_ip())
@@ -73,24 +72,26 @@ pub(super) async fn status_page_list_forms(
         }
         let settings = state.store.get_form_security_settings(&form.id).await?;
         let name = form.title.trim();
-        let mut summary = Map::from_iter([
-            ("formId".to_string(), json!(form.id)),
-            ("name".to_string(), json!(name)),
-            (
-                "enableFollowUps".to_string(),
-                json!(settings.enable_follow_ups),
-            ),
-            (
-                "allowSignedInVisitorsToSeeAllRequests".to_string(),
-                json!(settings.allow_signed_in_visitors_to_see_all_requests),
-            ),
-            ("requireSignIn".to_string(), json!(form.require_sign_in)),
-        ]);
-        let description = form.description.trim();
-        if !description.is_empty() {
-            summary.insert("description".to_string(), json!(description));
+        if form.is_enabled {
+            let mut summary = Map::from_iter([
+                ("formId".to_string(), json!(form.id)),
+                ("name".to_string(), json!(name)),
+                (
+                    "enableFollowUps".to_string(),
+                    json!(settings.enable_follow_ups),
+                ),
+                (
+                    "allowSignedInVisitorsToSeeAllRequests".to_string(),
+                    json!(settings.allow_signed_in_visitors_to_see_all_requests),
+                ),
+                ("requireSignIn".to_string(), json!(form.require_sign_in)),
+            ]);
+            let description = form.description.trim();
+            if !description.is_empty() {
+                summary.insert("description".to_string(), json!(description));
+            }
+            forms.push(Value::Object(summary));
         }
-        forms.push(Value::Object(summary));
         if let Some(reader) = reader.as_deref().filter(|_| settings.enable_follow_ups) {
             includes_shared_requests |= settings.allow_signed_in_visitors_to_see_all_requests;
             let of_form = requests_of_visitor(&state, &form, settings, reader).await?;
@@ -120,14 +121,15 @@ pub(super) async fn status_page_list_forms(
     Ok(no_cache_json_response(Value::Object(answer)))
 }
 
-/// A form of a status page its visitor may read (`StatusPageForms.resolveAttachedForm`): on,
-/// of the page's project, and open to the visitor as the form's own page would be - to their
-/// address, and where the form asks for a sign-in, to the page's signed in private users.
+/// A form of a status page its visitor may read (`StatusPageForms.resolveAttachedForm`): open
+/// for `wanted`, of the page's project, and open to the visitor as the form's own page would be -
+/// to their address, and where the form asks for a sign-in, to the page's signed in private users.
 pub(super) async fn resolve_embedded_form(
     state: &PlatformDomainState,
     headers: &RequestHeaders,
     status_page_id: &str,
     form_id: &str,
+    wanted: FormUse,
 ) -> Result<EmbeddedForm, PlatformError> {
     let page = resolve_readable_status_page(state, headers, status_page_id).await?;
     let reader = signed_in_status_page_reader(state, headers, &page.id).await?;
@@ -140,8 +142,7 @@ pub(super) async fn resolve_embedded_form(
         None => None,
     }
     .filter(|form| {
-        form.is_enabled
-            && form_available_on_plan(&state.config, form)
+        is_form_open(&state.config, form, wanted)
             && form.project_id.eq_ignore_ascii_case(&page.project_id)
     })
     .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
@@ -187,7 +188,14 @@ pub(super) async fn status_page_get_form(
     Path((status_page_id, form_id)): Path<(String, String)>,
 ) -> Result<Response, PlatformError> {
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Read, &form_id).await?;
-    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    let embedded = resolve_embedded_form(
+        &state,
+        &headers,
+        &status_page_id,
+        &form_id,
+        FormUse::Submission,
+    )
+    .await?;
     let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &embedded.form, None).await?;
     let built = build_public_form(&embedded.form, &inputs, state.config.captcha.is_enabled());
     Ok(no_cache_json_response(built.public_json))
@@ -201,7 +209,14 @@ pub(super) async fn status_page_submit_form(
 ) -> Result<Json<Value>, PlatformError> {
     let payload = embedded_form_payload(&headers, &body)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
-    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    let embedded = resolve_embedded_form(
+        &state,
+        &headers,
+        &status_page_id,
+        &form_id,
+        FormUse::Submission,
+    )
+    .await?;
     submit_form_core(&state, &embedded.form, &headers, &payload, embedded.page()).await
 }
 
@@ -213,7 +228,14 @@ pub(super) async fn status_page_form_follow_up(
 ) -> Result<Json<Value>, PlatformError> {
     let payload = embedded_form_payload(&headers, &body)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Read, &form_id).await?;
-    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    let embedded = resolve_embedded_form(
+        &state,
+        &headers,
+        &status_page_id,
+        &form_id,
+        FormUse::FollowUp,
+    )
+    .await?;
     handle_public_follow_up_get(&state, &embedded.form, &headers, &payload, embedded.page()).await
 }
 
@@ -225,7 +247,14 @@ pub(super) async fn status_page_form_follow_up_reply(
 ) -> Result<Json<Value>, PlatformError> {
     let payload = embedded_form_payload(&headers, &body)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
-    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    let embedded = resolve_embedded_form(
+        &state,
+        &headers,
+        &status_page_id,
+        &form_id,
+        FormUse::FollowUp,
+    )
+    .await?;
     handle_public_follow_up_reply(&state, &embedded.form, &headers, &payload, embedded.page()).await
 }
 
@@ -237,7 +266,14 @@ pub(super) async fn status_page_form_follow_up_people(
 ) -> Result<Json<Value>, PlatformError> {
     let payload = embedded_form_payload(&headers, &body)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
-    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    let embedded = resolve_embedded_form(
+        &state,
+        &headers,
+        &status_page_id,
+        &form_id,
+        FormUse::FollowUp,
+    )
+    .await?;
     handle_public_follow_up_add_person(&state, &embedded.form, &headers, &payload, embedded.page())
         .await
 }
@@ -250,7 +286,14 @@ pub(super) async fn status_page_form_follow_up_stop(
 ) -> Result<Json<Value>, PlatformError> {
     let payload = embedded_form_payload(&headers, &body)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
-    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    let embedded = resolve_embedded_form(
+        &state,
+        &headers,
+        &status_page_id,
+        &form_id,
+        FormUse::FollowUp,
+    )
+    .await?;
     handle_public_follow_up_stop(&state, &embedded.form, &headers, &payload, embedded.page()).await
 }
 
@@ -399,31 +442,57 @@ pub(super) fn form_available_on_plan(config: &PlatformConfig, form: &FormRecord)
     !config.is_billing_enabled || form.project_on_forms_plan
 }
 
+/// What a visitor opens a form for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FormUse {
+    /// To read its questions, or to send it in.
+    Submission,
+    /// For a request it took: to read it, to answer, or to change who follows it.
+    FollowUp,
+}
+
+/// Whether `form` is open to a visitor who comes for `wanted`, on a plan that has forms: to be
+/// sent in, while it accepts submissions. The requests it took stay open when it takes no more, as
+/// the people who follow them are still emailed about them, until its follow-ups are off too.
+pub(super) fn is_form_open(config: &PlatformConfig, form: &FormRecord, wanted: FormUse) -> bool {
+    let is_open = match wanted {
+        FormUse::Submission => form.is_enabled,
+        FormUse::FollowUp => form.is_enabled || form.enable_follow_ups,
+    };
+    is_open && form_available_on_plan(config, form)
+}
+
+/// The form of `share_key`'s link, when it is open for `wanted` to the visitor's address.
 pub(super) async fn resolve_public_form(
     state: &PlatformDomainState,
     share_key: &str,
     headers: &RequestHeaders,
+    wanted: FormUse,
 ) -> Result<FormRecord, PlatformError> {
-    let form = state
-        .store
-        .find_form_by_share_key(share_key)
-        .await?
-        .filter(|f| f.is_enabled && form_available_on_plan(&state.config, f))
-        .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
-    check_form_ip_allowlist(&form, headers)?;
-    Ok(form)
+    let found = state.store.find_form_by_share_key(share_key).await?;
+    open_form(state, found, headers, wanted)
 }
 
+/// The form of the domain the request was sent to, when it is open for `wanted` to the visitor's
+/// address.
 pub(super) async fn resolve_custom_domain_form(
     state: &PlatformDomainState,
     headers: &RequestHeaders,
+    wanted: FormUse,
 ) -> Result<FormRecord, PlatformError> {
     let host = extract_host_without_port(headers);
-    let form = state
-        .store
-        .find_form_by_custom_domain(&host)
-        .await?
-        .filter(|f| f.is_enabled && form_available_on_plan(&state.config, f))
+    let found = state.store.find_form_by_custom_domain(&host).await?;
+    open_form(state, found, headers, wanted)
+}
+
+fn open_form(
+    state: &PlatformDomainState,
+    found: Option<FormRecord>,
+    headers: &RequestHeaders,
+    wanted: FormUse,
+) -> Result<FormRecord, PlatformError> {
+    let form = found
+        .filter(|form| is_form_open(&state.config, form, wanted))
         .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
     check_form_ip_allowlist(&form, headers)?;
     Ok(form)
@@ -686,6 +755,8 @@ pub(super) async fn require_signed_in_form_session(
         .ok_or_else(|| PlatformError::NotAuthenticated(FORM_SIGN_IN_REQUIRED_MESSAGE.to_string()))
 }
 
+/// Whether the form asks its visitors to sign in, who is signed in, and whether it still accepts
+/// submissions: one that takes no more signs people in for the requests it took.
 pub(super) async fn form_sign_in_state_response(
     state: &PlatformDomainState,
     form: &FormRecord,
@@ -695,6 +766,7 @@ pub(super) async fn form_sign_in_state_response(
         return Ok(Json(json!({
             "requireSignIn": false,
             "isSignedIn": false,
+            "isAcceptingSubmissions": form.is_enabled,
         })));
     }
     let settings = state.store.get_form_security_settings(&form.id).await?;
@@ -706,6 +778,7 @@ pub(super) async fn form_sign_in_state_response(
         "formId": form.id,
         "name": form.title,
         "signedInAs": signed_in_as,
+        "isAcceptingSubmissions": form.is_enabled,
     })))
 }
 
@@ -717,7 +790,7 @@ pub(super) async fn form_public_sign_in_state(
     guard_form_same_origin(&state, &headers, None)?;
     let form_key = FormRateLimit::resolve_form_key(Some(&share_key));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &form_key).await?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    let form = resolve_public_form(&state, &share_key, &headers, FormUse::FollowUp).await?;
     form_sign_in_state_response(&state, &form, &headers).await
 }
 
@@ -730,7 +803,7 @@ pub(super) async fn form_public_get(
     require_form_page_header(&headers)?;
     let form_key = FormRateLimit::resolve_form_key(Some(&share_key));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &form_key).await?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    let form = resolve_public_form(&state, &share_key, &headers, FormUse::Submission).await?;
     if form.require_sign_in {
         require_signed_in_form_session(&state, &form, &headers).await?;
     }
@@ -749,7 +822,7 @@ pub(super) async fn form_public_submit(
     require_json_content_type(&headers)?;
     let form_key = FormRateLimit::resolve_form_key(Some(&share_key));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Submit, &form_key).await?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    let form = resolve_public_form(&state, &share_key, &headers, FormUse::Submission).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
     submit_form_core(&state, &form, &headers, &payload, FormPage::Own).await
@@ -765,7 +838,7 @@ pub(super) async fn form_public_follow_up(
     require_json_content_type(&headers)?;
     let form_key = FormRateLimit::resolve_form_key(Some(&share_key));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &form_key).await?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    let form = resolve_public_form(&state, &share_key, &headers, FormUse::FollowUp).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
     handle_public_follow_up_get(&state, &form, &headers, &payload, FormPage::Own).await
@@ -781,7 +854,7 @@ pub(super) async fn form_public_follow_up_reply(
     require_json_content_type(&headers)?;
     let form_key = FormRateLimit::resolve_form_key(Some(&share_key));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Submit, &form_key).await?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    let form = resolve_public_form(&state, &share_key, &headers, FormUse::FollowUp).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
     handle_public_follow_up_reply(&state, &form, &headers, &payload, FormPage::Own).await
@@ -797,7 +870,7 @@ pub(super) async fn form_public_follow_up_people(
     require_json_content_type(&headers)?;
     let form_key = FormRateLimit::resolve_form_key(Some(&share_key));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Submit, &form_key).await?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    let form = resolve_public_form(&state, &share_key, &headers, FormUse::FollowUp).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
     handle_public_follow_up_add_person(&state, &form, &headers, &payload, FormPage::Own).await
@@ -813,7 +886,7 @@ pub(super) async fn form_public_follow_up_stop(
     require_json_content_type(&headers)?;
     let form_key = FormRateLimit::resolve_form_key(Some(&share_key));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Submit, &form_key).await?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    let form = resolve_public_form(&state, &share_key, &headers, FormUse::FollowUp).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
     handle_public_follow_up_stop(&state, &form, &headers, &payload, FormPage::Own).await
@@ -827,7 +900,7 @@ pub(super) async fn form_public_follow_up_mine(
     guard_form_same_origin(&state, &headers, None)?;
     let form_key = FormRateLimit::resolve_form_key(Some(&share_key));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &form_key).await?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    let form = resolve_public_form(&state, &share_key, &headers, FormUse::FollowUp).await?;
     handle_public_follow_up_mine(&state, &form, &headers).await
 }
 
@@ -839,7 +912,7 @@ pub(super) async fn form_custom_domain_sign_in_state(
     guard_form_same_origin(&state, &headers, Some(&host))?;
     let form_key = FormRateLimit::resolve_custom_domain_key(Some(&host));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &form_key).await?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    let form = resolve_custom_domain_form(&state, &headers, FormUse::FollowUp).await?;
     form_sign_in_state_response(&state, &form, &headers).await
 }
 
@@ -852,7 +925,7 @@ pub(super) async fn form_custom_domain_get(
     require_form_page_header(&headers)?;
     let form_key = FormRateLimit::resolve_custom_domain_key(Some(&host));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &form_key).await?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    let form = resolve_custom_domain_form(&state, &headers, FormUse::Submission).await?;
     if form.require_sign_in {
         require_signed_in_form_session(&state, &form, &headers).await?;
     }
@@ -871,7 +944,7 @@ pub(super) async fn form_custom_domain_submit(
     require_json_content_type(&headers)?;
     let form_key = FormRateLimit::resolve_custom_domain_key(Some(&host));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Submit, &form_key).await?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    let form = resolve_custom_domain_form(&state, &headers, FormUse::Submission).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
     submit_form_core(&state, &form, &headers, &payload, FormPage::Own).await
@@ -887,7 +960,7 @@ pub(super) async fn form_custom_domain_follow_up(
     require_json_content_type(&headers)?;
     let form_key = FormRateLimit::resolve_custom_domain_key(Some(&host));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &form_key).await?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    let form = resolve_custom_domain_form(&state, &headers, FormUse::FollowUp).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
     handle_public_follow_up_get(&state, &form, &headers, &payload, FormPage::Own).await
@@ -903,7 +976,7 @@ pub(super) async fn form_custom_domain_follow_up_reply(
     require_json_content_type(&headers)?;
     let form_key = FormRateLimit::resolve_custom_domain_key(Some(&host));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Submit, &form_key).await?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    let form = resolve_custom_domain_form(&state, &headers, FormUse::FollowUp).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
     handle_public_follow_up_reply(&state, &form, &headers, &payload, FormPage::Own).await
@@ -919,7 +992,7 @@ pub(super) async fn form_custom_domain_follow_up_people(
     require_json_content_type(&headers)?;
     let form_key = FormRateLimit::resolve_custom_domain_key(Some(&host));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Submit, &form_key).await?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    let form = resolve_custom_domain_form(&state, &headers, FormUse::FollowUp).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
     handle_public_follow_up_add_person(&state, &form, &headers, &payload, FormPage::Own).await
@@ -935,7 +1008,7 @@ pub(super) async fn form_custom_domain_follow_up_stop(
     require_json_content_type(&headers)?;
     let form_key = FormRateLimit::resolve_custom_domain_key(Some(&host));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Submit, &form_key).await?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    let form = resolve_custom_domain_form(&state, &headers, FormUse::FollowUp).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
     handle_public_follow_up_stop(&state, &form, &headers, &payload, FormPage::Own).await
@@ -949,7 +1022,7 @@ pub(super) async fn form_custom_domain_follow_up_mine(
     guard_form_same_origin(&state, &headers, Some(&host))?;
     let form_key = FormRateLimit::resolve_custom_domain_key(Some(&host));
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &form_key).await?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    let form = resolve_custom_domain_form(&state, &headers, FormUse::FollowUp).await?;
     handle_public_follow_up_mine(&state, &form, &headers).await
 }
 
@@ -1139,6 +1212,37 @@ mod tests {
             HeaderValue::from_str(&format!("{cookie_name}={token}"))?,
         );
         Ok(h)
+    }
+
+    /// What a form that takes submissions, or has follow-ups, opens on a plan with forms and
+    /// below it. One that is on answers for its follow-ups itself, in words of their own.
+    #[test]
+    fn a_form_is_open_for_what_it_takes() {
+        let config = PlatformConfig {
+            is_billing_enabled: true,
+            ..PlatformConfig::default()
+        };
+        for (takes_submissions, has_follow_ups, is_on_plan, opens) in [
+            (true, true, true, [true, true]),
+            (true, false, true, [true, true]),
+            (false, true, true, [false, true]),
+            (false, false, true, [false, false]),
+            (true, true, false, [false, false]),
+            (false, true, false, [false, false]),
+        ] {
+            let form = FormRecord {
+                is_enabled: takes_submissions,
+                enable_follow_ups: has_follow_ups,
+                project_on_forms_plan: is_on_plan,
+                ..sample_form("form", "project", false)
+            };
+            assert_eq!(
+                [FormUse::Submission, FormUse::FollowUp]
+                    .map(|wanted| is_form_open(&config, &form, wanted)),
+                opens,
+                "submissions: {takes_submissions}, follow-ups: {has_follow_ups}, plan: {is_on_plan}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -94,7 +94,9 @@ import { useTranslation } from "react-i18next";
  * Status Page -> Requests tab: lets visitors submit requests through forms
  * attached to this status page and follow up on open/past requests — all
  * inside the status page shell, reusing the visitor's existing private status
- * page sign-in and SSO session with no second login.
+ * page sign-in and SSO session with no second login. A form that takes no more
+ * submissions is not offered, but the requests it took still open here: from
+ * their link, and from the list of whoever is signed in.
  */
 
 const CAPTCHA_TOKEN_KEY: string = "captchaToken";
@@ -105,6 +107,22 @@ type RequestsView =
   | { kind: "list" }
   | { kind: "new"; formId: string }
   | { kind: "detail"; formId: string; access: PublicFormRequestAccess };
+
+/*
+ * Whether a visitor has a list of requests here: signed in, where a form has
+ * follow-ups, or has requests of theirs that it took before it was turned off.
+ */
+const hasRequestsList: (data: StatusPageFormsListResponse) => boolean = (
+  data: StatusPageFormsListResponse,
+): boolean => {
+  return Boolean(
+    data.signedInAs &&
+      (data.requests.length > 0 ||
+        data.forms.some((item: StatusPageAttachedFormSummary): boolean => {
+          return item.enableFollowUps;
+        })),
+  );
+};
 
 /*
  * A state's name in the status page's words, handed the list it is of as
@@ -590,7 +608,8 @@ interface RequestDetailViewProps {
   formId: string;
   access: PublicFormRequestAccess;
   canReturnToList: boolean;
-  onBack: () => void;
+  // Left out when there is no list and no form to go back to.
+  onBack: (() => void) | undefined;
   onUpdated: () => void;
 }
 
@@ -790,18 +809,22 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
     return (
       <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
         <ErrorMessage message={loadError || t("requests.loadRequestFailed")} />
-        <div className="mt-4">
-          <Button
-            title={
-              props.canReturnToList
-                ? t("requests.backToRequests")
-                : t("requests.newRequest")
-            }
-            isTitleTranslated={true}
-            buttonStyle={ButtonStyleType.NORMAL}
-            onClick={props.onBack}
-          />
-        </div>
+        {props.onBack ? (
+          <div className="mt-4">
+            <Button
+              title={
+                props.canReturnToList
+                  ? t("requests.backToRequests")
+                  : t("requests.newRequest")
+              }
+              isTitleTranslated={true}
+              buttonStyle={ButtonStyleType.NORMAL}
+              onClick={props.onBack}
+            />
+          </div>
+        ) : (
+          <></>
+        )}
       </div>
     );
   }
@@ -815,18 +838,22 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
         <p className="text-sm text-gray-700">
           {t("requests.stoppedFollowing")}
         </p>
-        <div className="mt-4 flex justify-center">
-          <Button
-            title={
-              props.canReturnToList
-                ? t("requests.backToRequests")
-                : t("requests.newRequest")
-            }
-            isTitleTranslated={true}
-            buttonStyle={ButtonStyleType.NORMAL}
-            onClick={props.onBack}
-          />
-        </div>
+        {props.onBack ? (
+          <div className="mt-4 flex justify-center">
+            <Button
+              title={
+                props.canReturnToList
+                  ? t("requests.backToRequests")
+                  : t("requests.newRequest")
+              }
+              isTitleTranslated={true}
+              buttonStyle={ButtonStyleType.NORMAL}
+              onClick={props.onBack}
+            />
+          </div>
+        ) : (
+          <></>
+        )}
       </div>
     );
   }
@@ -839,17 +866,21 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
       className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm"
       data-testid="status-page-request-detail"
     >
-      <button
-        type="button"
-        onClick={props.onBack}
-        data-testid="status-page-request-back"
-        className="mb-4 inline-flex items-center gap-1 text-sm font-medium text-gray-900 hover:text-gray-700"
-      >
-        <Icon icon={IconProp.ChevronLeft} className="h-4 w-4" />
-        {props.canReturnToList
-          ? t("requests.backToRequests")
-          : t("requests.newRequest")}
-      </button>
+      {props.onBack ? (
+        <button
+          type="button"
+          onClick={props.onBack}
+          data-testid="status-page-request-back"
+          className="mb-4 inline-flex items-center gap-1 text-sm font-medium text-gray-900 hover:text-gray-700"
+        >
+          <Icon icon={IconProp.ChevronLeft} className="h-4 w-4" />
+          {props.canReturnToList
+            ? t("requests.backToRequests")
+            : t("requests.newRequest")}
+        </button>
+      ) : (
+        <></>
+      )}
 
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-gray-100 pb-4">
         <div className="min-w-0">
@@ -1243,13 +1274,7 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
             access: deepLink.access,
           });
         } else if (!view) {
-          const hasFollowUpForms: boolean = loaded.forms.some(
-            (item: StatusPageAttachedFormSummary): boolean => {
-              return item.enableFollowUps;
-            },
-          );
-
-          if (loaded.signedInAs && hasFollowUpForms) {
+          if (hasRequestsList(loaded)) {
             setView({ kind: "list" });
           } else if (loaded.forms.length > 0) {
             setView({ kind: "new", formId: loaded.forms[0]!.formId });
@@ -1292,40 +1317,44 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
       return <ErrorMessage message={error} />;
     }
 
-    if (!statusPageId || !data || data.forms.length === 0) {
-      return (
-        <EmptyState
-          id="status-page-no-forms"
-          title={t("requests.noFormsTitle")}
-          description={t("requests.noFormsDescription")}
-          icon={IconProp.ClipboardDocumentCheck}
-        />
-      );
-    }
+    const canShowList: boolean = Boolean(data && hasRequestsList(data));
 
-    const canShowList: boolean = Boolean(
-      data.signedInAs &&
-        data.forms.some((item: StatusPageAttachedFormSummary): boolean => {
-          return item.enableFollowUps;
-        }),
-    );
+    // Opens a new request; there is none to open once no form takes any.
+    const formToOpen: StatusPageAttachedFormSummary | undefined =
+      data?.forms[0];
+    const openNewRequest: (() => void) | undefined = formToOpen
+      ? (): void => {
+          setView({ kind: "new", formId: formToOpen.formId });
+        }
+      : undefined;
 
-    if (view?.kind === "detail") {
+    if (statusPageId && view?.kind === "detail") {
       return (
         <RequestDetailView
           statusPageId={statusPageId}
           formId={view.formId}
           access={view.access}
           canReturnToList={canShowList}
-          onBack={() => {
-            if (canShowList) {
-              setView({ kind: "list" });
-              refreshList();
-            } else {
-              setView({ kind: "new", formId: data.forms[0]!.formId });
-            }
-          }}
+          onBack={
+            canShowList
+              ? (): void => {
+                  setView({ kind: "list" });
+                  refreshList();
+                }
+              : openNewRequest
+          }
           onUpdated={refreshList}
+        />
+      );
+    }
+
+    if (!statusPageId || !data || (!openNewRequest && !canShowList)) {
+      return (
+        <EmptyState
+          id="status-page-no-forms"
+          title={t("requests.noFormsTitle")}
+          description={t("requests.noFormsDescription")}
+          icon={IconProp.ClipboardDocumentCheck}
         />
       );
     }
@@ -1364,7 +1393,16 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
     ).length;
     const visibleRequests: Array<StatusPageFormRequestSummary> =
       filterFormRequests(data.requests, filter);
-    const hasMultipleForms: boolean = data.forms.length > 1;
+    const formIds: Set<string> = new Set<string>(
+      [...data.forms, ...data.requests].map(
+        (
+          item: StatusPageAttachedFormSummary | StatusPageFormRequestSummary,
+        ): string => {
+          return item.formId;
+        },
+      ),
+    );
+    const hasMultipleForms: boolean = formIds.size > 1;
 
     return (
       <div
@@ -1386,16 +1424,18 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
               <></>
             )}
           </div>
-          <Button
-            title={t("requests.newRequest")}
-            isTitleTranslated={true}
-            buttonStyle={ButtonStyleType.PRIMARY}
-            icon={IconProp.Add}
-            dataTestId="status-page-new-request-button"
-            onClick={() => {
-              setView({ kind: "new", formId: data.forms[0]!.formId });
-            }}
-          />
+          {openNewRequest ? (
+            <Button
+              title={t("requests.newRequest")}
+              isTitleTranslated={true}
+              buttonStyle={ButtonStyleType.PRIMARY}
+              icon={IconProp.Add}
+              dataTestId="status-page-new-request-button"
+              onClick={openNewRequest}
+            />
+          ) : (
+            <></>
+          )}
         </div>
 
         {allCount > 0 ? (
@@ -1470,17 +1510,19 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
               <p className="text-sm text-gray-600">
                 {t("requests.noRequests")}
               </p>
-              <div className="mt-4 flex justify-center">
-                <Button
-                  title={t("requests.newRequest")}
-                  isTitleTranslated={true}
-                  buttonStyle={ButtonStyleType.PRIMARY}
-                  icon={IconProp.Add}
-                  onClick={() => {
-                    setView({ kind: "new", formId: data.forms[0]!.formId });
-                  }}
-                />
-              </div>
+              {openNewRequest ? (
+                <div className="mt-4 flex justify-center">
+                  <Button
+                    title={t("requests.newRequest")}
+                    isTitleTranslated={true}
+                    buttonStyle={ButtonStyleType.PRIMARY}
+                    icon={IconProp.Add}
+                    onClick={openNewRequest}
+                  />
+                </div>
+              ) : (
+                <></>
+              )}
             </div>
           ) : visibleRequests.length === 0 ? (
             <p

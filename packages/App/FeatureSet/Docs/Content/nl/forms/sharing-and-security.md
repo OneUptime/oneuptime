@@ -45,7 +45,7 @@ De link van een sjabloon is de link van het formulier: hij werkt zolang het form
 
 ### Een formulier uitzetten
 
-Zet **Accepteert inzendingen** uit om geen inzendingen meer aan te nemen zonder het formulier te verwijderen. De link toont dan "Dit formulier is niet beschikbaar. Het is mogelijk uitgeschakeld, of de link is verouderd.", en de kaart **Deellink** herinnert je eraan dat het formulier uitstaat. Zet het weer aan en dezelfde link werkt opnieuw. De aangepaste domeinen van het formulier tonen hetzelfde bericht zolang het uitstaat.
+Zet **Accepteert inzendingen** uit om geen inzendingen meer aan te nemen zonder het formulier te verwijderen. De link toont dan "Dit formulier is niet beschikbaar. Het is mogelijk uitgeschakeld, of de link is verouderd.", en de kaart **Deellink** herinnert je eraan dat het formulier uitstaat. Zet het weer aan en dezelfde link werkt opnieuw. De aangepaste domeinen van het formulier tonen hetzelfde bericht zolang het uitstaat. De aanvragen die het al had aangenomen, blijven open voor [wie ze volgt](/docs/forms/follow-ups).
 
 ### Het bedankbericht
 

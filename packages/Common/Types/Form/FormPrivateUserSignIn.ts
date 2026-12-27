@@ -65,6 +65,11 @@ export const FORM_RESET_PASSWORD_PARAMETER: string = "resetPasswordToken";
  */
 export interface FormSignInState {
   requireSignIn: boolean;
+  /*
+   * False when the form takes no more submissions: it has no questions to
+   * read, and its page opens only the requests it took.
+   */
+  isAcceptingSubmissions: boolean;
   formId?: string | undefined;
   name?: string | undefined;
   signedInAs?: string | null | undefined;

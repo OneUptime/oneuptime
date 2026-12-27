@@ -45,7 +45,7 @@ En mals lenke er skjemaets lenke: den fungerer så lenge skjemaet står på **Ta
 
 ### Slå av et skjema
 
-For å slutte å ta imot innsendinger uten å slette skjemaet slår du av **Tar imot innsendinger**. Lenken viser da "Dette skjemaet er ikke tilgjengelig. Det kan være slått av, eller lenken kan være utdatert.", og kortet **Delingslenke** minner deg på at skjemaet er slått av. Slå det på igjen, så fungerer den samme lenken igjen. Skjemaets egendefinerte domener viser den samme meldingen mens det er slått av.
+For å slutte å ta imot innsendinger uten å slette skjemaet slår du av **Tar imot innsendinger**. Lenken viser da "Dette skjemaet er ikke tilgjengelig. Det kan være slått av, eller lenken kan være utdatert.", og kortet **Delingslenke** minner deg på at skjemaet er slått av. Slå det på igjen, så fungerer den samme lenken igjen. Skjemaets egendefinerte domener viser den samme meldingen mens det er slått av. Forespørslene det allerede har tatt imot, er fortsatt åpne for [dem som følger dem](/docs/forms/follow-ups).
 
 ### Takkemeldingen
 

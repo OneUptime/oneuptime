@@ -220,6 +220,21 @@ describe("Following Up on a Submission", () => {
     );
   });
 
+  it("says what a form that is turned off does with the requests it took", () => {
+    const section: string = sectionOf("Who can open a request");
+
+    expect(section).toContain(
+      `Turning **${FormsCopy.acceptingSubmissions}** off closes the form to new requests only.`,
+    );
+    expect(section).toContain(
+      `Turn **${FormsCopy.followUpsToggle}** off to close those requests too.`,
+    );
+    expect(section).not.toContain("the form must be accepting submissions");
+    expect(readPage("forms/sharing-and-security", "en")).toContain(
+      `The requests it already took stay open to [the people following them](/docs/${PAGE}).`,
+    );
+  });
+
   it.each(SUPPORTED_DOCS_LANGUAGE_CODES)(
     "is written in %s, and every other Forms page links to it",
     (language: string) => {

@@ -37,6 +37,7 @@ import {
   FORM_MY_REQUESTS_ROUTE,
   FormFollowUpAuthor,
   formatFormFollowUpCredential,
+  PublicFormRequestHeading,
 } from "../../../Types/Form/FormFollowUp";
 import { JSONObject } from "../../../Types/JSON";
 import { StateListType } from "../../../Utils/StateListType";
@@ -98,6 +99,7 @@ const MINE_URL: string = `${BASE_URL}${FORM_MY_REQUESTS_ROUTE}`;
 const mockedAxios: FakeTransport = axios as unknown as FakeTransport;
 let server: FakeAxiosServer;
 let onOpenView: Mock<(view: FollowUpView) => void>;
+let onHeadingLoaded: Mock<(heading: PublicFormRequestHeading) => void>;
 let onBackToForm: Mock<() => void>;
 
 const JANE: JSONObject = {
@@ -167,6 +169,7 @@ async function renderView(
           view={view}
           isSignInForm={isSignInForm}
           onOpenView={onOpenView}
+          onHeadingLoaded={onHeadingLoaded}
           onBackToForm={onBackToForm}
         />
       </MemoryRouter>,
@@ -204,6 +207,7 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
   server = new FakeAxiosServer(mockedAxios);
   onOpenView = jest.fn<(view: FollowUpView) => void>();
+  onHeadingLoaded = jest.fn<(heading: PublicFormRequestHeading) => void>();
   onBackToForm = jest.fn<() => void>();
 });
 
@@ -219,6 +223,9 @@ describe("a request", () => {
     expect(bodiesSentTo(REQUEST_URL)).toEqual([
       { access: { credential: CREDENTIAL } },
     ]);
+    // The page is told what the form is called.
+    expect(onHeadingLoaded).toHaveBeenCalledTimes(1);
+    expect(onHeadingLoaded.mock.calls[0]?.[0].formName).toBe("Support");
   });
 
   test("shows its title, number and state", async () => {

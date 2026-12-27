@@ -697,7 +697,8 @@ pub struct PrivateResourceDetails {
     /// Core sign-in configuration.
     pub config: PrivateResourceConfig,
     /// Whether the resource is archived (`StatusPage.isArchived`,
-    /// `Dashboard.isArchived`) or disabled (`!Form.isEnabled`).
+    /// `Dashboard.isArchived`), or a form nobody has a reason to sign in to: it takes no
+    /// submissions (`!isEnabled`), and has no follow-ups to the requests it took.
     pub is_archived: bool,
     /// Whether the resource uses master-password protection
     /// (`enableMasterPassword && masterPassword` set).

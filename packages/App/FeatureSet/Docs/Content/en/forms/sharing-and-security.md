@@ -45,7 +45,7 @@ A template's link is the form's link: it works while the form is **Accepting Sub
 
 ### Turning a form off
 
-To stop taking submissions without deleting the form, turn **Accepting Submissions** off. The link then shows "This form is not available. It may have been turned off, or the link may be out of date.", and the **Share Link** card reminds you that the form is turned off. Turn it back on and the same link works again. The form's custom domains show the same message while it is off.
+To stop taking submissions without deleting the form, turn **Accepting Submissions** off. The link then shows "This form is not available. It may have been turned off, or the link may be out of date.", and the **Share Link** card reminds you that the form is turned off. Turn it back on and the same link works again. The form's custom domains show the same message while it is off. The requests it already took stay open to [the people following them](/docs/forms/follow-ups).
 
 ### The thank-you message
 

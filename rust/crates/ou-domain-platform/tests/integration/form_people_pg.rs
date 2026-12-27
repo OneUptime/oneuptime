@@ -12,21 +12,21 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const ANN: &str = "ann@acme.test";
+pub(crate) const ANN: &str = "ann@acme.test";
 const KIM: &str = "kim@acme.test";
 const LOU: &str = "lou@acme.test";
 
 /// A server with a project that has forms, and the emails it sent.
-struct Server {
-    project: FormProject,
-    router: Router,
-    mailbox: Arc<Mailbox>,
+pub(crate) struct Server {
+    pub(crate) project: FormProject,
+    pub(crate) router: Router,
+    pub(crate) mailbox: Arc<Mailbox>,
     /// Somebody of the team, who may edit the project's incidents.
     user: String,
 }
 
 impl Server {
-    async fn start() -> TestResult<Option<Self>> {
+    pub(crate) async fn start() -> TestResult<Option<Self>> {
         let Some(project) = FormProject::start().await? else {
             return Ok(None);
         };
@@ -53,17 +53,17 @@ impl Server {
 }
 
 /// A request Ann sent through a form of its own, which opened an incident.
-struct Request<'a> {
+pub(crate) struct Request<'a> {
     server: &'a Server,
     way: WayIn,
-    form: TestForm,
+    pub(crate) form: TestForm,
     incident: Uuid,
     /// Ann's link.
-    ann: String,
+    pub(crate) ann: String,
 }
 
 impl<'a> Request<'a> {
-    async fn send(server: &'a Server, way: WayIn) -> TestResult<Self> {
+    pub(crate) async fn send(server: &'a Server, way: WayIn) -> TestResult<Self> {
         let project = &server.project;
         let form = project
             .add_form("Report a problem", Target::Incident, &[], json!({}))
@@ -86,7 +86,12 @@ impl<'a> Request<'a> {
     }
 
     /// What a visitor does with the link they were emailed.
-    async fn visitor(&self, link: &str, route: &str, mut body: Value) -> TestResult<HttpResponse> {
+    pub(crate) async fn visitor(
+        &self,
+        link: &str,
+        route: &str,
+        mut body: Value,
+    ) -> TestResult<HttpResponse> {
         body["access"] = json!({ "credential": link });
         self.form
             .post(&self.server.router, self.way, route, &body)
@@ -94,7 +99,7 @@ impl<'a> Request<'a> {
     }
 
     /// The same, for what has to go through.
-    async fn does(&self, link: &str, route: &str, body: Value) -> TestResult<Value> {
+    pub(crate) async fn does(&self, link: &str, route: &str, body: Value) -> TestResult<Value> {
         let answer = self.visitor(link, route, body).await?;
         let of = format!("{:?}, {route}: {}", self.way, answer.text()?);
         assert_eq!(answer.status, StatusCode::OK, "{of}");
@@ -102,7 +107,7 @@ impl<'a> Request<'a> {
     }
 
     /// Adds somebody from the incident's page, as the team does.
-    async fn added_by_team(&self, body: &Value) -> TestResult<HttpResponse> {
+    pub(crate) async fn added_by_team(&self, body: &Value) -> TestResult<HttpResponse> {
         let project = self.server.project.id.to_string();
         let headers = user_headers(&self.server.user, &project);
         let path = format!("/api/form-follow-up/Incident/{}/people", self.incident);
@@ -131,7 +136,7 @@ impl<'a> Request<'a> {
     }
 
     /// The link somebody who was added is emailed.
-    async fn link_of(&self, email: &str) -> TestResult<String> {
+    pub(crate) async fn link_of(&self, email: &str) -> TestResult<String> {
         let (id, token): (Uuid, String) = sqlx::query_as(
             r#"SELECT "_id", "accessToken" FROM "FormSubmissionFollower"
                WHERE "formId" = $1 AND "email" = $2"#,

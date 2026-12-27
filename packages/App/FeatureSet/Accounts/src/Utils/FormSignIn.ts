@@ -65,9 +65,10 @@ const post: (data: {
 };
 
 /*
- * Whether the form asks its visitors to sign in, and only then its id, its
- * name and who is signed in on this host. Refusals are thrown as the
- * HTTPErrorResponse itself, as the form's own read does.
+ * Whether the form still takes submissions and whether it asks its visitors
+ * to sign in, and only then its id, its name and who is signed in on this
+ * host. Refusals are thrown as the HTTPErrorResponse itself, as the form's
+ * own read does.
  */
 export const loadFormSignInState: (
   shareKey: string | null,
@@ -86,13 +87,19 @@ export const loadFormSignInState: (
   }
 
   const data: JSONObject = (response.data as JSONObject) || {};
+  const isAcceptingSubmissions: boolean =
+    data["isAcceptingSubmissions"] !== false;
 
   if (data["requireSignIn"] !== true) {
-    return { requireSignIn: false };
+    return {
+      requireSignIn: false,
+      isAcceptingSubmissions: isAcceptingSubmissions,
+    };
   }
 
   return {
     requireSignIn: true,
+    isAcceptingSubmissions: isAcceptingSubmissions,
     formId: typeof data["formId"] === "string" ? data["formId"] : undefined,
     name: typeof data["name"] === "string" ? data["name"] : undefined,
     signedInAs:
