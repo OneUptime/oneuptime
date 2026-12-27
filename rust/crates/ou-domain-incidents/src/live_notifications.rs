@@ -1772,6 +1772,12 @@ mod tests {
             ics.push_str("END:VCALENDAR\r\n");
             let holidays = parse_ics_holidays_in_window(&ics, now)
                 .map_err(|err| format!("{number}: {err}"))?;
+            // A length too large to be read is one day, one of more than a year no holiday.
+            let too_long = match number {
+                "1000000" => "PREFIXD",
+                "4294967295" => "PTPREFIXS",
+                _ => "",
+            };
             for name in [
                 "DAILY",
                 "WEEKLY",
@@ -1780,10 +1786,11 @@ mod tests {
                 "PREFIXD",
                 "PTPREFIXS",
             ] {
-                assert!(
+                assert_eq!(
                     holidays
                         .iter()
                         .any(|holiday| holiday.name.as_deref() == Some(name)),
+                    name != too_long,
                     "{number} {name}: {holidays:?}"
                 );
             }
