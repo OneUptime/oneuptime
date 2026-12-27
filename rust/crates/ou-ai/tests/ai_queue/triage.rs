@@ -472,6 +472,35 @@ async fn a_triage_reads_the_notes_of_the_rules_that_have_its_problem_investigate
     Ok(())
 }
 
+/// What its triage finds to be expected asks for attention no longer, unless it is severe.
+#[tokio::test]
+async fn a_triage_that_finds_an_error_to_be_expected_has_it_only_noted() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    let llm = Arc::new(Answering::default());
+    for (severity, stands) in [("High", "ActionRequired"), ("Medium", "Detected")] {
+        let (insight, _, run) = f.insight("Queued").await?;
+        sqlx::query(r#"UPDATE "AIInsight" SET severity = $2 WHERE "_id" = $1"#)
+            .bind(insight)
+            .bind(severity)
+            .execute(&f.pool)
+            .await?;
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(f.pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        f.triage(run, &llm, service).await?;
+        let kept: (String, Option<String>) = sqlx::query_as(
+            r#"SELECT status, "humanVerdict" FROM "AIInsight"
+                WHERE "_id" = $1 AND classification = 'expected-denial'"#,
+        )
+        .bind(insight)
+        .fetch_one(&f.pool)
+        .await?;
+        assert_eq!(kept, (stands.to_string(), None), "{severity}");
+    }
+    Ok(())
+}
+
 /// An insight nobody triaged yet, of a service.
 #[derive(Debug, Clone, Copy)]
 struct Found<'a> {

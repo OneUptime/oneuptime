@@ -33968,6 +33968,7 @@
   "OneUptime AI found nothing in what the scans know of this store to draft from. Write the fields yourself.": "OneUptime AI가 이 저장소에 대해 스캔으로 파악한 내용에서 초안의 근거로 삼을 만한 것을 찾지 못했습니다. 필드를 직접 작성하세요.",
   "OneUptime AI found these in fields no detector could place, and counted each on your stores' next scans before asking you.": "OneUptime AI가 어떤 탐지기도 분류하지 못한 필드에서 이것들을 찾았고, 묻기 전에 저장소의 다음 스캔에서 각각을 세었습니다.",
   "OneUptime AI found this is an expected error, so the fix handles it better instead of changing what the code does: it checks the input earlier with a clear message, keeps user data out of the message, and marks the error as handled. It opens a pull request for you to review.": "OneUptime AI가 이 오류를 예상된 오류로 판단했으므로, 수정은 코드의 동작을 바꾸는 대신 오류를 더 잘 처리합니다. 명확한 메시지와 함께 입력을 더 일찍 검사하고, 메시지에서 사용자 데이터를 빼고, 오류를 처리됨으로 표시합니다. 검토할 풀 리퀘스트를 엽니다.",
+  "OneUptime AI found this to be expected, so it does not ask for your attention. Reopen it if it should.": "OneUptime AI가 이것을 예상된 일로 판단했으므로 확인을 요청하지 않습니다. 확인이 필요하면 다시 여세요.",
   "OneUptime AI had no LLM provider to run on, so no investigation started.": "OneUptime AI가 실행할 LLM 공급자가 없어서 조사가 시작되지 않았습니다.",
   "OneUptime AI handed a security case to people": "OneUptime AI가 보안 케이스를 사람에게 넘김",
   "OneUptime AI handed it off.": "OneUptime AI가 담당자에게 넘겼습니다.",

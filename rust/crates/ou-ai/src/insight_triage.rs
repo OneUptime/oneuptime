@@ -7,6 +7,8 @@
 //!   ([`crate::run_queue`]), and only reads this project's telemetry and records.
 //! - Its report and its verdict are kept on the insight, and the verdict on the exception the
 //!   insight is about. An expected refusal's exception is archived when the project asked so.
+//! - What it finds to be expected is only noted from then on
+//!   ([`crate::insight_scan::attention`]).
 //! - A triage that did not finish is tried again from the insight's page.
 //! - It is told who owns the finding's files, as their repository's CODEOWNERS file says, and
 //!   the insight keeps them.
@@ -44,7 +46,7 @@ use crate::code_task::normalize_path;
 use crate::code_task::present::utf16_prefix;
 use crate::code_task::stack_repository::{candidate_paths, merge_candidate_paths};
 use crate::insight_scan::about::{kind_in_words, SERVICE};
-use crate::insight_scan::attention::is_worked_on;
+use crate::insight_scan::attention::{is_only_noted, is_worked_on, set_aside};
 use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
 use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
 use crate::insight_scan::turns::{turn_of_finding, StillFound};
@@ -1051,7 +1053,8 @@ pub(crate) async fn keep_triage(
                                   ELSE COALESCE(evidence, '{}'::jsonb)
                                        || jsonb_build_object('codeOwners', $4::jsonb) END
             WHERE "_id" = $1 AND "deletedAt" IS NULL
-        RETURNING "projectId", "telemetryExceptionId",
+        RETURNING "projectId", "telemetryExceptionId", severity,
+                  "humanVerdictAt" IS NOT NULL AS "answered",
                   status NOT IN ('Resolved', 'Dismissed') AS "isOpen""#,
     )
     .bind(insight_id)
@@ -1063,6 +1066,10 @@ pub(crate) async fn keep_triage(
     let Some(insight) = insight else {
         return Ok(());
     };
+    let severity: String = insight.try_get("severity")?;
+    if is_only_noted(&severity, Some(verdict), insight.try_get("answered")?) {
+        set_aside(pool, insight_id).await?;
+    }
     let exception_id: Option<Uuid> = insight.try_get("telemetryExceptionId")?;
     let Some(exception_id) = exception_id else {
         return Ok(());

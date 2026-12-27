@@ -489,6 +489,9 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
               severity: true,
               status: true,
               humanVerdict: true,
+              // Why it is only noted.
+              classification: true,
+              humanVerdictAt: true,
               firstSeenAt: true,
               lastSeenAt: true,
               occurrenceCount: true,

@@ -33968,6 +33968,7 @@
   "OneUptime AI found nothing in what the scans know of this store to draft from. Write the fields yourself.": "لم يجد OneUptime AI فيما تعرفه عمليات الفحص عن هذا المخزن ما يصوغ منه. اكتب الحقول بنفسك.",
   "OneUptime AI found these in fields no detector could place, and counted each on your stores' next scans before asking you.": "عثر OneUptime AI على هذه في حقول لم يستطع أي كاشف تصنيفها، وعدّ كلًّا منها في الفحوص التالية لمخازنك قبل أن يسألك.",
   "OneUptime AI found this is an expected error, so the fix handles it better instead of changing what the code does: it checks the input earlier with a clear message, keeps user data out of the message, and marks the error as handled. It opens a pull request for you to review.": "وجد OneUptime AI أن هذا خطأ متوقع، لذا يعالجه الإصلاح بشكل أفضل بدلًا من تغيير ما تفعله التعليمات البرمجية: يتحقق من الإدخال في وقت أبكر برسالة واضحة، ويُبقي بيانات المستخدمين خارج الرسالة، ويعلّم الخطأ بأنه مُعالَج. ويفتح طلب سحب لتراجعه.",
+  "OneUptime AI found this to be expected, so it does not ask for your attention. Reopen it if it should.": "رأى OneUptime AI أن هذا متوقّع، لذلك لا يطلب انتباهك. أعد فتحه إن كان ينبغي أن يطلبه.",
   "OneUptime AI had no LLM provider to run on, so no investigation started.": "لم يكن لدى OneUptime AI أي موفّر LLM يعمل عليه، لذا لم يبدأ أي تحقيق.",
   "OneUptime AI handed a security case to people": "سلّم OneUptime AI حالة أمنية إلى الأشخاص",
   "OneUptime AI handed it off.": "سلّمه OneUptime AI إلى الأشخاص.",

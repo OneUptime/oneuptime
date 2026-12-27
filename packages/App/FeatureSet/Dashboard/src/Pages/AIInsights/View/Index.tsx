@@ -15,7 +15,10 @@ import {
   getStatusLabel,
   getTriageVerdictElement,
 } from "../../../Components/AIInsights/InsightPresentation";
-import { getInsightNotedReason } from "../../../Components/AIInsights/InsightNotedReason";
+import {
+  getInsightNotedReason,
+  InsightNotedReason,
+} from "../../../Components/AIInsights/InsightNotedReason";
 import InsightFactsList, {
   InsightFact,
 } from "../../../Components/AIInsights/InsightFactsList";
@@ -228,6 +231,7 @@ const AIInsightViewPage: FunctionComponent<
             severity: true,
             status: true,
             humanVerdict: true,
+            humanVerdictAt: true,
             serviceName: true,
             telemetryServiceId: true,
             resourceType: true,
@@ -641,6 +645,11 @@ const AIInsightViewPage: FunctionComponent<
     status && AIInsightStatusHelper.isTerminalStatus(status),
   );
   const isDismissed: boolean = status === AIInsightStatus.Dismissed;
+  // Why it does not ask for attention, while it is only noted.
+  const notedReason: InsightNotedReason | undefined =
+    status === AIInsightStatus.Detected
+      ? getInsightNotedReason(insight)
+      : undefined;
 
   /*
    * A button is disabled only when pressing it would change nothing — never
@@ -957,11 +966,7 @@ const AIInsightViewPage: FunctionComponent<
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   {getInsightTypeElement(insight.insightType)}
                   {getSeverityElement(insight.severity)}
-                  {getStatusElement(
-                    status || undefined,
-                    fixTask,
-                    getInsightNotedReason(insight),
-                  )}
+                  {getStatusElement(status || undefined, fixTask, notedReason)}
                   {getHumanVerdictElement(humanVerdict)}
                 </div>
               </div>
@@ -974,7 +979,9 @@ const AIInsightViewPage: FunctionComponent<
              * cooldown, and with the bar gone a misclick was unrecoverable
              * from the UI. Reopen replaces Resolve once the insight closes —
              * "close as handled" has nothing left to do on a closed insight,
-             * while the verdict stays changeable in both directions.
+             * while the verdict stays changeable in both directions. It also
+             * brings back one that is only noted because its triage found it
+             * to be expected.
              */}
             <div className="flex flex-shrink-0 flex-wrap items-center gap-2">
               {investigationLink ? (
@@ -1079,20 +1086,29 @@ const AIInsightViewPage: FunctionComponent<
                   });
                 }}
               />
-              {isTerminal ? (
+              {isTerminal || notedReason?.isReopenOffered ? (
                 <Button
                   title="Reopen"
                   icon={IconProp.Refresh}
                   buttonStyle={ButtonStyleType.OUTLINE}
                   buttonSize={ButtonSize.Small}
                   disabled={isSavingAction}
-                  tooltip="Undo: puts the insight back in the queue and clears the verdict."
+                  tooltip={
+                    isTerminal
+                      ? "Undo: puts the insight back in the queue and clears the verdict."
+                      : undefined
+                  }
                   onClick={() => {
                     performAction("reopen").catch(() => {
                       // handled inside performAction
                     });
                   }}
                 />
+              ) : (
+                <></>
+              )}
+              {isTerminal ? (
+                <></>
               ) : (
                 <Button
                   title="Resolve"
@@ -1130,8 +1146,8 @@ const AIInsightViewPage: FunctionComponent<
          * means and — the part that was missing — that it is not a dead end.
          */}
         <p className="border-t border-gray-100 bg-gray-50 px-5 py-3 text-xs text-gray-500 md:px-6">
-          {status === AIInsightStatus.Detected
-            ? `${translator.translateText(getInsightNotedReason(insight).sentence)} `
+          {notedReason
+            ? `${translator.translateText(notedReason.sentence)} `
             : ""}
           {isTerminal
             ? translator.translateTemplate(

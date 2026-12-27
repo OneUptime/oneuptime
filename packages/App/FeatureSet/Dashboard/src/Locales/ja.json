@@ -33968,6 +33968,7 @@
   "OneUptime AI found nothing in what the scans know of this store to draft from. Write the fields yourself.": "OneUptime AI は、このデータストアについてスキャンでわかっていることの中に、下書きの根拠になるものを見つけられませんでした。フィールドはご自身で記入してください。",
   "OneUptime AI found these in fields no detector could place, and counted each on your stores' next scans before asking you.": "OneUptime AI は、どの検出器も分類できなかったフィールドでこれらを見つけ、確認をお願いする前に、データストアの次回のスキャンでそれぞれを数えました。",
   "OneUptime AI found this is an expected error, so the fix handles it better instead of changing what the code does: it checks the input earlier with a clear message, keeps user data out of the message, and marks the error as handled. It opens a pull request for you to review.": "OneUptime AI はこれが想定内のエラーだと判断したため、修正ではコードの動作を変えずにエラーの扱いを改善します。入力をより早い段階で明確なメッセージとともに検証し、メッセージにユーザーデータを含めず、エラーを処理済みとしてマークします。レビュー用のプルリクエストを作成します。",
+  "OneUptime AI found this to be expected, so it does not ask for your attention. Reopen it if it should.": "OneUptime AI はこれを想定どおりと判断したため、対応は求めていません。対応が必要な場合は、再オープンしてください。",
   "OneUptime AI had no LLM provider to run on, so no investigation started.": "OneUptime AI が動作するための LLM プロバイダーがなかったため、調査は開始されませんでした。",
   "OneUptime AI handed a security case to people": "OneUptime AI がセキュリティケースを人に引き渡した",
   "OneUptime AI handed it off.": "OneUptime AI が担当者に引き継ぎました。",

@@ -33968,6 +33968,7 @@
   "OneUptime AI found nothing in what the scans know of this store to draft from. Write the fields yourself.": "在扫描所知的此数据存储信息中，OneUptime AI 找不到可用于起草的内容。请自行填写这些字段。",
   "OneUptime AI found these in fields no detector could place, and counted each on your stores' next scans before asking you.": "OneUptime AI 在没有任何检测器能归类的字段中发现了这些数据类型，并在询问您之前，在您的数据存储的下次扫描中对每一个进行了计数。",
   "OneUptime AI found this is an expected error, so the fix handles it better instead of changing what the code does: it checks the input earlier with a clear message, keeps user data out of the message, and marks the error as handled. It opens a pull request for you to review.": "OneUptime AI 发现这是一个预期内的错误，因此修复会更好地处理它，而不是改变代码的行为：更早地校验输入并给出清晰的消息，不在消息中包含用户数据，并将错误标记为已处理。它会打开一个拉取请求供您审核。",
+  "OneUptime AI found this to be expected, so it does not ask for your attention. Reopen it if it should.": "OneUptime AI 判断此项符合预期，因此不需要您关注。如果需要关注，请重新打开它。",
   "OneUptime AI had no LLM provider to run on, so no investigation started.": "OneUptime AI 当时没有可运行的 LLM 提供商，因此没有开始调查。",
   "OneUptime AI handed a security case to people": "OneUptime AI 将安全案例移交给了人员",
   "OneUptime AI handed it off.": "OneUptime AI 已转交给人工。",

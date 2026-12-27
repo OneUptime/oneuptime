@@ -1,5 +1,6 @@
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import AIInsightSeverity from "Common/Types/AI/AIInsightSeverity";
+import ErrorClass from "Common/Types/Telemetry/ErrorClass";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -13,6 +14,8 @@ export interface InsightNotedReason {
   label: string;
   // On the insight's page.
   sentence: string;
+  // Whether the insight's page offers to have it ask for attention again.
+  isReopenOffered?: boolean | undefined;
 }
 
 const CAN_WAIT: InsightNotedReason = {
@@ -22,6 +25,14 @@ const CAN_WAIT: InsightNotedReason = {
   ),
 };
 
+const EXPECTED: InsightNotedReason = {
+  label: translationKey("Expected"),
+  sentence: translationKey(
+    "OneUptime AI found this to be expected, so it does not ask for your attention. Reopen it if it should.",
+  ),
+  isReopenOffered: true,
+};
+
 const SHORT_LIVED: InsightNotedReason = {
   label: translationKey("Short-lived so far"),
   sentence: translationKey(
@@ -29,6 +40,25 @@ const SHORT_LIVED: InsightNotedReason = {
   ),
 };
 
+// What a triage calls an error that is meant to happen.
+const EXPECTED_CLASSIFICATIONS: ReadonlyArray<string | undefined> = [
+  ErrorClass.ExpectedDenial,
+  ErrorClass.UserError,
+];
+
 export function getInsightNotedReason(insight: AIInsight): InsightNotedReason {
-  return insight.severity === AIInsightSeverity.Low ? CAN_WAIT : SHORT_LIVED;
+  if (insight.severity === AIInsightSeverity.Low) {
+    return CAN_WAIT;
+  }
+
+  // A severe one, and one that a person answered, ask all the same.
+  if (
+    insight.severity !== AIInsightSeverity.High &&
+    !insight.humanVerdictAt &&
+    EXPECTED_CLASSIFICATIONS.includes(insight.classification)
+  ) {
+    return EXPECTED;
+  }
+
+  return SHORT_LIVED;
 }

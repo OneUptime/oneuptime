@@ -1666,14 +1666,14 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
                 }
             }
             AiInsightAction::Reopen { as_noted } => {
-                if is_closed {
+                if is_closed || rec.status == "Detected" {
                     rec.status = if as_noted && rec.fix_ai_run_id.is_none() {
                         "Detected".to_string()
                     } else {
                         reopen_status.to_string()
                     };
                     rec.human_verdict = None;
-                    rec.human_verdict_at = None;
+                    rec.human_verdict_at = (!as_noted).then_some(now);
                     rec.human_verdict_by_user_id = None;
                 }
             }

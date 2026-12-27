@@ -385,6 +385,17 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["status"], "Detected");
 
+    // A person has a noted insight ask for attention.
+    let (st, body, _) = post_json(
+        &app,
+        "/api/ai-insight/reopen",
+        json!({ "projectId": project_id, "insightId": insight_id }),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["status"], "ActionRequired");
+
     // 3. Auto-remediation approve, dry-run, dismiss, save-as-runbook, try-again, round, round-try-again (in-memory)
     let sugg_id = Uuid::new_v4().to_string();
     let mut sugg = AutoRemediationSuggestionRecord::new(&sugg_id, &project_id, "Suggested");

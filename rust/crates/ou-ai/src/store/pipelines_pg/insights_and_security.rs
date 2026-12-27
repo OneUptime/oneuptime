@@ -188,11 +188,11 @@ impl PgAiPipelinesStore {
                 (row, true)
             }
             AiInsightAction::Reopen { as_noted } => {
-                // `AIInsightService.reopenInsight`: a Resolved or Dismissed insight is in
-                // front of people again, or noted where it was only noted, and the
-                // verdict that closed it is cleared (it must not count toward a
-                // detector's precision, nor anchor a later cooldown). Reopening an open
-                // insight changes nothing: the row is returned as it is.
+                // `AIInsightService.reopenInsight`: a closed or a noted insight is in front
+                // of people again, or noted where its closing is undone, and the verdict
+                // that closed it is cleared (it must not count toward a detector's
+                // precision). When a person brought it back stays, so its triage does not
+                // set it aside. One in front of people is returned as it is.
                 let sql = format!(
                     r#"UPDATE "AIInsight"
                        SET "status" = CASE
@@ -200,13 +200,13 @@ impl PgAiPipelinesStore {
                                ELSE {REOPEN_STATUS_SQL}
                            END,
                            "humanVerdict" = NULL,
-                           "humanVerdictAt" = NULL,
+                           "humanVerdictAt" = CASE WHEN NOT $2 THEN CURRENT_TIMESTAMP END,
                            "humanVerdictByUserId" = NULL,
                            "version" = "version" + 1,
                            "updatedAt" = CURRENT_TIMESTAMP
                        WHERE "_id" = $1
                          AND "deletedAt" IS NULL
-                         AND "status" IN ('Resolved', 'Dismissed')
+                         AND "status" IN ('Resolved', 'Dismissed', 'Detected')
                        RETURNING {INSIGHT_COLUMNS}"#
                 );
                 let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
