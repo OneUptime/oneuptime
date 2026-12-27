@@ -411,5 +411,8 @@ mod tests {
         assert!(round_cost(f64::NAN).abs() < f64::EPSILON);
         assert_eq!(plural(1, "day"), "1 day");
         assert_eq!(plural(10, "day"), "10 days");
+        assert_eq!(non_finite(f64::NAN), "NaN");
+        assert_eq!(non_finite(f64::INFINITY), "∞");
+        assert_eq!(non_finite(f64::NEG_INFINITY), "-∞");
     }
 }

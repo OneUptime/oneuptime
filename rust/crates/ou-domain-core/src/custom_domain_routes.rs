@@ -402,3 +402,17 @@ async fn certificates(
         .map_err(unavailable)?;
     Ok(Json(json!({ "domains": states })))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_maps_store_error_to_service_unavailable() {
+        let err = unavailable("database unreachable".to_string());
+        assert!(matches!(
+            err,
+            DomainError::ServiceUnavailable(ref msg) if msg == STORE_UNAVAILABLE_MESSAGE
+        ));
+    }
+}

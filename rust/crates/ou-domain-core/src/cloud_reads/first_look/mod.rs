@@ -113,3 +113,24 @@ fn counted(count: usize, noun: &str) -> String {
     let plural = if count == 1 { "" } else { "s" };
     format!("{count} {noun}{plural}")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopped_maps_budget_spent_and_passes_cloud_error_through() {
+        let spent = stopped(ReadError::BudgetSpent, "AWS");
+        assert_eq!(spent.kind, FailureKind::Unavailable);
+        assert!(spent.message.contains("AWS"));
+        assert!(spent.message.contains(&MAX_DURATION.as_secs().to_string()));
+
+        let auth = CloudError::from_status("denied", 403, String::new());
+        let passed = stopped(ReadError::Cloud(auth.clone()), "GCP");
+        assert_eq!(passed.message, auth.message);
+        assert_eq!(passed.kind, auth.kind);
+
+        assert_eq!(counted(1, "resource"), "1 resource");
+        assert_eq!(counted(3, "resource"), "3 resources");
+    }
+}

@@ -2054,9 +2054,16 @@ mod coverage_push_tests {
                 .is_cname_valid("missing.certco.test", CnameCheckOptions::default())
                 .await
         );
+        assert_eq!(sp_domains.kind(), CustomDomainKind::StatusPage);
         sp_domains
             .record_certificates_as_ordered(&[d_expiring])
             .await?;
+        RecordOne {
+            domains: sp_domains,
+            id: d_expiring,
+        }
+        .record_as_ordered()
+        .await?;
 
         let closed = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)

@@ -1400,6 +1400,41 @@ mod tests {
         assert_eq!(r_fail.accounts[0].state, CostState::Failed);
         assert!(!r_fail.warnings.is_empty());
 
+        // Incomplete BigQuery job past GCP_COST_MAX_CALLS -> is_too_large: true
+        {
+            let mut q = queue.lock();
+            q.clear();
+            q.push_back((StatusCode::OK, r#"{"access_token":"tok"}"#.to_string()));
+            for _ in 0..=GCP_COST_MAX_CALLS {
+                q.push_back((
+                    StatusCode::OK,
+                    r#"{"jobComplete":false,"jobReference":{"jobId":"job-1","location":"US"}}"#
+                        .to_string(),
+                ));
+            }
+        }
+        let big_budget = ReadBudget::new(
+            u32::try_from(GCP_COST_MAX_CALLS).unwrap_or(20) + 5,
+            Duration::from_secs(10),
+        );
+        let r_slow = read_costs(
+            &clouds,
+            &conn_fail_tbl,
+            &mut Map::new(),
+            win,
+            now,
+            &big_budget,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!r_slow.complete);
+        assert!(r_slow.is_too_large);
+        assert_eq!(r_slow.accounts[0].state, CostState::Failed);
+        assert!(r_slow
+            .warnings
+            .iter()
+            .any(|w| w.contains("took longer than one read waits")));
+
         srv.abort();
         Ok(())
     }

@@ -1736,6 +1736,77 @@ mod coverage_push_tests {
         assert!(no_costs.is_some_and(|costs| costs.is_empty()));
         let no_hosts = read_host_memory(&pool, &ch, project_id, &[], now).await;
         assert!(no_hosts.is_some_and(|memory| memory.is_empty()));
+
+        // Partial ClickHouse failure: CPU query succeeds with a row, memory query fails -> marks candidate unread
+        let cache_id = Uuid::new_v4();
+        let cache_profile = get_right_sizing_profile("aws", "AWS::ElastiCache::CacheCluster")
+            .ok_or("elasticache profile")?;
+        let cache_cands = vec![Candidate {
+            id: cache_id,
+            name: "redis-1".to_string(),
+            provider: "aws",
+            resource_type: "AWS::ElastiCache::CacheCluster",
+            profile: cache_profile,
+            size: "cache.m5.large".to_string(),
+            account_id: "123456789012".to_string(),
+            region: "us-east-1".to_string(),
+            provider_resource_id: "arn:aws:elasticache:us-east-1:123456789012:cluster:redis-1"
+                .to_string(),
+            telemetry_attributes: BTreeMap::from([(
+                "CacheClusterId".to_string(),
+                "redis-1".to_string(),
+            )]),
+            vm: VmFacts {
+                id: cache_id.to_string(),
+                provider: "aws".to_string(),
+                resource_type: "AWS::ElastiCache::CacheCluster".to_string(),
+                account_id: "123456789012".to_string(),
+                region: "us-east-1".to_string(),
+                provider_resource_id: "arn:aws:elasticache:us-east-1:123456789012:cluster:redis-1"
+                    .to_string(),
+                telemetry_attributes: None,
+                properties: None,
+                is_archived: false,
+            },
+        }];
+        let call_num = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let call_num_srv = std::sync::Arc::clone(&call_num);
+        let first_ts_ms = (now - ChronoDuration::days(10)).timestamp_millis();
+        let cpu_body = json!({
+            "firstTimeMs": first_ts_ms,
+            "__window_value_0": 5.0,
+            "__window_value_1": 8.0,
+            "__window_value_2": 20,
+            "__attr_grp_0": "redis-1",
+        })
+        .to_string();
+        let partial_app = axum::Router::new().fallback(axum::routing::any(move || {
+            let n = call_num_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let body = cpu_body.clone();
+            async move {
+                if n == 0 {
+                    (axum::http::StatusCode::OK, format!("{body}\n"))
+                } else {
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        "memory query failed".to_string(),
+                    )
+                }
+            }
+        }));
+        let partial_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let partial_addr = partial_listener.local_addr()?;
+        let partial_srv = tokio::spawn(async move {
+            let _ = axum::serve(partial_listener, partial_app).await;
+        });
+        let partial_ch = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(format!(
+            "http://{partial_addr}"
+        )))?;
+        let mem_fail = read_observations(&partial_ch, project_id, &cache_cands, now).await;
+        assert!(mem_fail.observations.is_empty());
+        assert_eq!(mem_fail.unread, HashSet::from([cache_id]));
+        assert!(call_num.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        partial_srv.abort();
         Ok(())
     }
 }

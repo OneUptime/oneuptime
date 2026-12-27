@@ -186,3 +186,57 @@ fn did_not_reach_everyone(due_at: DateTime<Utc>) -> String {
         due_at.format("%Y-%m-%d %H:%M UTC")
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_workers::begun_notices::BegunNoticeKind;
+    use uuid::Uuid;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn give_back_releases_taken_reader_for_subsequent_run_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let report_id = Uuid::new_v4();
+        let now = Utc::now();
+        let mut conn = pool.acquire().await?;
+        BegunNotice::begin(
+            &mut conn,
+            BegunNoticeKind::CloudCostReport,
+            report_id,
+            now,
+            now,
+        )
+        .await?;
+        drop(conn);
+        let notice = BegunNotice::next(&pool, BegunNoticeKind::CloudCostReport, now)
+            .await?
+            .ok_or("expected begun notice")?;
+
+        let mut run = Run::of(&pool, &notice, None).await?;
+        let reader = Reader::Person("user-1");
+        assert!(run.takes(reader, "Ada").await);
+        // Taking again in the same run returns false while claimed
+        assert!(!run.takes(reader, "Ada").await);
+
+        // give_back removes the taken claim and records the retryable failure
+        run.give_back(reader, "Ada", "notification preferences unread".to_string())
+            .await;
+        assert!(!run.is_whole());
+        assert_eq!(run.left(), Some("notification preferences unread"));
+        assert!(run
+            .result
+            .errors
+            .iter()
+            .any(|e| e.contains("Ada") && e.contains(TRIED_AGAIN)));
+
+        // A later run can now take the same reader again
+        let mut next_run = Run::of(&pool, &notice, None).await?;
+        assert!(!next_run.has_tried(reader));
+        assert!(next_run.takes(reader, "Ada").await);
+        Ok(())
+    }
+}

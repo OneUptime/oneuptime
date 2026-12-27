@@ -2398,6 +2398,14 @@ mod tests {
             Err(LiveReadFailure::NotFound(_))
         ));
 
+        // js_compare orders by UTF-16 code units (surrogate pair U+10000 < U+E000 in UTF-16)
+        assert_eq!(js_compare("alpha", "beta"), std::cmp::Ordering::Less);
+        assert_eq!(
+            js_compare("\u{10000}", "\u{E000}"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(js_compare("same", "same"), std::cmp::Ordering::Equal);
+
         srv.abort();
         Ok(())
     }

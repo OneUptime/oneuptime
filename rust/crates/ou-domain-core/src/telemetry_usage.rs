@@ -1381,5 +1381,9 @@ mod tests {
             read_whole_number(&query, "limit", 50),
             Err(DomainError::BadData(message)) if message == "limit must be a whole number."
         ));
+        assert!(matches!(
+            read_failed(sqlx::Error::RowNotFound),
+            DomainError::Internal(ref msg) if msg.contains("reading telemetry usage")
+        ));
     }
 }

@@ -570,5 +570,13 @@ mod tests {
         assert_eq!(days_in_month_text("2028-02"), 29);
         assert!(CostBasis::Net.column("usd") == "netCostInUsd");
         assert!(CostBasis::Billed.column("EUR") == "cost");
+
+        let anomaly = CostAnomaly {
+            day: "2026-11-19".to_string(),
+            service: "EC2".to_string(),
+            amount: 175.5,
+            usual: 50.0,
+        };
+        assert!((anomaly.increase() - 125.5).abs() < 1e-12);
     }
 }
