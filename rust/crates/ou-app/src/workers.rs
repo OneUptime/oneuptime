@@ -106,10 +106,12 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use crate::accepted_batches::AcceptedBatchRoutes;
+#[cfg(any(test, feature = "testkit"))]
+use crate::auth;
+use crate::core_domain;
 use crate::datastores::{session_pool, Datastores};
 use crate::enterprise::EnterpriseBranding;
 use crate::features::{Composition, SharedWiring, WiringParts};
-use crate::{auth, core_domain, health};
 
 mod ai_executors;
 mod monitor_and_video;
@@ -906,12 +908,7 @@ pub(crate) async fn start_with(
         })
         .map_err(not_started)?;
 
-    let clickhouse = health::check_clickhouse(&composition.datastores.clickhouse)
-        .await
-        .is_ok();
-    runtime
-        .open_boot_gate(true, clickhouse)
-        .map_err(not_started)?;
+    runtime.open_boot_gate();
     start_recovery_of_waiting_workflows(composition, &pool, &queue);
     let jobs_share = composition.datastores.connection_shares(env);
     let max_jobs = jobs_share.queue_job_connections.saturating_sub(2).max(1);

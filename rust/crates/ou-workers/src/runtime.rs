@@ -3,9 +3,11 @@
 use super::queue_backends::*;
 use super::*;
 use crate::bullmq_cutover::NodeWorkers;
+#[cfg(any(test, feature = "testkit"))]
+use crate::catalog::InMemoryDomainExecutor;
 use crate::catalog::{
     core_job_catalog, register_catalog, CatalogRegistrationSummary, DomainExecutorRegistry,
-    DomainJobExecutor, InMemoryDomainExecutor, JobExecutionResult, JobKind, JobSpec,
+    DomainJobExecutor, JobExecutionResult, JobKind, JobSpec,
 };
 use crate::cron::{
     run_handler, BasicCronOptions, BasicCronRegistry, FnBasicCronTask, HandlerError, JobDictionary,
@@ -14,13 +16,16 @@ use crate::cron::{
 use crate::driver::JobsToTake;
 use crate::execution::{
     execute_scheduled_job, handle_unknown_worker_job, retire_legacy_dispatched_schedule,
-    BootCoordinator, BootMigrationHooks, BootStatus, CronLeaseStore, CronLockConfig,
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, ProcessRegistry,
-    ScheduledExecutionParams, ScheduledJobOutcome, ScheduledJobRunRecorder, StartupDedupDecision,
-    StartupMigration, StartupRunDeduplicator, UnknownJobAction, SCHEDULE_CLAIM_TTL_MS,
+    CronLeaseStore, CronLockConfig, ProcessRegistry, ScheduledExecutionParams, ScheduledJobOutcome,
+    ScheduledJobRunRecorder, StartupDedupDecision, StartupRunDeduplicator, UnknownJobAction,
+    SCHEDULE_CLAIM_TTL_MS,
 };
+#[cfg(any(test, feature = "testkit"))]
+use crate::execution::{InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder};
+#[cfg(any(test, feature = "testkit"))]
+use crate::owner_dispatch::InMemoryOwnerProbeRunner;
 use crate::owner_dispatch::{
-    InMemoryOwnerProbeRunner, OwnerDispatchError, OwnerJobEnqueuer, OwnerNotificationDispatcher,
+    OwnerDispatchError, OwnerJobEnqueuer, OwnerNotificationDispatcher,
     OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME,
 };
 use crate::queue_clock::QueueClock;
@@ -32,7 +37,9 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_cache::CacheBackend;
+#[cfg(any(test, feature = "testkit"))]
+use ou_cache::LocalCacheBackend;
 use ou_config::{ConfigWarning, EnvSource};
 use ou_jobs::{retry_backoff_for_attempt, ClaimedJob, EnqueueJob, NackOutcome};
 use ou_runtime::app_metrics::worker as worker_metrics;
@@ -47,6 +54,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -76,8 +84,6 @@ pub struct WorkerConfig {
     pub is_development: bool,
     /// Whether queue workers are disabled (`DISABLE_QUEUE_WORKERS=true`, e.g. API role).
     pub disable_queue_workers: bool,
-    /// Whether ClickHouse schema sync & data migrations run on boot (`RUN_DATABASE_MIGRATIONS_ON_BOOT`).
-    pub run_database_migrations_on_boot: bool,
     /// Whether deterministic FNV-1a staggering is enabled (`WORKER_CRON_STAGGER_ENABLED`, default `true`).
     pub cron_stagger_enabled: bool,
     /// Whether Enterprise Edition jobs are enabled (`ee_enabled`).
@@ -105,10 +111,6 @@ impl std::fmt::Debug for WorkerConfig {
             .field("app_version", &self.app_version)
             .field("is_development", &self.is_development)
             .field("disable_queue_workers", &self.disable_queue_workers)
-            .field(
-                "run_database_migrations_on_boot",
-                &self.run_database_migrations_on_boot,
-            )
             .field("cron_stagger_enabled", &self.cron_stagger_enabled)
             .field("ee_enabled", &self.ee_enabled)
             .field("enable_queue_dashboard", &self.enable_queue_dashboard)
@@ -145,12 +147,6 @@ impl WorkerConfig {
             || env.parse_switch("IS_DEVELOPMENT", false, false, &mut warnings);
         let disable_queue_workers =
             env.parse_switch("DISABLE_QUEUE_WORKERS", false, false, &mut warnings);
-        let run_database_migrations_on_boot = env.parse_switch(
-            "RUN_DATABASE_MIGRATIONS_ON_BOOT",
-            true,
-            false,
-            &mut warnings,
-        );
         let cron_stagger_enabled =
             env.parse_switch("WORKER_CRON_STAGGER_ENABLED", true, false, &mut warnings);
 
@@ -186,7 +182,6 @@ impl WorkerConfig {
             app_version,
             is_development,
             disable_queue_workers,
-            run_database_migrations_on_boot,
             cron_stagger_enabled,
             ee_enabled,
             enable_queue_dashboard,
@@ -213,6 +208,7 @@ impl WorkerConfig {
 // ============================================================================
 
 /// Parameters for enqueuing a named worker job via [`WorkerRuntime::enqueue_named_job`].
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone)]
 pub struct NamedJobRequest {
     /// Target queue.
@@ -233,6 +229,7 @@ pub struct NamedJobRequest {
     pub due_at: Option<DateTime<Utc>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl NamedJobRequest {
     /// Creates a standard one-off job request on `queue` with default priority and zero delay.
     pub fn one_off(queue: QueueName, job_name: impl Into<String>, data: Value) -> Self {
@@ -404,7 +401,7 @@ pub struct WorkerRuntime {
     pub(crate) run_recorder: Arc<dyn ScheduledJobRunRecorder>,
     pub(crate) owner_dispatcher: Arc<OwnerNotificationDispatcher>,
     pub(crate) basic_cron: Arc<BasicCronRegistry>,
-    pub(crate) boot: Arc<BootCoordinator>,
+    pub(crate) is_boot_gate_open: AtomicBool,
     pub(crate) also_worked: Mutex<Vec<QueueName>>,
     pub(crate) named_queues: Mutex<Vec<NamedQueueBinding>>,
     pub(crate) rounds: driver::Rounds,
@@ -420,7 +417,7 @@ impl fmt::Debug for WorkerRuntime {
             .field("worker_id", &self.config.worker_id)
             .field("app_role", &self.config.app_role)
             .field("ee_enabled", &self.config.ee_enabled)
-            .field("boot_gate_open", &self.boot.is_gate_open())
+            .field("boot_gate_open", &self.is_boot_gate_open())
             .finish()
     }
 }
@@ -448,7 +445,7 @@ impl WorkerRuntime {
             run_recorder,
             owner_dispatcher,
             basic_cron: Arc::new(BasicCronRegistry::new()),
-            boot: Arc::new(BootCoordinator::new()),
+            is_boot_gate_open: AtomicBool::new(false),
             also_worked: Mutex::new(Vec::new()),
             named_queues: Mutex::new(Vec::new()),
             rounds: driver::Rounds::default(),
@@ -459,6 +456,7 @@ impl WorkerRuntime {
     }
 
     /// This runtime on a server whose own clock is `clock`, which may be wrong.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>) -> Self {
         self.queue_clock = QueueClock::beside(clock);
@@ -483,6 +481,7 @@ impl WorkerRuntime {
 
     /// Creates a self-contained in-memory [`WorkerRuntime`] with working defaults for
     /// single-node tests and end-to-end verification.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory(config: WorkerConfig) -> Self {
         let queue_backend = Arc::new(InMemoryQueueBackend::new());
         let lease_store = Arc::new(InMemoryCronLeaseStore::new());
@@ -514,6 +513,7 @@ impl WorkerRuntime {
     }
 
     /// Queue backend.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn queue_backend(&self) -> &Arc<dyn WorkerQueueBackend> {
         &self.queue_backend
     }
@@ -557,28 +557,27 @@ impl WorkerRuntime {
     }
 
     /// Distributed cron lease store.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn lease_store(&self) -> &Arc<dyn CronLeaseStore> {
         &self.lease_store
     }
 
     /// Process/schedule claim registry.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn process_registry(&self) -> &Arc<dyn ProcessRegistry> {
         &self.process_registry
     }
 
     /// Owner notifications single-SQL dispatcher.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn owner_dispatcher(&self) -> &Arc<OwnerNotificationDispatcher> {
         &self.owner_dispatcher
     }
 
     /// Local in-process `BasicCron` registry.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn basic_cron(&self) -> &Arc<BasicCronRegistry> {
         &self.basic_cron
-    }
-
-    /// Boot/migration gate coordinator.
-    pub fn boot_coordinator(&self) -> &Arc<BootCoordinator> {
-        &self.boot
     }
 
     /// Registers the job catalog (the core jobs, with the Enterprise ones when `ee_enabled` and
@@ -692,39 +691,16 @@ impl WorkerRuntime {
         })
     }
 
-    /// Opens the worker job-pulling gate once PostgreSQL is there, when database and startup
-    /// migrations have already run externally before worker startup. It does not wait for
-    /// ClickHouse, which checks and paging go on without.
-    pub fn open_boot_gate(
-        &self,
-        postgres_connected: bool,
-        clickhouse_connected: bool,
-    ) -> Result<BootStatus, WorkerError> {
-        let status = self
-            .boot
-            .open_after_external_migrations(postgres_connected, clickhouse_connected)?;
-        Ok(status)
+    /// Opens the gate the jobs wait behind. The server does so once its migrations are done and
+    /// what the jobs need is set up. It does not wait for ClickHouse, which checks and paging go
+    /// on without.
+    pub fn open_boot_gate(&self) {
+        self.is_boot_gate_open.store(true, Ordering::SeqCst);
     }
 
-    /// Runs the boot readiness & migration gate; opens the worker job-pulling gate upon success.
-    pub async fn boot(
-        &self,
-        postgres_connected: bool,
-        clickhouse_connected: bool,
-        migration_hooks: &dyn BootMigrationHooks,
-        startup_migrations: &[Arc<dyn StartupMigration>],
-    ) -> Result<BootStatus, WorkerError> {
-        let status = self
-            .boot
-            .run_boot(
-                postgres_connected,
-                clickhouse_connected,
-                self.config.run_database_migrations_on_boot,
-                migration_hooks,
-                startup_migrations,
-            )
-            .await?;
-        Ok(status)
+    /// Whether jobs may be taken from the queues.
+    pub fn is_boot_gate_open(&self) -> bool {
+        self.is_boot_gate_open.load(Ordering::SeqCst)
     }
 
     /// Starts the local `ServerAlerts:Standby` 1-minute `BasicCron` timer outside the queue subsystem.
@@ -769,6 +745,7 @@ impl WorkerRuntime {
     }
 
     /// Enqueues a job by name onto `req.queue` with optional deduplication key, priority, and delay.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn enqueue_named_job(
         &self,
         req: NamedJobRequest,
@@ -800,6 +777,7 @@ impl WorkerRuntime {
     /// - Rolling-upgrade `UnknownWorkerJob` policy
     /// - Distributed cron lease + cooperative `JobDeadline` + post-unlock `CronRunReport`
     /// - Legacy schedule retirement for owner-dispatched jobs
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn process_next_job(
         &self,
         queue: QueueName,
@@ -814,6 +792,7 @@ impl WorkerRuntime {
     /// `lease`: `None` when none is ready, or this process takes none of the
     /// queue's jobs (`DISABLE_QUEUE_WORKERS`, `WORKER_QUEUES`). Refuses
     /// before the boot gate opens.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn claim_job(
         &self,
         queue: QueueName,
@@ -829,7 +808,7 @@ impl WorkerRuntime {
         lease: Duration,
         takes: JobsToTake,
     ) -> Result<Option<ClaimedJob>, WorkerError> {
-        if !self.boot.is_gate_open() {
+        if !self.is_boot_gate_open() {
             return Err(WorkerError::BootGateClosed);
         }
         if self.config.disable_queue_workers || !self.config.worker_queues.is_worked_here(queue) {
@@ -860,6 +839,7 @@ impl WorkerRuntime {
     /// Claims and executes one ready job from a raw `ou_jobs.queue` partition
     /// using `parent_queue`'s retry/lease policy and `default_job_name` when
     /// the payload omits `"jobName"`.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn process_next_raw_job(
         &self,
         raw_queue: &str,
@@ -867,7 +847,7 @@ impl WorkerRuntime {
         default_job_name: &str,
     ) -> Result<Option<JobProcessOutcome>, WorkerError> {
         let lease = parent_queue.policy().lock_duration;
-        if !self.boot.is_gate_open() {
+        if !self.is_boot_gate_open() {
             return Err(WorkerError::BootGateClosed);
         }
         if self.config.disable_queue_workers
@@ -890,6 +870,7 @@ impl WorkerRuntime {
     /// Runs a job [`Self::claim_job`] claimed on `queue`, then acks it, fails
     /// it (to retry or dead-letter, as its queue retries) or hands it back,
     /// as [`Self::process_next_job`] does.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn process_claimed_job(
         &self,
         queue: QueueName,
@@ -1021,7 +1002,8 @@ impl WorkerRuntime {
         })
     }
 
-    pub(crate) async fn process_claimed_job_with_fallback(
+    #[cfg(any(test, feature = "testkit"))]
+    async fn process_claimed_job_with_fallback(
         &self,
         queue: QueueName,
         claimed: ClaimedJob,
@@ -1403,6 +1385,7 @@ impl WorkerRuntime {
     }
 
     /// Builds an Axum [`Router`] exposing the KEDA queue-size endpoints backed by this runtime.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn metrics_router(self: &Arc<Self>) -> Router {
         build_metrics_router(Arc::clone(self) as Arc<dyn QueueBacklogProvider>)
     }
@@ -1410,6 +1393,7 @@ impl WorkerRuntime {
     /// Creates an [`InMemoryDomainExecutor`] wrapped in a [`DomainExecutorRegistry`] for convenience.
     /// Every job runs it: for tests. A server registers its executors on
     /// [`DomainExecutorRegistry::ported_only`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn default_in_memory_executors() -> (Arc<InMemoryDomainExecutor>, DomainExecutorRegistry) {
         let exec = Arc::new(InMemoryDomainExecutor::new());
         let reg = DomainExecutorRegistry::new(Arc::clone(&exec) as Arc<dyn DomainJobExecutor>);
@@ -1521,7 +1505,7 @@ pub fn build_metrics_router(provider: Arc<dyn QueueBacklogProvider>) -> Router {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
-    use crate::execution::{BootError, JobDeadline};
+    use crate::execution::JobDeadline;
     use axum::body::Body;
     use axum::http::Request;
     use ou_cache::LocalCacheBackend;
@@ -1551,12 +1535,8 @@ mod unit_tests {
         assert!(dbg_sec.contains("[REDACTED]"));
         assert!(!dbg_sec.contains("super-secret-xyz"));
 
-        // 2. open_boot_gate error & success paths (also covers execution::BootCoordinator::open_after_external_migrations).
+        // 2. The gate the jobs wait behind.
         let rt_fatal = WorkerRuntime::in_memory(cfg_empty.clone());
-        assert!(matches!(
-            rt_fatal.open_boot_gate(false, true),
-            Err(WorkerError::Boot(BootError::PostgresNotConnected))
-        ));
         // Before gate opens, claim_job & process_next_raw_job refuse with BootGateClosed.
         assert!(matches!(
             rt_fatal
@@ -1570,20 +1550,16 @@ mod unit_tests {
                 .await,
             Err(WorkerError::BootGateClosed)
         ));
-        let ok_status = rt_fatal.open_boot_gate(true, true)?;
-        assert!(ok_status.workers_gate_open);
+        rt_fatal.open_boot_gate();
         assert!(rt_fatal
             .process_next_raw_job("raw-q", QueueName::Worker, "fallback")
             .await?
             .is_none());
 
-        // The gate opens while ClickHouse is away too (#17777).
         let mut cfg_nf = cfg_empty.clone();
         cfg_nf.disable_queue_workers = true;
         let rt_dis = WorkerRuntime::in_memory(cfg_nf);
-        let nf_status = rt_dis.open_boot_gate(true, false)?;
-        assert!(nf_status.workers_gate_open);
-        assert!(!nf_status.clickhouse_ready);
+        rt_dis.open_boot_gate();
         // With disable_queue_workers = true, claim_job & process_next_raw_job return Ok(None).
         assert!(rt_dis
             .claim_job(QueueName::Worker, Duration::from_secs(10))

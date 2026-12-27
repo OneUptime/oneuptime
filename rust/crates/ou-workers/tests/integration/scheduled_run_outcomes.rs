@@ -12,8 +12,8 @@ use ou_runtime::job_failures::one_failed;
 use ou_workers::cron::{CronOptions, FnJobHandler, HandlerError, WorkerJobContext};
 use ou_workers::execution::{
     execute_scheduled_job, turn_wait, CronLeaseStore, CronLockConfig, InMemoryCronLeaseStore,
-    InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks, ScheduledExecutionParams,
-    ScheduledJobOutcome, ScheduledJobRunRecorder,
+    InMemoryProcessRegistry, InMemoryRunRecorder, ScheduledExecutionParams, ScheduledJobOutcome,
+    ScheduledJobRunRecorder,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
@@ -269,9 +269,7 @@ async fn the_worker_reports_the_outcome_the_record_has() -> TestResult {
         &worker_queues,
         false,
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
     runtime
         .enqueue_named_job(NamedJobRequest::scheduled(
             QueueName::Worker,
@@ -422,9 +420,7 @@ async fn a_job_queued_with_its_own_backoff_is_tried_again_after_it() -> TestResu
             ))
         }),
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
     for (backoff, waits) in [
         (
             Some(30_000),
@@ -501,9 +497,7 @@ async fn each_job_a_worker_runs_is_counted_in_the_worker_metrics() -> TestResult
             Err(HandlerError::Timeout("it ran out of time".to_string()))
         }),
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
     let queued = |name: &str, max_attempts: i32| {
         let mut job = EnqueueJob::new(
             QueueName::Worker.as_str(),
@@ -721,9 +715,7 @@ async fn r3_t6_01_ha_cron_scheduler_advances_despite_unrelated_delayed_backlog()
         &runtime.config().worker_queues,
         false,
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
 
     // Occupy Replica 1's single worker slot so Replica 1 never claims `Job:HaHeartbeat` itself.
     let mut blocker = EnqueueJob::new(
@@ -834,9 +826,7 @@ async fn a_run_that_was_asked_for_waits_for_the_one_under_way() -> TestResult {
             .await?;
         assert!(is_held);
     }
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
 
     let asked_for = |job: &str, budget: &str| {
         let mut job = EnqueueJob::new(

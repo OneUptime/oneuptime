@@ -176,7 +176,7 @@ impl World {
                 InMemoryOwnerProbeRunner::new(),
             ))),
         );
-        runtime.open_boot_gate(true, true)?;
+        runtime.open_boot_gate();
         register(
             &runtime,
             &[requests.clone(), Arc::new(kept), emails.clone()],

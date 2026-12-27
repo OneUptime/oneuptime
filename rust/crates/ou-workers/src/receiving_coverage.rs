@@ -27,7 +27,6 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_admin::own_work::process_started_at;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -396,6 +395,7 @@ pub fn clip_gaps(
 }
 
 /// Whether any gap overlaps `[from, to)` (`ReceivingGapsUtil.overlaps`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn overlaps_gaps(gaps: &[ReceivingGap], from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
     !clip_gaps(gaps, from, to).is_empty()
 }
@@ -467,6 +467,7 @@ pub fn get_receiving_window_start(
 }
 
 /// Latest end timestamp among gaps overlapping `[from, to)`, if any.
+#[cfg(any(test, feature = "testkit"))]
 pub fn get_latest_overlapping_end(
     gaps: &[ReceivingGap],
     from: DateTime<Utc>,
@@ -538,6 +539,7 @@ pub async fn record_receiving_heartbeat(pool: &PgPool) -> Result<bool, sqlx::Err
 }
 
 /// Records one receiving heartbeat at an explicit timestamp `at` (for deterministic tests).
+#[cfg(any(test, feature = "testkit"))]
 pub async fn record_receiving_heartbeat_at(
     pool: &PgPool,
     at: DateTime<Utc>,
@@ -645,58 +647,6 @@ pub async fn prune_old_receiving_periods(pool: &PgPool) -> Result<i64, sqlx::Err
     .fetch_one(pool)
     .await?;
     Ok(deleted)
-}
-
-/// Records an ingest-loss stretch in `"InstanceIngestLossPeriod"`
-/// (`InstanceIngestLossPeriodService.recordLoss`).
-///
-/// Extends an adjacent stretch within `RECEIVING_GAP_THRESHOLD_MS` or inserts a new row.
-pub async fn record_ingest_loss_period(
-    pool: &PgPool,
-    started_at: DateTime<Utc>,
-    last_lost_at: DateTime<Utc>,
-    lost_batches: i64,
-    lost_queues: Option<&Value>,
-    reasons: Option<&Value>,
-) -> Result<(), sqlx::Error> {
-    let effective_end = last_lost_at.max(started_at);
-    let clamped_batches = lost_batches.max(0);
-    sqlx::query(
-        r#"WITH "adjacent" AS (
-             SELECT "_id" FROM "InstanceIngestLossPeriod"
-             WHERE "deletedAt" IS NULL
-               AND "lastLostAt" >= $1::timestamptz - make_interval(secs => $3)
-               AND "startedAt" <= $2::timestamptz + make_interval(secs => $3)
-             ORDER BY "lastLostAt" DESC
-             LIMIT 1
-           ), "extended" AS (
-             UPDATE "InstanceIngestLossPeriod" AS "period"
-             SET "startedAt" = LEAST("period"."startedAt", $1),
-                 "lastLostAt" = GREATEST("period"."lastLostAt", $2),
-                 "lostBatches" = COALESCE("period"."lostBatches", 0) + $4,
-                 "lostQueues" = COALESCE($5::jsonb, "period"."lostQueues"),
-                 "reasons" = COALESCE($6::jsonb, "period"."reasons"),
-                 "updatedAt" = now()
-             FROM "adjacent"
-             WHERE "period"."_id" = "adjacent"."_id"
-             RETURNING "period"."_id"
-           )
-           INSERT INTO "InstanceIngestLossPeriod" (
-             "startedAt", "lastLostAt", "lostBatches", "lostQueues", "reasons", "version",
-             "createdByActorType"
-           )
-           SELECT $1, $2, $4, $5::jsonb, $6::jsonb, 1, 'System'
-           WHERE NOT EXISTS (SELECT 1 FROM "extended")"#,
-    )
-    .bind(started_at)
-    .bind(effective_end)
-    .bind((RECEIVING_GAP_THRESHOLD_MS / 1000) as f64)
-    .bind(clamped_batches)
-    .bind(lost_queues)
-    .bind(reasons)
-    .execute(pool)
-    .await?;
-    Ok(())
 }
 
 /// Reads ingest-loss stretches overlapping `[starts_at, ends_at]`
@@ -872,6 +822,7 @@ impl ReceivingCoverage {
 
     /// Disables in-process caching (for deterministic tests that mutate ledgers
     /// between calls).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn without_cache(mut self) -> Self {
         self.ledger_cache_ttl_ms = 0;
         self.backlog_cache_ttl_ms = 0;
@@ -879,6 +830,7 @@ impl ReceivingCoverage {
     }
 
     /// Drops any cached ledger or backlog reads.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn clear_cache(&self) {
         let mut cache = self.cache.lock();
         cache.ledger = None;

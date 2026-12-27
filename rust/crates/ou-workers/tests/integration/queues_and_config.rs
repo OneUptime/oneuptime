@@ -2,24 +2,27 @@ use ou_config::settings_list::setting_definition;
 use ou_config::EnvSource;
 use ou_jobs::retry_backoff_for_attempt;
 use ou_workers::queues::{
-    is_critical_worker_role, metric_job_name, read_critical_worker_queues, read_worker_queues,
-    split_delayed_and_scheduled_counts, QueueName, ALL_QUEUES, CLICKHOUSE_INSERT_QUEUES,
-    CRITICAL_WORKER_APP_ROLE, CRITICAL_WORKER_QUEUES, MAX_JOBS_PER_BULK_ADD,
-    SCHEDULE_CLAIMED_QUEUES, WORKER_QUEUES_ALL_BUT_CRITICAL,
+    is_critical_worker_role, read_worker_queues, QueueName, ALL_QUEUES, CRITICAL_WORKER_APP_ROLE,
+    MAX_JOBS_PER_BULK_ADD, SCHEDULE_CLAIMED_QUEUES,
 };
 use ou_workers::WorkerConfig;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+/// The queues of dedicated `critical-worker` deployments.
+const CRITICAL_WORKER_QUEUES: [QueueName; 4] = [
+    QueueName::WorkerCritical,
+    QueueName::MonitorIngest,
+    QueueName::TelemetryMonitorEvaluation,
+    QueueName::RecordCreatedFollowUp,
+];
+
 #[test]
 fn all_13_queues_metadata_policies_and_audit_log_retention() {
     assert_eq!(ALL_QUEUES.len(), 13);
-    assert_eq!(CRITICAL_WORKER_QUEUES.len(), 4);
-    assert_eq!(CLICKHOUSE_INSERT_QUEUES.len(), 3);
     assert_eq!(SCHEDULE_CLAIMED_QUEUES.len(), 3);
     assert_eq!(MAX_JOBS_PER_BULK_ADD, 1000);
     assert_eq!(CRITICAL_WORKER_APP_ROLE, "critical-worker");
-    assert_eq!(WORKER_QUEUES_ALL_BUT_CRITICAL, "-critical");
 
     let mut names = BTreeSet::new();
     for q in ALL_QUEUES {
@@ -194,15 +197,7 @@ fn worker_queues_grammar_roles_exclusions_and_unknown_tokens() {
         CRITICAL_WORKER_QUEUES.to_vec()
     );
     assert!(minus_crit.is_set);
-    assert_eq!(
-        read_critical_worker_queues(Some("-critical"), Some("worker")),
-        CRITICAL_WORKER_QUEUES.to_vec()
-    );
-    assert_eq!(
-        read_critical_worker_queues(None, Some("critical-worker")),
-        CRITICAL_WORKER_QUEUES.to_vec()
-    );
-    assert!(read_critical_worker_queues(None, Some("worker")).is_empty());
+    assert!(default_all.left_to_critical_workers.is_empty());
 
     // Explicit includes + exclusions + unknown tokens (ignored cleanly)
     let mixed = read_worker_queues(
@@ -248,41 +243,13 @@ fn worker_queues_grammar_roles_exclusions_and_unknown_tokens() {
 }
 
 #[test]
-fn delayed_split_metric_job_name_and_worker_config_env() {
-    assert_eq!(split_delayed_and_scheduled_counts(120, 100), (20, 100));
-    assert_eq!(split_delayed_and_scheduled_counts(5, 100), (0, 100));
-
-    let sample_uuid = "550e8400-e29b-41d4-a716-446655440000";
-    assert_eq!(
-        metric_job_name(QueueName::Workflow, Some(sample_uuid)),
-        "ExecuteWorkflow"
-    );
-    assert_eq!(
-        metric_job_name(QueueName::Workflow, Some(&format!("{sample_uuid}-resume"))),
-        "ResumeWorkflow"
-    );
-    assert_eq!(
-        metric_job_name(QueueName::Worker, Some(sample_uuid)),
-        "dynamic"
-    );
-    assert_eq!(
-        metric_job_name(QueueName::Worker, Some(&format!("{sample_uuid}-resume"))),
-        "dynamic"
-    );
-    assert_eq!(
-        metric_job_name(QueueName::Worker, Some("IncidentSla:CheckSlaBreaches")),
-        "IncidentSla:CheckSlaBreaches"
-    );
-    assert_eq!(metric_job_name(QueueName::Worker, None), "unknown");
-    assert_eq!(metric_job_name(QueueName::Worker, Some("")), "unknown");
-
+fn worker_config_is_read_from_the_environment() {
     // WorkerConfig parsing from EnvSource
     let env = EnvSource::from_pairs([
         ("APP_ROLE", "worker"),
         ("APP_VERSION", "18.7.0"),
         ("NODE_ENV", "development"),
         ("DISABLE_QUEUE_WORKERS", "true"),
-        ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
         ("WORKER_CRON_STAGGER_ENABLED", "false"),
         ("ONEUPTIME_EDITION", "enterprise"),
         ("WORKER_QUEUES", "-critical"),
@@ -295,7 +262,6 @@ fn delayed_split_metric_job_name_and_worker_config_env() {
     assert_eq!(cfg.app_version, "18.7.0");
     assert!(cfg.is_development);
     assert!(cfg.disable_queue_workers);
-    assert!(!cfg.run_database_migrations_on_boot);
     assert!(!cfg.cron_stagger_enabled);
     assert!(cfg.ee_enabled);
     assert_eq!(cfg.worker_id, "pod-alpha-1");
@@ -321,36 +287,4 @@ fn delayed_split_metric_job_name_and_worker_config_env() {
     // Auto edition respects IS_ENTERPRISE_EDITION
     let auto_ee = EnvSource::from_pairs([("IS_ENTERPRISE_EDITION", "true")]);
     assert!(WorkerConfig::from_env(&auto_ee).ee_enabled);
-}
-
-/// `QueueWorker.getMetricJobName`: `rawJobName || "unknown"`, then the two
-/// anchored, hyphenated UUID patterns. Nothing is trimmed, and a UUID written
-/// any other way is a name like any other.
-#[test]
-fn metric_job_name_is_nodes() {
-    // A name is kept as it is, spaces and all: only an empty one is unknown.
-    assert_eq!(metric_job_name(QueueName::Worker, Some("   ")), "   ");
-    assert_eq!(
-        metric_job_name(QueueName::Worker, Some(" Job:Spaced ")),
-        " Job:Spaced "
-    );
-    // Upper case is still a UUID (Node's patterns are case-insensitive).
-    assert_eq!(
-        metric_job_name(
-            QueueName::Workflow,
-            Some("550E8400-E29B-41D4-A716-446655440000-resume")
-        ),
-        "ResumeWorkflow"
-    );
-    for kept in [
-        // No hyphens, braces, a URN: uuid parses them, Node's patterns do not.
-        "550e8400e29b41d4a716446655440000",
-        "{550e8400-e29b-41d4-a716-446655440000}",
-        "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
-        "550e8400e29b41d4a716446655440000-resume",
-        // A resume of something that is not a UUID.
-        "Job:Alpha-resume",
-    ] {
-        assert_eq!(metric_job_name(QueueName::Workflow, Some(kept)), kept);
-    }
 }

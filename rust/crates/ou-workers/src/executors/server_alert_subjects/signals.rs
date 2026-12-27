@@ -595,6 +595,7 @@ pub struct SubjectSignals {
     pub absent: Vec<ServerAlertSubject>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl SubjectSignals {
     /// Only the server's own channels read.
     pub fn of_sending(sending: ServerSendingStates) -> Self {

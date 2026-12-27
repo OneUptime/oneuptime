@@ -30,6 +30,7 @@ const SHIFT_REMINDER_LOG_RETENTION_DAYS: i64 = 30;
 /// The 12 on-call jobs owned and registered exclusively by
 /// `ou_domain_incidents::register_executors` (`#14397` Finding 7).
 /// `ou-workers` does not ship fallback stubs for these jobs.
+#[cfg(any(test, feature = "testkit"))]
 pub const REPLACED_BY_DOMAIN_INCIDENTS: &[&str] = &[
     "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
     "OnCallDutyPolicy:WeeklyReadinessDigest",

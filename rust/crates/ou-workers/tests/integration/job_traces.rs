@@ -10,7 +10,6 @@ use ou_runtime::own_telemetry::{
 use ou_workers::cron::{
     BasicCronOptions, BasicCronRegistry, CronOptions, FnBasicCronTask, FnJobHandler, HandlerError,
 };
-use ou_workers::execution::NoopBootMigrationHooks;
 use ou_workers::queues::QueueName;
 use ou_workers::{WorkerConfig, WorkerRuntime};
 use serde_json::{json, Value};
@@ -48,9 +47,7 @@ async fn worker() -> Result<WorkerRuntime, Failure> {
     jobs.register_handler("Fails", None, fails);
     let minutely = CronOptions::new("* * * * *");
     let _ = jobs.register_cron("Minutely", minutely, works, false, &queues, false);
-    worker
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    worker.open_boot_gate();
     Ok(worker)
 }
 

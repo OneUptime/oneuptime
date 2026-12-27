@@ -8,7 +8,6 @@ use ou_db_pg::{
     DbError, InMemoryPgExecutor, PgService, PgServiceConfig, WorkflowChange,
     WorkflowTriggerEmitter, WorkflowTriggerEvent, WORKFLOWS_OF_CHANGE_JOB,
 };
-use ou_workers::execution::NoopBootMigrationHooks;
 use ou_workers::queues::QueueName;
 use ou_workers::{
     register_queue_consumers, ExecutorDeps, JobProcessOutcome, NamedJobRequest, WorkerConfig,
@@ -54,9 +53,7 @@ async fn a_changes_job_starts_the_workflows_that_wait_for_it(
     let deps = ExecutorDeps::new(pool, Arc::new(service), cache);
     let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
     let runtime = WorkerRuntime::in_memory(WorkerConfig::from_env(&env));
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
     register_queue_consumers(&runtime, &deps);
 
     let change = WorkflowChange::new(WorkflowTriggerEvent {

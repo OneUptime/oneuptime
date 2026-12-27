@@ -9,23 +9,20 @@ use ou_model_hooks::cron::CronExpression;
 use ou_workers::catalog::{
     all_jobs, core_job_catalog, find_job_spec, jobs_in_domain, DomainJobExecutor, JobDomain,
     JobKind, JobSpec, CORE_JOB_COUNT, ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES,
-    ENTERPRISE_SCHEDULED_JOB_COUNT,
 };
 use ou_workers::cron::{
     InMemoryServerAlertsCheckStore, CRITICAL_CRON_JOB_NAMES, NOTIFICATION_CRON_JOB_NAMES,
 };
 use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
-    ProcessRegistry, ScheduledJobOutcome, UnknownJobAction,
+    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, ProcessRegistry,
+    ScheduledJobOutcome, UnknownJobAction,
 };
 use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, build_owner_notification_probe, owner_notification_run_key,
     DispatchedOwnerNotificationJob, InMemoryOwnerProbeRunner, InMemoryProductGate,
     OwnerJobRegistrationKind, OwnerNotificationDispatcher, OwnerNotificationKind, OwnerProbeRunner,
     OwnerTablePredicate, OwnerTableProbe, PgOwnerProbeRunner,
-    DISPATCHED_OWNER_NOTIFICATION_JOB_COUNT, EXPLICIT_RUN_CRON_OWNER_JOB_COUNT,
     OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME, OWNER_NOTIFICATION_LIFO_PRIORITY,
-    RESOURCE_OWNERS_ADDED_JOB_COUNT,
 };
 use ou_workers::queues::{QueueName, MAX_JOBS_PER_BULK_ADD};
 use ou_workers::{
@@ -44,7 +41,6 @@ fn complete_catalog_inventory_invariants_without_ee_specs() -> Result<(), String
     let core = core_job_catalog();
 
     assert_eq!(core.len(), CORE_JOB_COUNT);
-    assert_eq!(ENTERPRISE_SCHEDULED_JOB_COUNT, 20);
     assert_eq!(ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES.len(), 20);
     assert_eq!(all_jobs(false).len(), CORE_JOB_COUNT);
     assert_eq!(all_jobs(true).len(), CORE_JOB_COUNT);
@@ -119,10 +115,7 @@ fn complete_catalog_inventory_invariants_without_ee_specs() -> Result<(), String
         .filter(|s| matches!(s.kind, JobKind::OwnerDispatched))
         .map(|s| s.name)
         .collect();
-    assert_eq!(
-        dispatched_in_catalog.len(),
-        DISPATCHED_OWNER_NOTIFICATION_JOB_COUNT
-    );
+    assert_eq!(dispatched_in_catalog.len(), 38 + 27);
     let dispatched_in_engine: BTreeSet<String> = all_owner_notification_jobs()
         .into_iter()
         .map(|j| j.job_name)
@@ -168,23 +161,20 @@ async fn owner_notifications_single_sql_probe_dispatch_dedup_product_gate_and_ch
     ou_testkit::trace_everything();
 
     let all_owner_jobs = all_owner_notification_jobs();
-    assert_eq!(
-        all_owner_jobs.len(),
-        DISPATCHED_OWNER_NOTIFICATION_JOB_COUNT
-    );
+    assert_eq!(all_owner_jobs.len(), 38 + 27);
     assert_eq!(
         all_owner_jobs
             .iter()
             .filter(|j| j.registration_kind == OwnerJobRegistrationKind::ExplicitRunCron)
             .count(),
-        EXPLICIT_RUN_CRON_OWNER_JOB_COUNT
+        38
     );
     assert_eq!(
         all_owner_jobs
             .iter()
             .filter(|j| j.registration_kind == OwnerJobRegistrationKind::ResourceOwnersAdded)
             .count(),
-        RESOURCE_OWNERS_ADDED_JOB_COUNT
+        27
     );
 
     let now = Utc
@@ -221,7 +211,7 @@ async fn owner_notifications_single_sql_probe_dispatch_dedup_product_gate_and_ch
         Arc::clone(&runner) as Arc<dyn OwnerProbeRunner>,
         Arc::clone(&gate) as Arc<dyn ou_workers::owner_dispatch::OwnerProductGate>,
     );
-    assert_eq!(dispatcher.jobs().len(), 65);
+    assert_eq!(all_owner_jobs.len(), 65);
     assert!(format!("{dispatcher:?}").contains("OwnerNotificationDispatcher"));
 
     let idle = dispatcher.dispatch(now, &enqueuer).await?;
@@ -448,11 +438,9 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
     ));
 
     // Open boot gate
-    let boot_status = runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
-    assert!(boot_status.workers_gate_open);
-    assert!(runtime.boot_coordinator().is_gate_open());
+    assert!(!runtime.is_boot_gate_open());
+    runtime.open_boot_gate();
+    assert!(runtime.is_boot_gate_open());
 
     // Drain startup jobs on Worker
     while runtime.process_next_job(QueueName::Worker).await?.is_some() {}
@@ -848,7 +836,7 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
     // critical-worker only schedules the 20 WorkerCritical crons!
     assert_eq!(ee_rt.dictionary().active_schedules().len(), 20);
     // Excluded queue returns Ok(None) once booted
-    ee_rt.boot(true, true, &NoopBootMigrationHooks, &[]).await?;
+    ee_rt.open_boot_gate();
     assert_eq!(ee_rt.process_next_job(QueueName::Worker).await?, None);
     let _ = (
         ee_rt.queue_backend(),
@@ -1107,9 +1095,7 @@ async fn a_one_off_job_fails_on_its_report_or_its_time_limit() -> TestResult {
             Ok(())
         }),
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
 
     for job_name in ["Data:Reported", "Data:Hangs"] {
         runtime

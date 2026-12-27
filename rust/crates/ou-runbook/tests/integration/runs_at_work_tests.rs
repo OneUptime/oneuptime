@@ -159,7 +159,7 @@ async fn worker(
         ))),
     ));
     Arc::new(runs).register_on(&runtime);
-    runtime.open_boot_gate(true, true)?;
+    runtime.open_boot_gate();
     Ok(runtime)
 }
 

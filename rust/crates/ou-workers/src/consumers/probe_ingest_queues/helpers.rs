@@ -5,7 +5,6 @@ use crate::cron::HandlerError;
 use crate::executors::support::TelemetryImporter;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_model_hooks::packet_capture::{self};
 use ou_model_hooks::xcp_ng_events::{normalize_pool_identifier, XcpNgProbeEventsQueue};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -94,12 +93,6 @@ pub(super) fn clip_chars(raw: &str, max: usize) -> String {
     } else {
         trimmed.chars().take(max).collect()
     }
-}
-
-/// Counts packet records inside a standard libpcap (magic `0xa1b2c3d4` / `0xd4c3b2a1` /
-/// nanosecond variants) buffer. Returns 0 if the buffer is not a classic libpcap file.
-pub fn count_pcap_packets(bytes: &[u8]) -> usize {
-    packet_capture::inspect_pcap(bytes).packet_count
 }
 
 pub(super) fn extract_xcp_ng_token_expires_at(payload: &Value) -> Option<DateTime<Utc>> {

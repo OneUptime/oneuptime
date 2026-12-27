@@ -1465,7 +1465,7 @@ async fn the_worker_runtime_hands_a_runs_job_to_its_runner() -> TestResult {
             }
         }),
     );
-    runtime.open_boot_gate(true, true)?;
+    runtime.open_boot_gate();
     let app = App::wire(
         database,
         pool.clone(),

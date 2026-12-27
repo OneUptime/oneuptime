@@ -15,12 +15,16 @@ use crate::queues::{QueueName, MAX_JOBS_PER_BULK_ADD};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_jobs::EnqueueJob;
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeSet, HashSet};
+#[cfg(any(test, feature = "testkit"))]
+use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fmt;
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
@@ -40,16 +44,6 @@ pub const CREATED_NOTIFICATION_SENT_AFTER_MINUTES: i64 = 1;
 
 /// Maximum hold duration for "Created" owner emails (`HELD_FOR_AT_MOST_MINUTES`).
 pub const CREATED_NOTIFICATION_HELD_MAX_MINUTES: i64 = 5;
-
-/// Number of explicit `RunCron` owner notification jobs dispatched by `OwnerNotifications:Dispatch`.
-pub const EXPLICIT_RUN_CRON_OWNER_JOB_COUNT: usize = 38;
-
-/// Number of `ResourceOwnersAdded` wrapper jobs dispatched by `OwnerNotifications:Dispatch`.
-pub const RESOURCE_OWNERS_ADDED_JOB_COUNT: usize = 27;
-
-/// Total number of owner notification jobs dispatched by `OwnerNotifications:Dispatch` (38 + 27 = 65).
-pub const DISPATCHED_OWNER_NOTIFICATION_JOB_COUNT: usize =
-    EXPLICIT_RUN_CRON_OWNER_JOB_COUNT + RESOURCE_OWNERS_ADDED_JOB_COUNT;
 
 /// Builds the idempotency / deduplication key for a dispatched owner notification run.
 ///
@@ -518,6 +512,7 @@ impl OwnerProbeRunner for PgOwnerProbeRunner {
 }
 
 /// In-memory [`OwnerProbeRunner`] for deterministic testing of all 65 owner jobs.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryOwnerProbeRunner {
     pending_tables: Mutex<BTreeSet<String>>,
@@ -526,6 +521,7 @@ pub struct InMemoryOwnerProbeRunner {
     last_sql: Mutex<Option<String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryOwnerProbeRunner {
     /// Creates an empty in-memory probe runner (all tables clean, no pending deliveries).
     pub fn new() -> Self {
@@ -563,6 +559,7 @@ impl InMemoryOwnerProbeRunner {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl OwnerProbeRunner for InMemoryOwnerProbeRunner {
     async fn run_probe(
@@ -613,9 +610,11 @@ pub trait OwnerProductGate: Send + Sync + fmt::Debug {
 }
 
 /// Default [`OwnerProductGate`] with all products enabled.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct AllProductsEnabledGate;
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl OwnerProductGate for AllProductsEnabledGate {
     async fn is_table_off(&self, _table_name: &str) -> Result<bool, String> {
@@ -624,12 +623,14 @@ impl OwnerProductGate for AllProductsEnabledGate {
 }
 
 /// Configurable in-memory [`OwnerProductGate`] for testing product-off skipping & fail-open.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryProductGate {
     off_tables: Mutex<BTreeSet<String>>,
     fail_tables: Mutex<BTreeSet<String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryProductGate {
     /// Creates an empty gate (all tables enabled).
     pub fn new() -> Self {
@@ -647,6 +648,7 @@ impl InMemoryProductGate {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl OwnerProductGate for InMemoryProductGate {
     async fn is_table_off(&self, table_name: &str) -> Result<bool, String> {
@@ -696,6 +698,7 @@ impl fmt::Debug for OwnerNotificationDispatcher {
 
 impl OwnerNotificationDispatcher {
     /// Creates a dispatcher initialized with all 65 built-in OneUptime owner notification jobs.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_default_jobs(probe_runner: Arc<dyn OwnerProbeRunner>) -> Self {
         Self {
             jobs: all_owner_notification_jobs(),
@@ -715,11 +718,6 @@ impl OwnerNotificationDispatcher {
             probe_runner,
             product_gate,
         }
-    }
-
-    /// Returns all registered dispatched owner notification jobs.
-    pub fn jobs(&self) -> &[DispatchedOwnerNotificationJob] {
-        &self.jobs
     }
 
     /// Builds the single-SQL probe for `now` without executing it.

@@ -391,7 +391,7 @@ async fn the_driver_ends_once_what_its_jobs_left_at_work_is_done() -> TestResult
     logged();
     let env = EnvSource::from_pairs(Vec::<(String, String)>::new());
     let runtime = Arc::new(WorkerRuntime::in_memory(WorkerConfig::from_env(&env)));
-    runtime.open_boot_gate(true, true)?;
+    runtime.open_boot_gate();
     let (done, is_done) = oneshot::channel::<()>();
     let mut driver = workers::drive(
         runtime,

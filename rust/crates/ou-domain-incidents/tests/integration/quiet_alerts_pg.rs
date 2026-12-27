@@ -303,9 +303,7 @@ pub(super) async fn worker_with(
             InMemoryOwnerProbeRunner::new(),
         ))),
     );
-    worker
-        .open_boot_gate(true, true)
-        .map_err(|err| err.to_string())?;
+    worker.open_boot_gate();
     let run_feed = OnCallRunFeedRelay::default();
     run_feed.fill(Arc::new(PagingFeed::new(
         pool.clone(),

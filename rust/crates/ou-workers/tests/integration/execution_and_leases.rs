@@ -5,17 +5,16 @@ use ou_workers::cron::{cron_time, FnJobHandler, HandlerError};
 use ou_workers::execution::{
     execute_scheduled_job, handle_unknown_worker_job, retire_legacy_dispatched_schedule,
     startup_run_dedup_key, startup_run_window_ms, take_cron_lock, unknown_job_hand_back_delay,
-    BootCoordinator, BootError, BootMigrationHooks, CronLeaseStore, CronLockConfig,
-    CronLockTakeResult, CronRunReport, DeadlineReason, InMemoryCronLeaseStore,
-    InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline, NoopBootMigrationHooks,
+    CronLeaseStore, CronLockConfig, CronLockTakeResult, CronRunReport, DeadlineReason,
+    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
     PgCronLeaseStore, ProcessRegistry, ScheduledExecutionParams, ScheduledJobFailure,
-    ScheduledJobOutcome, StartupDedupDecision, StartupMigration, StartupRunDeduplicator,
-    UnknownJobAction, CRON_LOCK_KEEP_EVERY_MS, CRON_LOCK_LEASE_MS, JOB_DEADLINE_GRACE_MS,
-    STARTUP_MIGRATION_ADVISORY_LOCK_ID, STARTUP_RUN_MAX_WINDOW_MS, STARTUP_RUN_MIN_WINDOW_MS,
+    ScheduledJobOutcome, StartupDedupDecision, StartupRunDeduplicator, UnknownJobAction,
+    CRON_LOCK_KEEP_EVERY_MS, CRON_LOCK_LEASE_MS, JOB_DEADLINE_GRACE_MS, STARTUP_RUN_MAX_WINDOW_MS,
+    STARTUP_RUN_MIN_WINDOW_MS,
 };
 use ou_workers::queues::QueueName;
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,10 +23,6 @@ async fn job_deadline_propagation_and_cron_run_report_aggregation() {
     assert_eq!(CRON_LOCK_LEASE_MS, 60_000);
     assert_eq!(CRON_LOCK_KEEP_EVERY_MS, 15_000);
     assert_eq!(JOB_DEADLINE_GRACE_MS, 30_000);
-    assert_eq!(
-        STARTUP_MIGRATION_ADVISORY_LOCK_ID,
-        8_029_466_109_966_647_298
-    );
 
     // Unbounded deadline
     let none = JobDeadline::none();
@@ -455,8 +450,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
 }
 
 #[tokio::test]
-async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn startup_dedup_and_unknown_worker_job() -> Result<(), Box<dyn std::error::Error>> {
     ou_testkit::trace_everything();
 
     // 1. runOnStartup rollout dedup window clamping & multi-replica dedup
@@ -466,11 +460,11 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
     );
     assert_eq!(startup_run_window_ms(cron_time::EVERY_HOUR), 3_600_000);
     assert_eq!(
-        startup_run_window_ms(cron_time::EVERY_DAY),
+        startup_run_window_ms("0 8 * * *"),
         STARTUP_RUN_MAX_WINDOW_MS
     );
     assert_eq!(
-        startup_run_window_ms(cron_time::EVERY_WEEK),
+        startup_run_window_ms("0 0 * * 0"),
         STARTUP_RUN_MAX_WINDOW_MS
     );
     assert_eq!(startup_run_window_ms("invalid"), STARTUP_RUN_MIN_WINDOW_MS);
@@ -484,14 +478,14 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
     assert!(format!("{dedup_v1:?}").contains("StartupRunDeduplicator"));
     assert!(matches!(
         dedup_v1
-            .should_run("Monitor:KeepCurrentStateConsistent", cron_time::EVERY_DAY)
+            .should_run("Monitor:KeepCurrentStateConsistent", "0 8 * * *")
             .await,
         StartupDedupDecision::Run { ttl, .. } if ttl == Duration::from_millis(STARTUP_RUN_MAX_WINDOW_MS)
     ));
     // Second replica of same release skips
     assert!(matches!(
         dedup_v1
-            .should_run("Monitor:KeepCurrentStateConsistent", cron_time::EVERY_DAY)
+            .should_run("Monitor:KeepCurrentStateConsistent", "0 8 * * *")
             .await,
         StartupDedupDecision::SkipDuplicate { .. }
     ));
@@ -499,7 +493,7 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
     let dedup_v2 = StartupRunDeduplicator::new(Arc::clone(&cache), "18.8.0", false);
     assert!(matches!(
         dedup_v2
-            .should_run("Monitor:KeepCurrentStateConsistent", cron_time::EVERY_DAY)
+            .should_run("Monitor:KeepCurrentStateConsistent", "0 8 * * *")
             .await,
         StartupDedupDecision::Run { .. }
     ));
@@ -507,7 +501,7 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
     let dedup_dev = StartupRunDeduplicator::new(cache, "18.7.0", true);
     assert_eq!(
         dedup_dev
-            .should_run("Monitor:KeepCurrentStateConsistent", cron_time::EVERY_DAY)
+            .should_run("Monitor:KeepCurrentStateConsistent", "0 8 * * *")
             .await,
         StartupDedupDecision::RunInDevelopment
     );
@@ -535,7 +529,7 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
     let dedup_fail = StartupRunDeduplicator::new(Arc::new(FailingCache), "18.7.0", false);
     assert!(matches!(
         dedup_fail
-            .should_run("Monitor:KeepCurrentStateConsistent", cron_time::EVERY_DAY)
+            .should_run("Monitor:KeepCurrentStateConsistent", "0 8 * * *")
             .await,
         StartupDedupDecision::Run { .. }
     ));
@@ -725,149 +719,6 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
         .await,
         Some(0)
     );
-
-    // 3. Boot & migration gating (StartupMigrations vs RUN_DATABASE_MIGRATIONS_ON_BOOT)
-    #[derive(Debug)]
-    struct TestMigration {
-        name: &'static str,
-        fail: bool,
-        runs: Arc<AtomicU32>,
-    }
-    #[async_trait]
-    impl StartupMigration for TestMigration {
-        fn name(&self) -> &'static str {
-            self.name
-        }
-        async fn migrate(&self) -> Result<(), String> {
-            self.runs.fetch_add(1, Ordering::SeqCst);
-            if self.fail {
-                Err("seed warning".to_string())
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    #[derive(Debug)]
-    struct TestBootHooks {
-        ch_fail: bool,
-        data_fail: bool,
-        ch_runs: Arc<AtomicU32>,
-        data_runs: Arc<AtomicU32>,
-    }
-    #[async_trait]
-    impl BootMigrationHooks for TestBootHooks {
-        async fn run_clickhouse_schema_sync(&self) -> Result<(), String> {
-            self.ch_runs.fetch_add(1, Ordering::SeqCst);
-            if self.ch_fail {
-                Err("ch ddl timeout".to_string())
-            } else {
-                Ok(())
-            }
-        }
-        async fn run_data_migrations(&self) -> Result<(), String> {
-            self.data_runs.fetch_add(1, Ordering::SeqCst);
-            if self.data_fail {
-                Err("data mig err".to_string())
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    let boot = BootCoordinator::new();
-    assert!(!boot.is_gate_open());
-    // Postgres down -> Err
-    assert_eq!(
-        boot.run_boot(false, true, true, &NoopBootMigrationHooks, &[])
-            .await,
-        Err(BootError::PostgresNotConnected)
-    );
-
-    let startup_runs = Arc::new(AtomicU32::new(0));
-    let startup_migs: Vec<Arc<dyn StartupMigration>> = vec![
-        Arc::new(TestMigration {
-            name: "SeedGlobalRunner",
-            fail: false,
-            runs: Arc::clone(&startup_runs),
-        }),
-        Arc::new(TestMigration {
-            name: "SeedGlobalLlmProvider",
-            fail: true,
-            runs: Arc::clone(&startup_runs),
-        }),
-    ];
-
-    let ch_runs = Arc::new(AtomicU32::new(0));
-    let data_runs = Arc::new(AtomicU32::new(0));
-    let hooks_gated = TestBootHooks {
-        ch_fail: false,
-        data_fail: false,
-        ch_runs: Arc::clone(&ch_runs),
-        data_runs: Arc::clone(&data_runs),
-    };
-
-    // RUN_DATABASE_MIGRATIONS_ON_BOOT=false -> skips CH sync & data migrations, STILL runs StartupMigrations
-    let st_off = boot
-        .run_boot(true, true, false, &hooks_gated, &startup_migs)
-        .await?;
-    assert!(!st_off.clickhouse_schema_synced);
-    assert!(!st_off.data_migrations_ran);
-    assert_eq!(ch_runs.load(Ordering::SeqCst), 0);
-    assert_eq!(data_runs.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        st_off.startup_migrations_succeeded,
-        vec!["SeedGlobalRunner"]
-    );
-    assert!(st_off
-        .startup_migrations_failed
-        .contains_key("SeedGlobalLlmProvider"));
-    assert!(boot.is_gate_open());
-
-    // RUN_DATABASE_MIGRATIONS_ON_BOOT=true with CH sync failure -> BootError
-    let boot2 = BootCoordinator::new();
-    let hooks_ch_fail = TestBootHooks {
-        ch_fail: true,
-        data_fail: false,
-        ch_runs: Arc::clone(&ch_runs),
-        data_runs: Arc::clone(&data_runs),
-    };
-    assert!(matches!(
-        boot2
-            .run_boot(true, true, true, &hooks_ch_fail, &startup_migs)
-            .await,
-        Err(BootError::ClickHouseSchemaSyncFailed(_))
-    ));
-    assert!(!boot2.is_gate_open());
-
-    // RUN_DATABASE_MIGRATIONS_ON_BOOT=true with CH connected & non-fatal data mig error -> succeeds
-    let hooks_data_err = TestBootHooks {
-        ch_fail: false,
-        data_fail: true,
-        ch_runs: Arc::clone(&ch_runs),
-        data_runs: Arc::clone(&data_runs),
-    };
-    let st_on = boot2
-        .run_boot(true, true, true, &hooks_data_err, &startup_migs)
-        .await?;
-    assert!(st_on.clickhouse_schema_synced);
-    assert!(st_on.data_migrations_ran);
-    assert_eq!(st_on.data_migration_error.as_deref(), Some("data mig err"));
-    assert!(boot2.is_gate_open());
-
-    // ClickHouse away: the jobs run without it (#17777), and its tables are left alone
-    let boot3 = BootCoordinator::new();
-    let st_ch_nf = boot3
-        .run_boot(true, false, true, &NoopBootMigrationHooks, &[])
-        .await?;
-    assert!(!st_ch_nf.clickhouse_ready);
-    assert!(!st_ch_nf.clickhouse_schema_synced);
-    assert!(st_ch_nf.workers_gate_open);
-    let st_noop_all = boot3
-        .run_boot(true, true, true, &NoopBootMigrationHooks, &[])
-        .await?;
-    assert!(st_noop_all.clickhouse_schema_synced);
-    assert!(st_noop_all.data_migrations_ran);
 
     Ok(())
 }

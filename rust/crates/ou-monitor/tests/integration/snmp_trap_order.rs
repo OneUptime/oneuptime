@@ -128,7 +128,7 @@ impl Server {
                 InMemoryOwnerProbeRunner::new(),
             ))),
         );
-        runtime.open_boot_gate(true, true)?;
+        runtime.open_boot_gate();
         traps.register(&runtime);
         let (stop, stopped) = oneshot::channel();
         let connections = network.pool.options().get_max_connections();

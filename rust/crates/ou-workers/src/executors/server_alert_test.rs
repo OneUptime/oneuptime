@@ -267,16 +267,6 @@ impl LiveServerAlertTests {
             destination_sender,
         }
     }
-
-    /// Sends to the destinations through `destination_sender`.
-    #[must_use]
-    pub fn with_destination_sender(
-        mut self,
-        destination_sender: ServerAlertDestinationSender,
-    ) -> Self {
-        self.destination_sender = destination_sender;
-        self
-    }
 }
 
 #[async_trait]
@@ -348,6 +338,17 @@ mod tests {
     };
     use crate::test_helpers::{capture_mail_service, test_deps};
     use uuid::Uuid;
+
+    impl LiveServerAlertTests {
+        /// Sends to the destinations through `destination_sender`.
+        fn with_destination_sender(
+            mut self,
+            destination_sender: ServerAlertDestinationSender,
+        ) -> Self {
+            self.destination_sender = destination_sender;
+            self
+        }
+    }
 
     #[test]
     fn a_number_is_taken_as_typed_or_as_its_digits() {

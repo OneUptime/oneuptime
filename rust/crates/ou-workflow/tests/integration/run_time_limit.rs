@@ -56,7 +56,7 @@ fn told(
 async fn work(engine: WorkflowEngine, job: &EnqueueJob) -> TestResult {
     let runtime = WorkerRuntime::in_memory(WorkerConfig::from_env(&EnvSource::new()));
     Arc::new(WorkflowJobExecutor::new(Arc::new(engine))).register_on(&runtime);
-    runtime.open_boot_gate(true, true)?;
+    runtime.open_boot_gate();
     runtime.queue_backend().enqueue(job).await?;
     let ended = runtime.process_next_job(QueueName::Workflow).await?;
     let is_done = matches!(

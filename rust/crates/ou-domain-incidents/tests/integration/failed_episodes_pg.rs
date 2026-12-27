@@ -339,9 +339,7 @@ async fn worker_of(w: &OnCallWorld) -> TestResult<WorkerRuntime> {
         Arc::new(InMemoryRunRecorder::new()),
         Arc::new(owners),
     );
-    worker
-        .open_boot_gate(true, true)
-        .map_err(|err| err.to_string())?;
+    worker.open_boot_gate();
     let paging = FollowUpPaging::new(
         w.pool.clone(),
         Arc::clone(&w.service),

@@ -499,14 +499,6 @@ impl OwnerDeliveryOutcome {
     pub fn is_transport_failure(self) -> bool {
         matches!(self, Self::TransportFailed(_))
     }
-
-    /// The row of a notification this call sent.
-    pub fn delivered_id(self) -> Option<Uuid> {
-        match self {
-            Self::Delivered(id) => id,
-            _ => None,
-        }
-    }
 }
 
 /// Notes on a delivery's row how telling its owner ended. `told_nobody`: nothing went to them, so
@@ -822,14 +814,6 @@ pub(crate) async fn mark_bool_column_true(
 // ============================================================================
 // Top-level job dispatcher (`ou-workers`-owned owner jobs — zero generic settlement fallback)
 // ============================================================================
-
-/// Returns `true` if `job_name` has a real delivery handler in this executor. The unresolved
-/// reminders have none here: `ou_domain_incidents` sends them, following the reminder rules it
-/// matches ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]).
-pub fn is_supported_owner_job(job_name: &str) -> bool {
-    owner_events::runs_job(job_name)
-        || owner_added::find_owner_added_spec_by_job(job_name).is_some()
-}
 
 /// Runs multi-channel notification delivery for an owner-dispatched job: what a run that
 /// stopped part way left is taken up first, then the rows due. There is no generic settlement
@@ -1551,6 +1535,24 @@ mod tests {
     use ou_config::EnvSource;
     use serde_json::json;
     use std::time::Duration;
+
+    impl OwnerDeliveryOutcome {
+        /// The row of a notification this call sent.
+        fn delivered_id(self) -> Option<Uuid> {
+            match self {
+                Self::Delivered(id) => id,
+                _ => None,
+            }
+        }
+    }
+
+    /// Returns `true` if `job_name` has a real delivery handler in this executor. The unresolved
+    /// reminders have none here: `ou_domain_incidents` sends them, following the reminder rules it
+    /// matches ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]).
+    fn is_supported_owner_job(job_name: &str) -> bool {
+        owner_events::runs_job(job_name)
+            || owner_added::find_owner_added_spec_by_job(job_name).is_some()
+    }
 
     /// Tells an owner, and waits for what comes of it.
     async fn deliver_to_owner(

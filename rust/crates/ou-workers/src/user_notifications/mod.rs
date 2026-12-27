@@ -162,12 +162,6 @@ fn sent_on_line(workspace: &str) -> String {
     format!("Message sent on {workspace}.")
 }
 
-/// Default Expo Push send endpoint.
-pub const DEFAULT_EXPO_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
-
-/// Default Expo Push receipts endpoint.
-pub const DEFAULT_EXPO_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
-
 /// Default Slack Web API base URL.
 pub const DEFAULT_SLACK_API_BASE_URL: &str = "https://slack.com/api";
 
@@ -1019,6 +1013,7 @@ impl ChannelDispatcher {
     }
 
     /// Controls whether Web Push enforces the browser push host allowlist (disable only in tests).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_web_push_allowlist_enforced(mut self, enforce: bool) -> Self {
         self.enforce_web_push_allowlist = enforce;
@@ -1086,6 +1081,7 @@ impl ChannelDispatcher {
 
     /// Looks the host names of the servers a message goes to up with `resolver` (a test's own,
     /// where the system's resolver knows nothing of its names).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_host_resolver(mut self, resolver: Arc<dyn HostResolver>) -> Self {
         self.host_resolver = resolver;

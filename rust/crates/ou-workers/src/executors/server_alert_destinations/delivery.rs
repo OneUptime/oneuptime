@@ -156,6 +156,7 @@ impl DestinationPoster {
     }
 
     /// Waits `delays` before trying again, in place of 1s and 2s.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_retry_delays(mut self, delays: [Duration; 2]) -> Self {
         self.retry_delays = delays;
@@ -506,6 +507,7 @@ impl ServerAlertDestinationSender {
     }
 
     /// Posts through `poster`.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_poster(mut self, poster: DestinationPoster) -> Self {
         self.poster = poster;
@@ -513,6 +515,7 @@ impl ServerAlertDestinationSender {
     }
 
     /// Posts PagerDuty's and Opsgenie's events to `endpoints`.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_endpoints(mut self, endpoints: DestinationEndpoints) -> Self {
         self.endpoints = endpoints;
@@ -521,6 +524,7 @@ impl ServerAlertDestinationSender {
 
     /// Posts to Slack and Microsoft Teams wherever their address says, not
     /// only on their own hosts: for a test's stand-in.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_chat_hosts_unchecked(mut self) -> Self {
         let mut slack = SlackClient::new("https://slack.com/api", false);

@@ -169,7 +169,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 }
 
 use crate::catalog::DomainExecutorRegistry;
-use crate::execution::BootError;
 use crate::owner_dispatch::OwnerDispatchError;
 use ou_jobs::JobError;
 pub use ou_runtime::app_metrics::worker::QueueSizes;
@@ -189,9 +188,6 @@ pub enum WorkerError {
     /// later.
     #[error("worker queue error: {0}")]
     Unanswered(String),
-    /// Boot readiness or migration gate failed.
-    #[error(transparent)]
-    Boot(#[from] BootError),
     /// Worker attempted to pull jobs before the boot gate opened.
     #[error("worker boot gate is closed; datastores and boot migrations must complete first")]
     BootGateClosed,

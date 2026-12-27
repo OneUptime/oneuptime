@@ -11,7 +11,7 @@ workspace = true
 # In-memory executor and recording emitters excluded from production binaries.
 testkit = []
 # Test fixtures (`ou_db_pg::testing`) for the crates above this one.
-testing = ["testkit", "dep:ou-jobs", "dep:ou-testkit", "dep:url", "ou-tls/testing"]
+testing = ["testkit", "dep:ou-jobs", "ou-jobs/testkit", "dep:ou-testkit", "dep:url", "ou-tls/testing"]
 
 [dependencies]
 async-trait.workspace = true
@@ -49,7 +49,7 @@ uuid.workspace = true
 ou-cache = { workspace = true, features = ["testing"] }
 # The integration tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
-ou-jobs.workspace = true
+ou-jobs = { workspace = true, features = ["testkit"] }
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 sqlx = { workspace = true, features = ["testkit"] }
