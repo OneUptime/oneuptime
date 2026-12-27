@@ -1299,16 +1299,6 @@ rust/crates/ou-domain-incidents/src/fire_drill.rs
   assert_may_test_every_policy - leftover
   has_fire_drill - leftover
 
-rust/crates/ou-domain-incidents/src/grouping/mod.rs
-  DEFAULT_GROUPING_TIME_WINDOW_MINUTES - leftover
-  EpisodeGroupingEngine::build_raw_grouping_key - leftover
-  EpisodeGroupingEngine::evaluate_episode_flapping - leftover
-  EpisodeGroupingEngine::process_record - leftover
-  EpisodeGroupingEngine::rule_matches - leftover
-  EpisodeGroupingEngine::should_auto_resolve_episode - leftover
-  FlappingEvaluation - leftover
-  GroupingRule - leftover
-
 rust/crates/ou-domain-incidents/src/grouping/pg_grouping.rs
   group_record_in_postgres - leftover
   group_record_in_postgres_with_options - leftover
@@ -2060,11 +2050,6 @@ rust/crates/ou-ingest/src/auth/gates_and_buffers.rs
   SheddingController::with_queue_shedder - leftover
   TelemetryState::in_memory - leftover
 
-rust/crates/ou-ingest/src/compatible/mod.rs
-  PrometheusWrite - leftover
-  decode_loki_proto - leftover
-  decode_prometheus_write_request - leftover
-
 rust/crates/ou-ingest/src/dsym.rs
   upload_dsyms - leftover
   upload_dsyms_async - leftover
@@ -2619,9 +2604,6 @@ rust/crates/ou-monitor/src/incoming_jobs.rs
   CheckHeartbeat::with_inline_concurrency - leftover
   CheckHeartbeat::with_lock_renewer - leftover
   check_stamp_fence_key - leftover
-
-rust/crates/ou-monitor/src/incoming_request.rs
-  readers_copy - leftover
 
 rust/crates/ou-monitor/src/incoming_request_stores.rs
   IncomingRequestPendingStore::default_limits - leftover
