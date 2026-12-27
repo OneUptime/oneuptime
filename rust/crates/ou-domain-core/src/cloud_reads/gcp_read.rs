@@ -227,12 +227,6 @@ pub fn read_series(answer: &Value, metric: &GcpReadMetric) -> Vec<TimeSeries> {
     series
 }
 
-/// `GcpMonitoring.buildFilter`: the metric type, and each metric label it is read with, in
-/// name order. Values come from the catalog, never from what a person typed.
-pub fn build_filter(metric: &GcpReadMetric) -> String {
-    super::gcp_added::build_filter(metric, None)
-}
-
 /// `^[a-z][a-z0-9-]{4,28}[a-z0-9]$`: a Google Cloud project id
 /// (`GoogleMonitoringClient.validateProjectId`).
 pub(crate) fn is_project_id(value: &str) -> bool {
@@ -1403,6 +1397,12 @@ mod tests {
     use std::collections::HashMap;
     use tokio::net::TcpListener;
     use uuid::Uuid;
+
+    /// `GcpMonitoring.buildFilter`: the metric type, and each metric label it is read with, in
+    /// name order. Values come from the catalog, never from what a person typed.
+    fn build_filter(metric: &GcpReadMetric) -> String {
+        super::super::gcp_added::build_filter(metric, None)
+    }
 
     fn metric(stored_name: &str) -> GcpReadMetric {
         gcp_catalog::read_metrics()

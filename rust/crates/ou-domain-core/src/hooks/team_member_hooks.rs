@@ -66,6 +66,7 @@ impl std::fmt::Debug for TeamMemberHooks {
 
 impl TeamMemberHooks {
     /// Overrides the billing-enabled check (defaults to `ctx.service.rbac().is_billing_enabled`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_billing_enabled(billing_enabled: bool) -> Self {
         Self {
             billing_enabled: Some(billing_enabled),

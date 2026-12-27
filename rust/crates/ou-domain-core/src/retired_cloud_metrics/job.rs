@@ -46,10 +46,6 @@ use uuid::Uuid;
 /// The job's name in the catalog (`MOVE_OFF_RETIRED_CLOUD_METRICS_JOB_NAME`).
 pub const MOVE_OFF_RETIRED_CLOUD_METRICS_JOB: &str = "Cloud:MoveOffRetiredCloudMetrics";
 
-/// A run reads every row that still names a deprecated metric and, for a Cosmos DB one, what
-/// its account reported lately (`MOVE_OFF_RETIRED_CLOUD_METRICS_TIMEOUT_MS`).
-pub const MOVE_OFF_RETIRED_CLOUD_METRICS_TIMEOUT_MS: u64 = 30 * 60 * 1000;
-
 /// The rows read at a time (`PAGE_SIZE`).
 pub const PAGE_SIZE: i64 = 500;
 

@@ -28,10 +28,7 @@ use ou_domain_core::network_alert_policy_engine::{
 };
 use ou_domain_core::network_controller_device_add::PgPersonProps;
 use ou_domain_core::network_import::runner::{ImportRunner, RunnerTiming};
-use ou_domain_core::network_parity::{
-    backfill_missing_site_materialized_paths, register_network_hooks,
-    DELETE_EMPTY_SITES_REFUSED_MESSAGE,
-};
+use ou_domain_core::network_parity::{register_network_hooks, DELETE_EMPTY_SITES_REFUSED_MESSAGE};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
 use ou_testkit::or_skip;
@@ -1138,9 +1135,6 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
         )
         .await;
     assert!(cycle_err.is_err(), "parent -> child cycle must be rejected");
-
-    // Backfill works cleanly when an existing site lacks materializedPath.
-    let _ = backfill_missing_site_materialized_paths(&pool).await?;
 
     // -----------------------------------------------------------------------
     // 3. #14429 — NetworkDeviceHooks (MAC normalization, site probe inheritance, refresh)

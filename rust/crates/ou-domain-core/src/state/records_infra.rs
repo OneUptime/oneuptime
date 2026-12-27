@@ -1,6 +1,7 @@
 //! Wave 2 domain model records (monitors, probes, packet captures, network, inventory, cloud).
 
 use super::*;
+use serde_json::Map;
 
 // ============================================================================
 // Wave 2 Domain Models: Monitors, Probes, Packet Captures, Network, Inventory

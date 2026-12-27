@@ -113,9 +113,6 @@ pub const NO_INCOMING_REQUEST_SECRET_TO_REQUIRE_MESSAGE: &str = "This project ha
 /// Exact message when turning on `requireIncomingRequestSecret` without a covering secret.
 pub const NO_COVERING_INCOMING_REQUEST_SECRET_MESSAGE: &str = "None of this project's incoming request secrets covers a monitor yet, so requiring one would refuse every request to its Incoming Request monitors. Give a secret the monitors or labels it is for, or create one for all monitors, then turn this on.";
 
-/// Exact message when deleting the last covering incoming request secret of a requiring project.
-pub const LAST_INCOMING_REQUEST_SECRET_MESSAGE: &str = "This is the project's last incoming request secret that covers a monitor, and the project requires one on every incoming request, so deleting it would refuse every request to its Incoming Request monitors. Create another secret first, or turn off \"Require a secret on every request\".";
-
 /// Exact message when turning on `requireOnCallPolicyWhenDeclaringIncident` without an active policy.
 pub const NO_ACTIVE_ON_CALL_POLICY_TO_TURN_ON_MESSAGE: &str = "Create an active on-call policy before requiring one when declaring an incident, otherwise nobody will be able to declare incidents.";
 

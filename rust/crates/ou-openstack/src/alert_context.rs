@@ -715,23 +715,15 @@ pub fn alert_context_to_markdown(context: &AlertContextMarkdown<'_>) -> String {
     }
 }
 
-/// Appends `alert_context_markdown` to `description` under `OPENSTACK_REACH_HEADING`
+/// `description` with what an alert or incident takes with it under [`OPENSTACK_REACH_HEADING`]
 /// (`OpenStackAlertContext.describeSeries`).
-pub fn append_alert_context_to_description(
-    description: Option<&str>,
-    alert_context_markdown: &str,
-) -> Option<String> {
-    if alert_context_markdown.is_empty() {
-        return description.map(str::to_string);
-    }
-    match description.filter(|d| !d.is_empty()) {
-        Some(existing) => Some(format!(
-            "{existing}\n\n{OPENSTACK_REACH_HEADING}\n\n{alert_context_markdown}"
-        )),
-        None => Some(format!(
-            "{OPENSTACK_REACH_HEADING}\n\n{alert_context_markdown}"
-        )),
-    }
+pub fn description_with_alert_context(description: &str, alert_context: &str) -> String {
+    let before = if description.is_empty() {
+        String::new()
+    } else {
+        format!("{description}\n\n")
+    };
+    format!("{before}{OPENSTACK_REACH_HEADING}\n\n{alert_context}")
 }
 
 /// Feed item Markdown written when a scheduled maintenance event is created on OpenStack hosts
@@ -1040,18 +1032,12 @@ mod tests {
         ]));
         assert!(!is_check_monitor(&["openstack_nova_up".to_string()]));
         assert_eq!(
-            append_alert_context_to_description(Some("Base"), ""),
-            Some("Base".to_string())
+            description_with_alert_context("", "**Project:** p1"),
+            format!("{OPENSTACK_REACH_HEADING}\n\n**Project:** p1")
         );
         assert_eq!(
-            append_alert_context_to_description(None, "**Project:** p1"),
-            Some(format!("{OPENSTACK_REACH_HEADING}\n\n**Project:** p1"))
-        );
-        assert_eq!(
-            append_alert_context_to_description(Some("Base"), "**Project:** p1"),
-            Some(format!(
-                "Base\n\n{OPENSTACK_REACH_HEADING}\n\n**Project:** p1"
-            ))
+            description_with_alert_context("Base", "**Project:** p1"),
+            format!("Base\n\n{OPENSTACK_REACH_HEADING}\n\n**Project:** p1")
         );
         assert_eq!(
             alert_context_to_markdown(&AlertContextMarkdown::default()),

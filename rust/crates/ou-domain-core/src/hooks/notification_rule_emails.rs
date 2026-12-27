@@ -73,6 +73,7 @@ pub struct UserNotificationRuleAdminEmailHooks {
 
 impl UserNotificationRuleAdminEmailHooks {
     /// Hooks that send with `mail`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_mail_service(mail: Arc<MailService>) -> Self {
         Self {
             mail: HookMail::given(mail),

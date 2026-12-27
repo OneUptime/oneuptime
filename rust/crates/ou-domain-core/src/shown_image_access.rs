@@ -178,6 +178,7 @@ pub fn group_by_table(records: &[(String, String)]) -> Vec<(String, Vec<String>)
 
 /// Records inline images referenced by newly created or updated rows in
 /// `"ShownImage"`, matching Node's `ShownImages.record`.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn record_shown_images(
     pool: &PgPool,
     table_name: &str,

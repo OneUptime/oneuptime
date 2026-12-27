@@ -945,8 +945,8 @@ pub trait MonitorStore: Send + Sync {
         monitor_ids: &[String],
         span: Span,
     ) -> Result<Vec<StatusPeriod>, DomainError>;
-    /// Makes the monitor's timeline `rows`: rows it does not list are
-    /// deleted, the rest written as given.
+    /// Replaces a monitor's status timeline rows (used by domain timeline tests).
+    #[cfg(any(test, feature = "testkit"))]
     async fn save_monitor_timeline(
         &self,
         monitor_id: &str,
@@ -1966,6 +1966,7 @@ mod coverage_push_tests {
         ) -> Result<Vec<StatusPeriod>, DomainError> {
             self.0.list_status_periods(monitor_ids, span).await
         }
+        #[cfg(any(test, feature = "testkit"))]
         async fn save_monitor_timeline(
             &self,
             monitor_id: &str,
@@ -2426,7 +2427,6 @@ mod coverage_push_tests {
         let _ = bare.count_active_monitors(pid).await?;
         let _ = bare.get_monitor_status(pid, "ms1").await?;
         let _ = bare.list_monitor_timeline("m1").await?;
-        bare.save_monitor_timeline("m1", Vec::new()).await?;
         bare.set_current_monitor_status("m1", "ms1").await?;
         let _ = bare.latest_monitor_timeline_row("m1").await?;
         bare.append_monitor_timeline_row(

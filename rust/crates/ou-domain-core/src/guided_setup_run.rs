@@ -10,7 +10,7 @@
 //! A run belongs to one person in one project (`GuidedSetupRun`, unique by
 //! project, user and setup). The answer is `{ setup, run }`, `run` being
 //! `null` or `{ values, resources, revision, updatedAt }`. Runs nobody
-//! touched for [`GUIDED_SETUP_RUN_ABANDONED_AFTER_DAYS`] days are purged by
+//! touched for 30 days are purged by
 //! the workers' hard-delete job.
 
 use crate::state::CoreDomainState;
@@ -27,9 +27,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// The routes' base, under `/api` (`GUIDED_SETUP_RUN_ROUTE`).
-pub const GUIDED_SETUP_RUN_ROUTE: &str = "/guided-setup-run";
-
 /// Every guided setup a run is kept for (`GuidedSetupKey`).
 pub const GUIDED_SETUP_KEYS: &[&str] = &[
     "website_down",
@@ -39,9 +36,6 @@ pub const GUIDED_SETUP_KEYS: &[&str] = &[
     "infrastructure",
     "member_onboarding",
 ];
-
-/// How many days after its last change an untouched run is purged.
-pub const GUIDED_SETUP_RUN_ABANDONED_AFTER_DAYS: u32 = 30;
 
 /// The statuses a resource's progress is kept with: `waiting` is the
 /// page's own, before anything was sent, and is never kept.

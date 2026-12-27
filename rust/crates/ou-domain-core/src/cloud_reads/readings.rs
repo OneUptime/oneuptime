@@ -437,6 +437,7 @@ pub fn merge_collected_readings(
 }
 
 /// What a read's payloads say of each resource, written (`writeFromPayloads`).
+#[cfg(any(test, feature = "testkit"))]
 pub async fn write_from_payloads(
     pool: &PgPool,
     project_id: Uuid,

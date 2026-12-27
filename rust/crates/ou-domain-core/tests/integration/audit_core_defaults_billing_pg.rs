@@ -58,8 +58,7 @@ use ou_domain_core::github::{
     CodeWebhookHandler, GitHubWebhookHandlingResult, VerifiedCodeHostDelivery,
 };
 use ou_domain_core::hooks::{
-    register_model_hooks_with_billing, ProjectBillingConfig, ProjectHooks, TeamHooks,
-    TeamOwnerBuiltInGuardHooks,
+    register_model_hooks_with_billing, ProjectBillingConfig, ProjectHooks,
 };
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::project_defaults::{
@@ -4344,7 +4343,7 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
         assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 
-    // 4. Core hooks (TeamHooks, SCIM push groups, built-in team edit/delete guards, FileHooks, ProjectHooks SSO & plan update guards)
+    // 4. Core hooks (FileHooks, ProjectHooks SSO & plan update guards)
     let mut registry = PgHookRegistry::new();
     register_model_hooks_with_billing(
         &mut registry,
@@ -4355,8 +4354,6 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
             ..ProjectBillingConfig::default()
         },
     )?;
-    registry.register("Team", Arc::new(TeamHooks))?;
-    registry.register("TeamOwnerUser", Arc::new(TeamOwnerBuiltInGuardHooks))?;
     let hook_svc = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -4365,99 +4362,11 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
             ..PgServiceConfig::default()
         },
     );
-    let root = InteractionProps::root();
     let non_root = InteractionProps {
         user_id: Some(user_id.to_string()),
         tenant_id: Some(pid_str.clone()),
         ..InteractionProps::default()
     };
-
-    // Built-in non-editable & non-deletable Team guards
-    let team_tbl = find_table("Team").ok_or("Team")?;
-    let builtin_tid = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "isTeamEditable", "isTeamDeleteable")
-           VALUES ($1, 1, $2, 'Owners', 'owners-bi', false, false)"#,
-    )
-    .bind(builtin_tid)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    assert!(hook_svc
-        .update_by(
-            team_tbl,
-            UpdateBy::new(
-                Map::from_iter([("_id".into(), json!(builtin_tid.to_string()))]),
-                Map::from_iter([("name".into(), json!("Renamed"))]),
-                root.clone(),
-            ),
-        )
-        .await
-        .is_err());
-    assert!(hook_svc
-        .delete_by(
-            team_tbl,
-            DeleteBy::new(
-                Map::from_iter([("_id".into(), json!(builtin_tid.to_string()))]),
-                root.clone()
-            ),
-        )
-        .await
-        .is_err());
-
-    // Custom team delete cascades TeamMember
-    sqlx::query(
-        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
-           VALUES ($1, 1, $2, $3, $4, false)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(team_id)
-    .bind(user_id)
-    .execute(&pool)
-    .await?;
-    hook_svc
-        .delete_by(
-            team_tbl,
-            DeleteBy::new(
-                Map::from_iter([("_id".into(), json!(team_id.to_string()))]),
-                root.clone(),
-            ),
-        )
-        .await?;
-
-    // SCIM Push Groups refuses non-root Team create & delete
-    sqlx::query(
-        r#"INSERT INTO "ProjectSCIM" ("_id", "version", "projectId", "name", "bearerToken", "enablePushGroups")
-           VALUES ($1, 1, $2, 'Okta SCIM', 'tok-scim', true)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    assert!(hook_svc
-        .create(
-            team_tbl,
-            Map::from_iter([
-                ("projectId".into(), json!(pid_str)),
-                ("name".into(), json!("Blocked Team")),
-                ("slug".into(), json!("blocked-team")),
-            ]),
-            &non_root,
-            Vec::new(),
-        )
-        .await
-        .is_err());
-    assert!(hook_svc
-        .delete_by(
-            team_tbl,
-            DeleteBy::new(
-                Map::from_iter([("_id".into(), json!(builtin_tid.to_string()))]),
-                non_root.clone()
-            ),
-        )
-        .await
-        .is_err());
 
     // FileHooks: non-root update/delete refused
     let file_tbl = find_table("File").ok_or("File")?;

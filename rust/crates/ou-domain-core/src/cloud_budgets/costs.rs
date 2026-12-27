@@ -3,7 +3,7 @@
 //! at the last full week's pace, the days that cost far more than usual, and the months ahead
 //! as forecast.
 
-use super::words::{from_day, locale_order, round_cost, to_day, to_month};
+use super::words::{from_day, locale_order, round_cost, to_day};
 use chrono::{Datelike, Duration, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -44,14 +44,6 @@ pub fn add_days(date: NaiveDate, days: i64) -> NaiveDate {
 /// The days of a "2026-11" month.
 pub fn days_in_month_text(month: &str) -> u32 {
     from_day(&format!("{month}-01")).map_or(30, days_in_month)
-}
-
-/// "2026-11" plus `count` months.
-pub fn add_month_text(month: &str, count: i32) -> String {
-    match from_day(&format!("{month}-01")) {
-        Some(date) => to_month(add_months(date, count)),
-        None => month.to_string(),
-    }
 }
 
 /// What `projectCloudMonthCost` says of a month.
@@ -417,8 +409,17 @@ pub fn forecast_months_ahead(
 
 #[cfg(test)]
 mod tests {
+    use super::super::words::to_month;
     use super::*;
     use serde_json::json;
+
+    /// "2026-11" plus `count` months.
+    fn add_month_text(month: &str, count: i32) -> String {
+        match from_day(&format!("{month}-01")) {
+            Some(date) => to_month(add_months(date, count)),
+            None => month.to_string(),
+        }
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

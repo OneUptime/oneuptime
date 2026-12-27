@@ -22,7 +22,7 @@
 
 use crate::custom_domains::{normalize_dns_name, CertificateOrderFailure};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 pub use ou_admin::certificate_order_failures::{
     classify_detail, CertificateOrderError, CertificateOrderFailureCause,
 };
@@ -1257,16 +1257,17 @@ where
         .await;
 }
 
-/// A moment, in milliseconds since the epoch, as a date.
-pub fn at_ms(ms: i64) -> DateTime<Utc> {
-    Utc.timestamp_millis_opt(ms)
-        .single()
-        .unwrap_or(DateTime::<Utc>::MIN_UTC)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
+
+    /// A moment, in milliseconds since the epoch, as a date.
+    fn at_ms(ms: i64) -> DateTime<Utc> {
+        Utc.timestamp_millis_opt(ms)
+            .single()
+            .unwrap_or(DateTime::<Utc>::MIN_UTC)
+    }
 
     #[test]
     fn retry_delays_double_from_a_quarter_hour_to_six_hours() {

@@ -14,7 +14,7 @@
 //! - A period read less often than it is published waits until its window holds
 //!   `minimum_window`.
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 
 const MINUTE_MS: i64 = 60 * 1000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -118,11 +118,6 @@ pub fn metric_window_policy(
         max_back_ms: 6 * HOUR_MS,
         minimum_window_ms: read_every_ms.filter(|every| *every > period_ms),
     }
-}
-
-/// How long a window is.
-pub fn window_length(window: &MetricWindow) -> Duration {
-    window.end - window.start
 }
 
 #[cfg(test)]

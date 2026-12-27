@@ -58,7 +58,6 @@ pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_cache::{RenewableLockGuard, RenewableLockOptions};
 pub(super) use ou_db_pg::metadata::find_table;
-pub(super) use ou_db_pg::rows_kept::KEPT_STATUS_HISTORY_DAYS;
 pub(super) use ou_db_pg::server_products::ProductKey;
 pub(super) use ou_db_pg::table_permission::{
     assert_can_operate_on_table, check_model_permissions, check_table_level_permissions,
@@ -71,7 +70,6 @@ pub(super) use ou_db_pg::{
 pub(super) use ou_jobs::PgJobQueue;
 use ou_model_hooks::network_device_status::follow_monitor_status;
 pub(super) use ou_workers::executors::monitor_status_follow_up;
-pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::PgPool;
 pub(super) use std::collections::{HashMap, HashSet};
@@ -112,10 +110,6 @@ pub fn project_gone_message(project_id: &str) -> String {
         "Project {project_id} is not on this server any more, so nothing was changed or charged."
     )
 }
-
-/// Exact message returned when trying to delete the current active status row.
-pub const MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE: &str =
-    "Cannot delete the monitor's current status row.";
 
 /// Exact message returned when a packet capture has no downloadable file or fails `FileOwnership`.
 pub const PACKET_CAPTURE_FILE_GONE_MESSAGE: &str =
@@ -526,32 +520,6 @@ pub struct RecordMonitorStatusInput {
     pub is_owner_notified: bool,
 }
 
-/// Computed uptime summary excluding `isMonitoringOff` windows from the denominator.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UptimeSummary {
-    /// Total monitored milliseconds (excludes `isMonitoringOff` intervals).
-    pub monitored_ms: i64,
-    /// Operational milliseconds within `monitored_ms`.
-    pub operational_ms: i64,
-    /// Downtime milliseconds within `monitored_ms`.
-    pub downtime_ms: i64,
-    /// Excluded milliseconds where `isMonitoringOff == true`.
-    pub monitoring_off_ms: i64,
-    /// Uptime percentage (`0.0..=100.0`, `100.0` when `monitored_ms == 0`).
-    pub uptime_percentage: f64,
-}
-
-/// Result of deleting monitor status timeline rows with current-status protection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimelineDeleteResult {
-    /// Count of historical rows actually deleted.
-    pub deleted_count: usize,
-    /// IDs protected because they represent the monitor's current active status.
-    pub kept_current_row_ids: Vec<String>,
-}
-
 /// How far the clocks of two servers may be apart, in milliseconds.
 const CLOCKS_APART_MS: i64 = 60_000;
 
@@ -657,213 +625,6 @@ impl MonitorStatusTimelineEngine {
             .await?;
 
         Ok((row, status_changed))
-    }
-
-    /// Computes uptime across `[window_start_ms, window_end_ms]`, strictly excluding
-    /// `isMonitoringOff == true` intervals from the uptime denominator.
-    pub fn compute_uptime_summary(
-        rows: &[MonitorStatusTimelineRow],
-        window_start_ms: i64,
-        window_end_ms: i64,
-    ) -> UptimeSummary {
-        let mut operational_ms: i64 = 0;
-        let mut downtime_ms: i64 = 0;
-        let mut monitoring_off_ms: i64 = 0;
-
-        for row in rows {
-            let seg_start = row.starts_at_ms.max(window_start_ms);
-            let seg_end = row.ends_at_ms.unwrap_or(window_end_ms).min(window_end_ms);
-            if seg_end <= seg_start {
-                continue;
-            }
-            let duration = seg_end.saturating_sub(seg_start);
-            if row.is_monitoring_off {
-                monitoring_off_ms = monitoring_off_ms.saturating_add(duration);
-            } else if row.is_operational {
-                operational_ms = operational_ms.saturating_add(duration);
-            } else {
-                downtime_ms = downtime_ms.saturating_add(duration);
-            }
-        }
-
-        let monitored_ms = operational_ms.saturating_add(downtime_ms);
-        let uptime_percentage = if monitored_ms <= 0 {
-            100.0
-        } else {
-            (operational_ms as f64 / monitored_ms as f64) * 100.0
-        };
-
-        UptimeSummary {
-            monitored_ms,
-            operational_ms,
-            downtime_ms,
-            monitoring_off_ms,
-            uptime_percentage,
-        }
-    }
-
-    /// Deletes requested timeline rows while protecting the current status row
-    /// (`keepRowsOnDeleteByQuery`) and re-chaining surviving neighbours' `endsAt`
-    /// timestamps so no gap is left in the timeline (#14073).
-    pub async fn delete_timeline_rows(
-        state: &CoreDomainState,
-        monitor_id: &str,
-        row_ids: &[String],
-    ) -> Result<TimelineDeleteResult, DomainError> {
-        let guard = lock_monitor(state, monitor_id).await?;
-        let deleted = Self::delete_timeline_rows_locked(state, monitor_id, row_ids).await;
-        unlock_monitor(guard).await;
-        deleted
-    }
-
-    /// Deletes one timeline event by `_id` following Node's `MonitorStatusEventDelete.decide`
-    /// rules (#14073): refuses deleting the only event or deleting the oldest event while it
-    /// covers part of the last 90 days; otherwise re-chains predecessor `endsAt` to the
-    /// following event's `startsAt` (or `None` when deleting the newest event) and updates
-    /// `Monitor.currentMonitorStatusId`.
-    pub async fn delete_single_timeline_event(
-        state: &CoreDomainState,
-        monitor_id: &str,
-        event_id: &str,
-    ) -> Result<TimelineDeleteResult, DomainError> {
-        let guard = lock_monitor(state, monitor_id).await?;
-        let deleted = Self::delete_single_timeline_event_locked(state, monitor_id, event_id).await;
-        unlock_monitor(guard).await;
-        deleted
-    }
-
-    pub(super) async fn delete_single_timeline_event_locked(
-        state: &CoreDomainState,
-        monitor_id: &str,
-        event_id: &str,
-    ) -> Result<TimelineDeleteResult, DomainError> {
-        let mut rows = state.store.list_monitor_timeline(monitor_id).await?;
-        rows.sort_by(|a, b| {
-            a.starts_at_ms
-                .cmp(&b.starts_at_ms)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        let Some(idx) = rows
-            .iter()
-            .position(|r| r.id.eq_ignore_ascii_case(event_id))
-        else {
-            return Ok(TimelineDeleteResult {
-                deleted_count: 0,
-                kept_current_row_ids: Vec::new(),
-            });
-        };
-
-        if rows.len() <= 1 {
-            return Err(DomainError::BadData(
-                MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE.to_string(),
-            ));
-        }
-
-        let target = rows[idx].clone();
-        if idx == 0 {
-            let after_starts = rows.get(1).map(|r| r.starts_at_ms);
-            let in_effect_until = target.ends_at_ms.or(after_starts);
-            let kept_from = state.now_ms() - KEPT_STATUS_HISTORY_DAYS * 86_400_000;
-            if in_effect_until.is_none_or(|until| until > kept_from) {
-                return Err(DomainError::BadData(
-                    MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE.to_string(),
-                ));
-            }
-            rows.remove(0);
-        } else {
-            let new_prev_ends = if let Some(after) = rows.get(idx + 1) {
-                Some(after.starts_at_ms)
-            } else {
-                target.ends_at_ms
-            };
-            rows[idx - 1].ends_at_ms = new_prev_ends;
-            rows.remove(idx);
-        }
-
-        let latest_status_id = rows.last().map(|r| r.monitor_status_id.clone());
-        state.store.save_monitor_timeline(monitor_id, rows).await?;
-        if let Some(status_id) = latest_status_id {
-            state
-                .store
-                .set_current_monitor_status(monitor_id, &status_id)
-                .await?;
-        }
-        Ok(TimelineDeleteResult {
-            deleted_count: 1,
-            kept_current_row_ids: Vec::new(),
-        })
-    }
-
-    pub(super) async fn delete_timeline_rows_locked(
-        state: &CoreDomainState,
-        monitor_id: &str,
-        row_ids: &[String],
-    ) -> Result<TimelineDeleteResult, DomainError> {
-        let mut rows = state.store.list_monitor_timeline(monitor_id).await?;
-        rows.sort_by(|a, b| {
-            a.starts_at_ms
-                .cmp(&b.starts_at_ms)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        let current_row_id = rows
-            .iter()
-            .rev()
-            .find(|r| r.ends_at_ms.is_none())
-            .or_else(|| rows.last())
-            .map(|r| r.id.to_ascii_lowercase());
-
-        let wanted: HashSet<String> = row_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
-        let mut kept_current = Vec::new();
-        let mut remaining: Vec<(usize, MonitorStatusTimelineRow)> = Vec::with_capacity(rows.len());
-        let mut deleted_count = 0usize;
-
-        for (orig_idx, row) in rows.into_iter().enumerate() {
-            let rid = row.id.to_ascii_lowercase();
-            if wanted.contains(&rid) {
-                if current_row_id.as_deref() == Some(rid.as_str()) {
-                    kept_current.push(row.id.clone());
-                    remaining.push((orig_idx, row));
-                } else {
-                    deleted_count += 1;
-                }
-            } else {
-                remaining.push((orig_idx, row));
-            }
-        }
-
-        if deleted_count == 0 && !kept_current.is_empty() && wanted.len() == kept_current.len() {
-            return Err(DomainError::BadData(
-                MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE.to_string(),
-            ));
-        }
-
-        if deleted_count > 0 {
-            // Re-chain adjacent surviving events whenever one or more deleted rows sat between them (#14073).
-            for i in 0..remaining.len().saturating_sub(1) {
-                if remaining[i + 1].0 > remaining[i].0 + 1 {
-                    let next_start = remaining[i + 1].1.starts_at_ms;
-                    remaining[i].1.ends_at_ms = Some(next_start);
-                }
-            }
-            let cleaned: Vec<MonitorStatusTimelineRow> =
-                remaining.into_iter().map(|(_, r)| r).collect();
-            let latest_status_id = cleaned.last().map(|r| r.monitor_status_id.clone());
-            state
-                .store
-                .save_monitor_timeline(monitor_id, cleaned)
-                .await?;
-            if let Some(status_id) = latest_status_id {
-                state
-                    .store
-                    .set_current_monitor_status(monitor_id, &status_id)
-                    .await?;
-            }
-        }
-
-        Ok(TimelineDeleteResult {
-            deleted_count,
-            kept_current_row_ids: kept_current,
-        })
     }
 }
 

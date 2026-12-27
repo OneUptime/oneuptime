@@ -361,15 +361,6 @@ impl ResourceIndex {
     }
 }
 
-/// One change as a change event (`buildCloudChangeEntry`), without AI or own-session attribution.
-pub fn build_entry(
-    change: &CloudChange,
-    resource: Option<&IndexEntry>,
-    account_record_id: Option<Uuid>,
-) -> ParsedChangeEventEntry {
-    build_entry_with_attribution(change, resource, account_record_id, None, None)
-}
-
 /// One change as a change event (`buildCloudChangeEntry`), with optional OneUptime AI and
 /// OneUptime AWS session attribution.
 pub fn build_entry_with_attribution(
@@ -1000,6 +991,15 @@ mod tests {
     use super::json::from_json;
     use super::*;
     use serde_json::json;
+
+    /// One change as a change event (`buildCloudChangeEntry`), without AI or own-session attribution.
+    fn build_entry(
+        change: &CloudChange,
+        resource: Option<&IndexEntry>,
+        account_record_id: Option<Uuid>,
+    ) -> ParsedChangeEventEntry {
+        build_entry_with_attribution(change, resource, account_record_id, None, None)
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

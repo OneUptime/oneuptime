@@ -57,11 +57,6 @@ impl RateLimit {
         }
     }
 
-    /// The most people it keeps.
-    pub fn max_people(&self) -> usize {
-        self.max_people
-    }
-
     /// Whether `person_id` may give one more now; counts it when they may
     /// (`take`).
     pub fn take(&self, person_id: &str, now_ms: i64) -> bool {
@@ -108,6 +103,13 @@ impl RateLimit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl RateLimit {
+        /// The most people it keeps.
+        fn max_people(&self) -> usize {
+            self.max_people
+        }
+    }
 
     const HOUR: i64 = PRODUCT_FEEDBACK_RATE_WINDOW_MS;
 

@@ -90,6 +90,7 @@ impl ReadEnd {
     }
 
     /// The end of a read that has `left`, whatever job it runs in.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn within(left: Duration) -> Self {
         Self {
             at: Instant::now() + left,
@@ -532,6 +533,7 @@ pub struct ChangesLaneOutcome {
 
 /// `runChanges`: what changed in the connection's accounts since the last read, kept as change
 /// events.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn run_changes(
     ask: &LaneAsk<'_>,
     sink: &ChangeSink<'_>,

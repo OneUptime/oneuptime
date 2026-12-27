@@ -191,12 +191,14 @@ impl Clouds {
 
     /// Every cloud answered at `base` (a test's fake cloud), AWS roles signed in to with
     /// `aws_keys`, and calls sent again after 10 ms.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn local(base: &str, aws_keys: AwsKeys) -> Result<Self, String> {
         Self::local_as(base, AwsIdentity::Fixed(aws_keys))
     }
 
     /// Every cloud answered at `base` (a test's fake cloud), signing in to AWS roles as
     /// `aws_identity` says, and calls sent again after 10 ms.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn local_as(base: &str, aws_identity: AwsIdentity) -> Result<Self, String> {
         Ok(Self::with(
             http_client()?,

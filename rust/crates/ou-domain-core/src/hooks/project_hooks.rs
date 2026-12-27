@@ -37,6 +37,7 @@ impl std::fmt::Debug for ProjectHooks {
 impl ProjectHooks {
     /// Builds `ProjectHooks` wired with a payment provider and cache, on a server with no plans
     /// and nothing to tell of a project's billing.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_billing(
         billing_enabled: bool,
         billing_provider: Option<Arc<dyn BillingProvider>>,

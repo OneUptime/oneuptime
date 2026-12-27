@@ -320,6 +320,7 @@ pub fn pacer_of(key: &str) -> Arc<tokio::sync::Mutex<Pacer>> {
 
 /// `forgetAzureCostPacers`: every tenant as if it had asked nothing - what a test does when
 /// the time its holds span has passed.
+#[cfg(any(test, feature = "testkit"))]
 pub fn forget_pacers() {
     pacers().lock().clear();
 }

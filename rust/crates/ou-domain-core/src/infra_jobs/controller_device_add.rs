@@ -37,14 +37,6 @@ impl AddDevices {
     pub fn new(deps: ExecutorDeps) -> Self {
         Self { deps, meraki: None }
     }
-
-    /// The job with every Meraki request sent to `endpoint`: a test's fake Meraki.
-    pub fn with_meraki(deps: ExecutorDeps, endpoint: MerakiEndpoint) -> Self {
-        Self {
-            deps,
-            meraki: Some(endpoint),
-        }
-    }
 }
 
 #[async_trait]
@@ -115,6 +107,16 @@ mod coverage_push_tests {
     use ou_workers::queues::QueueName;
     use serde_json::json;
     use std::time::Duration;
+
+    impl AddDevices {
+        /// The job with every Meraki request sent to `endpoint`: a test's fake Meraki.
+        fn with_meraki(deps: ExecutorDeps, endpoint: MerakiEndpoint) -> Self {
+            Self {
+                deps,
+                meraki: Some(endpoint),
+            }
+        }
+    }
 
     #[tokio::test]
     async fn controller_device_add_executor_covers_missing_skipped_and_ended_paths(

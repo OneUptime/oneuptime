@@ -45,11 +45,6 @@ use uuid::Uuid;
 /// (`TELEMETRY_INGESTION_BUDGET_PROJECT_ROUTE`).
 pub const TELEMETRY_INGESTION_BUDGET_PROJECT_ROUTE: &str = "/telemetry-ingestion-budget/project";
 
-/// Any project's, then `/<projectId>`, for the instance admin
-/// (`TELEMETRY_INGESTION_BUDGET_ADMIN_PROJECTS_ROUTE`).
-pub const TELEMETRY_INGESTION_BUDGET_ADMIN_PROJECTS_ROUTE: &str =
-    "/telemetry-ingestion-budget/admin/projects";
-
 /// What a caller who reads neither the project's telemetry nor its billing
 /// is told (`TELEMETRY_INGESTION_BUDGET_READ_REFUSAL`).
 pub const TELEMETRY_INGESTION_BUDGET_READ_REFUSAL: &str = "You need a role that reads this project's telemetry across the whole project (Project Owner, Project Admin, Project Member, Viewer or a Telemetry role), or a billing role, to see its ingestion budgets.";

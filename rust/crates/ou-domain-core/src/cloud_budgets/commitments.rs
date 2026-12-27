@@ -39,8 +39,6 @@ pub const EVALUATE_COMMITMENTS_JOB: &str = "Cloud:EvaluateCloudCommitments";
 pub const DEFAULT_EXPIRY_DAYS: [f64; 3] = [90.0, 30.0, 7.0];
 /// The use below which a commitment alerts, by default.
 pub const DEFAULT_UTILIZATION_THRESHOLD: f64 = 80.0;
-/// The coverage below which an account alerts, by default.
-pub const DEFAULT_COVERAGE_THRESHOLD: f64 = 60.0;
 /// The days a commitment's use is judged over.
 pub const UNDER_USE_DAYS: i64 = 7;
 /// The most days before an end a project may alert at.

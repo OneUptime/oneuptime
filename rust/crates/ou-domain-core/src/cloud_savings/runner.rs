@@ -49,8 +49,6 @@ pub const STATUS_UNDOING: &str = "Undoing";
 pub const STATUS_UNDONE: &str = "Undone";
 /// No longer to be made: what it would change was already so, or it may not be made now.
 pub const STATUS_EXPIRED: &str = "Expired";
-/// An off-hours stop started again when working hours began.
-pub const STATUS_ENDED: &str = "Ended";
 
 /// How long a step's lease is held: a worker that died lets go after it.
 pub const STEP_LEASE: ChronoDuration = ChronoDuration::minutes(5);
@@ -1282,10 +1280,6 @@ mod tests {
                 now,
             )
             .await?;
-        assert_eq!(
-            engine.status_of(a_claim).await?.map(|s| s.0),
-            Some(STATUS_ENDED.to_string())
-        );
 
         let a_sched_noop = Uuid::new_v4();
         insert_action(

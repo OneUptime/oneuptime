@@ -140,6 +140,7 @@ pub fn lay_template_patch_over_monitor(monitor: &mut MonitorRecord, patch: &Map<
 }
 
 /// Applies the requested `fields` from `template` onto `monitor` (see [`template_fields_patch`]).
+#[cfg(any(test, feature = "testkit"))]
 pub fn apply_template_fields_to_monitor_with_provenance(
     template: &MonitorTemplateRecord,
     monitor: &mut MonitorRecord,
@@ -158,6 +159,7 @@ pub fn apply_template_fields_to_monitor_with_provenance(
 
 /// Applies the requested `fields` from `template` onto `monitor`, using `monitor.network_device_id`
 /// as fallback device provenance when called without an explicit PostgreSQL provenance lookup.
+#[cfg(test)]
 pub fn apply_template_fields_to_monitor(
     template: &MonitorTemplateRecord,
     monitor: &mut MonitorRecord,
@@ -756,6 +758,7 @@ impl MonitorWrite {
 ///
 /// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
 /// `crate::monitors_parity::register_monitor_lifecycle_hooks(registry)?;`
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_monitor_lifecycle_hooks(
     registry: &mut PgHookRegistry,
 ) -> Result<(), HookRegistryError> {

@@ -70,6 +70,7 @@ pub struct AccountEmailHooks {
 
 impl AccountEmailHooks {
     /// The hooks, sending with `mail` instead of with the server's own settings.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_mail_service(mail: Arc<MailService>) -> Self {
         Self {
             mail: HookMail::given(mail),

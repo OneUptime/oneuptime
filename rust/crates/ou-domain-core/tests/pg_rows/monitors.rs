@@ -714,19 +714,6 @@ async fn status_events_are_nodes_timeline_rows(pool: &PgPool) -> TestResult {
         (3, NODES_EVENT, JANUARY_FIRST_MS - 86_400_000)
     );
 
-    // Saving a timeline keeps the events it lists, as given.
-    let kept = timeline[2].clone();
-    store
-        .save_monitor_timeline(API_MONITOR, vec![kept.clone()])
-        .await?;
-    let ids = |events: Vec<MonitorStatusTimelineRow>| {
-        events.into_iter().map(|e| e.id).collect::<Vec<_>>()
-    };
-    assert_eq!(
-        ids(store.list_monitor_timeline(API_MONITOR).await?),
-        [NEXT_EVENT]
-    );
-
     assert!(refers_to_nothing(
         store
             .append_monitor_timeline_row(
@@ -761,23 +748,13 @@ async fn status_events_are_nodes_timeline_rows(pool: &PgPool) -> TestResult {
             )
             .await
     ));
-    assert!(not_a_uuid(
-        store.save_monitor_timeline("nope", vec![]).await
-    ));
-    assert!(not_a_uuid(
-        store
-            .save_monitor_timeline(
-                API_MONITOR,
-                vec![MonitorStatusTimelineRow {
-                    id: "nope".to_string(),
-                    ..first
-                }],
-            )
-            .await
-    ));
+    // What was refused changed nothing.
+    let ids = |events: &[MonitorStatusTimelineRow]| {
+        events.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+    };
     assert_eq!(
-        ids(store.list_monitor_timeline(API_MONITOR).await?),
-        [NEXT_EVENT]
+        ids(&store.list_monitor_timeline(API_MONITOR).await?),
+        ids(&timeline)
     );
     assert!(store.list_monitor_timeline("nope").await?.is_empty());
     Ok(())

@@ -156,12 +156,6 @@ impl GiveFeedbackCategory {
     pub fn of_topic(topic: &str) -> Self {
         Self::parse(&to_feedback_topic(topic)).unwrap_or(Self::Other)
     }
-
-    /// Whether it signals friction a master admin should look at first
-    /// (`NEEDS_ATTENTION_GIVE_FEEDBACK_CATEGORIES`).
-    pub const fn needs_attention(self) -> bool {
-        matches!(self, Self::Broken | Self::Confusing)
-    }
 }
 
 /// The categories the "Needs attention" filter lists Give feedback by.

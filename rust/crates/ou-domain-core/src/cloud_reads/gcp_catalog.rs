@@ -119,7 +119,8 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 });
 
 /// Every Google Cloud resource type's key metrics, in catalog order (`GCP_KEY_METRICS`).
-pub fn all_type_key_metrics() -> &'static [GcpTypeKeyMetrics] {
+#[cfg(test)]
+pub(super) fn all_type_key_metrics() -> &'static [GcpTypeKeyMetrics] {
     &CATALOG.types
 }
 

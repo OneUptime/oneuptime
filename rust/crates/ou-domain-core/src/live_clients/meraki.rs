@@ -45,6 +45,7 @@ impl LiveControllerProber {
 
     /// Creates a `LiveControllerProber` that asks `origin` (`http://127.0.0.1:PORT`), under
     /// `/api/v1`, in place of Meraki (for testing).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_meraki_at(pool: PgPool, origin: &str) -> Self {
         Self {
             pool,

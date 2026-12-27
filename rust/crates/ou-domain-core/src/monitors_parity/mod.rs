@@ -9,9 +9,11 @@ pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_db_pg::{
-    find_table, CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnUpdate, PgHookRegistry, PgService, UpdateBy,
+    find_table, CarryForward, CreateBy, DbError, HookContext, InteractionProps, ModelHooks,
+    OnUpdate, PgService, UpdateBy,
 };
+#[cfg(any(test, feature = "testkit"))]
+use ou_db_pg::{HookRegistryError, PgHookRegistry};
 pub(super) use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 pub use ou_model_hooks::monitor_template_change::CriteriaReplacedBecause;
 pub(super) use ou_model_hooks::{feed, DashboardUrl};

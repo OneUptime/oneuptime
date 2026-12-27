@@ -75,6 +75,7 @@ pub const KINDS: [CustomDomainKind; 3] = [
 ];
 
 /// Every job name these steps run, sorted.
+#[cfg(any(test, feature = "testkit"))]
 pub fn job_names() -> Vec<String> {
     let mut names: Vec<String> = KINDS
         .into_iter()

@@ -58,9 +58,6 @@ pub const CLOUD_CONNECTION_READ_QUEUE: &str = "CloudConnection:Read";
 /// Named job queued onto `Worker` for immediate device management reads.
 pub const DEVICE_MANAGEMENT_READ_QUEUE: &str = "DeviceManagementConnection:Read";
 
-/// Default Meraki Dashboard API v1 base URL (Global region).
-pub const DEFAULT_MERAKI_API_BASE_URL: &str = "https://api.meraki.com/api/v1";
-
 /// Error returned when a caller requests `read-now` on a disabled connection.
 pub const CONNECTION_DISABLED_MESSAGE: &str =
     "This connection is turned off. Turn it on to read it.";
@@ -261,6 +258,7 @@ pub fn connection_read_job(
 /// The external id a project's AWS roles trust OneUptime with (Node's
 /// `getAwsExternalIdForProject`): the one the setup command writes into a role's trust
 /// policy, and the one every sign-in to the role sends.
+#[cfg(any(test, feature = "testkit"))]
 pub fn derive_aws_external_id(project_id: &str) -> String {
     crate::cloud_savings::aws::external_id_for_project(project_id)
 }

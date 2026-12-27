@@ -3,7 +3,7 @@
 //!   saved connection secret merging, `read_now` job enqueue, `run_ai_access_test`, JWT signing)
 //! - `network_inventory/cloud.rs`: CloudConnection & ResourceAiAccess HTTP routes on PG
 //! - `cloud_parity/{connection_hooks.rs, notification_hooks.rs}`: PG create/update/delete hooks
-//!   and `settle_project_call_sms_defaults` / `repair_project_call_sms_defaults`
+//!   and `settle_project_call_sms_defaults`
 //! - `device_management/check_ins.rs`: `record_check_ins` & `record_connection_reads` writing
 //!   real `MetricItemV3` rows to ClickHouse and `MetricType` rows to PG
 //! - `cloud_budgets/{notices.rs, evaluator.rs}`: RBAC checks, `OwnerNotificationDelivery`
@@ -43,10 +43,7 @@ use ou_domain_core::cloud_cost_reports::content::{costs_url, StoredReport};
 use ou_domain_core::cloud_cost_reports::sender::{
     access_key as cost_report_access_key, may_read_costs, ReportSender,
 };
-use ou_domain_core::cloud_parity::{
-    repair_host_credential_profile_flags, repair_project_call_sms_defaults,
-    settle_project_call_sms_defaults,
-};
+use ou_domain_core::cloud_parity::settle_project_call_sms_defaults;
 use ou_domain_core::cloud_reads::health::{Reading, Readings, Severity};
 use ou_domain_core::cloud_reads::readings::{
     collect as collect_readings, from_streamed, merge_collected_readings, write_from_payloads,
@@ -944,18 +941,6 @@ async fn cloud_parity_connection_and_notification_hooks_reconcile_secrets_and_de
     .await?;
     assert_eq!(flags2, (false, true));
 
-    // Simulate legacy pre-hook row needing repair_project_call_sms_defaults
-    sqlx::query(
-        r#"UPDATE "ProjectCallSMSConfig"
-           SET "isProjectDefault" = true, "isProjectDefaultForSms" = false, "isProjectDefaultForCalls" = false
-           WHERE "_id" = $1"#,
-    )
-    .bind(id1)
-    .execute(&pool)
-    .await?;
-    let repaired = repair_project_call_sms_defaults(&pool).await?;
-    assert!(repaired >= 1);
-
     Ok(())
 }
 
@@ -1835,21 +1820,7 @@ async fn cloud_parity_notification_hooks_and_core_team_delete_guards_work_on_pg(
     let mqtt_id = row_uuid(&mqtt_row)?;
     assert!(!mqtt_id.is_nil());
 
-    // 3. repair_host_credential_profile_flags backfills isPasswordSet
-    let cred_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "HostCredentialProfile" ("_id", "version", "projectId", "name", "protocol", "authMethod", "password",
-               "isPasswordSet", "isSshPrivateKeySet", "isSshPassphraseSet", "isSnmpCommunitySet", "isSnmpV3AuthKeySet", "isSnmpV3PrivKeySet")
-           VALUES ($1, 1, $2, 'SSH Cred', 'ssh', 'password', 'secret-pw', false, false, false, false, false, false)"#,
-    )
-    .bind(cred_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    let repaired = repair_host_credential_profile_flags(&pool).await?;
-    assert!(repaired >= 1);
-
-    // 4. TeamHooks + TeamOwnerBuiltInGuardHooks + TeamPermissionHooks
+    // 4. The hooks of built-in teams, their owners and custom teams
     let team_tbl = find_table("Team").ok_or("Team")?;
     let builtin_team_id = Uuid::new_v4();
     sqlx::query(

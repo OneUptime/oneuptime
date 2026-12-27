@@ -206,6 +206,45 @@ fn data_residency_and_number_prefix_and_next_number_rules() {
     assert_eq!(n.get("incidentNumbersStartAt"), Some(&json!(1000)));
 }
 
+/// A prefix is kept trimmed, a blank one is none, and any other says what is wrong with it.
+#[test]
+fn a_number_prefix_is_kept_or_says_what_is_wrong() {
+    let too_long = "Use 20 characters or fewer.";
+    let character = "Use only letters, numbers and - _ . / : # (no spaces).";
+    let digit = "End with a letter or a symbol such as -. A digit at the end runs into the number: SEV1 would make SEV142.";
+    for (typed, kept) in [
+        (" INC- ", Ok(json!("INC-"))),
+        ("   ", Ok(Value::Null)),
+        (
+            "\u{dc}n\u{ef}c\u{f8}d\u{e9}_.:#/-",
+            Ok(json!("\u{dc}n\u{ef}c\u{f8}d\u{e9}_.:#/-")),
+        ),
+        ("ABCDEFGHIJKLMNOPQRST", Ok(json!("ABCDEFGHIJKLMNOPQRST"))),
+        ("ABCDEFGHIJKLMNOPQRSTU", Err(too_long)),
+        ("IN C", Err(character)),
+        ("*INC*", Err(character)),
+        ("SEV1", Err(digit)),
+        ("1-", Ok(json!("1-"))),
+    ] {
+        for (column, title, _) in NUMBER_PREFIX_COLUMNS {
+            let mut row = PgRow::new();
+            row.insert((*column).to_string(), json!(typed));
+            let answer = apply_number_prefix_rules(&mut row);
+            match &kept {
+                Ok(kept) => {
+                    assert!(answer.is_ok(), "{typed}");
+                    assert_eq!(row.get(*column), Some(kept), "{typed}");
+                }
+                Err(why) => assert_eq!(
+                    answer.map_err(|error| error.to_string()),
+                    Err(DbError::BadData(format!("{title}: {why}")).to_string()),
+                    "{typed}"
+                ),
+            }
+        }
+    }
+}
+
 #[test]
 fn ai_run_limits_telemetry_budget_retention_and_ai_context_rules() {
     // AI run limits

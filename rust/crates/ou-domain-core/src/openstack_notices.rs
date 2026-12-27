@@ -8,7 +8,6 @@
 //! `previewedRecipient`, which holds a copy of it ("webhook:<address>"). Every reader of either
 //! comes through here, which reads them whether they are encrypted yet or not.
 
-use chrono::{DateTime, Utc};
 use ou_db_pg::extract_uuid;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
@@ -130,24 +129,6 @@ impl NoticeAddress {
     }
 }
 
-/// Whether a notice is on, and for the recipient an operator saw
-/// (`isOpenStackProjectNoticeArmed`): from a row with its address's columns, `isEnabled`,
-/// `previewSeenAt` and `previewedRecipient`.
-///
-/// # Errors
-///
-/// When the row holds no such columns.
-pub fn is_notice_armed(row: &PgRow, read: ReadStored<'_>) -> Result<bool, sqlx::Error> {
-    let is_enabled: bool = row.try_get("isEnabled")?;
-    let preview_seen_at: Option<DateTime<Utc>> = row.try_get("previewSeenAt")?;
-    let previewed: Option<String> = row.try_get("previewedRecipient")?;
-    let recipient = NoticeAddress::of_row(row, read)?.recipient();
-    Ok(is_enabled
-        && preview_seen_at.is_some()
-        && recipient.is_some()
-        && previewed.and_then(|stored| read(&stored)) == recipient)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,37 +185,5 @@ mod tests {
         });
         let from_page = NoticeAddress::of_record(page_map.as_object().unwrap_or(&Map::new()));
         assert_eq!(from_page.channel(), Some(NoticeChannel::StatusPage));
-    }
-
-    #[tokio::test]
-    async fn openstack_notices_of_row_and_is_notice_armed_pg_coverage_push(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
-        let row = sqlx::query(
-            r#"SELECT 'ops@example.com'::text AS "email",
-                      NULL::text AS "webhookUrl",
-                      NULL::uuid AS "statusPageId",
-                      TRUE AS "isEnabled",
-                      NOW() AS "previewSeenAt",
-                      'email:ops@example.com'::text AS "previewedRecipient""#,
-        )
-        .fetch_one(&pool)
-        .await?;
-        let identity = |raw: &str| Some(raw.to_string());
-        assert!(is_notice_armed(&row, &identity)?);
-        let row_unarmed = sqlx::query(
-            r#"SELECT NULL::text AS "email",
-                      'https://hooks.example.com/a'::text AS "webhookUrl",
-                      NULL::uuid AS "statusPageId",
-                      TRUE AS "isEnabled",
-                      NOW() AS "previewSeenAt",
-                      'webhook:https://hooks.example.com/other'::text AS "previewedRecipient""#,
-        )
-        .fetch_one(&pool)
-        .await?;
-        assert!(!is_notice_armed(&row_unarmed, &identity)?);
-        Ok(())
     }
 }

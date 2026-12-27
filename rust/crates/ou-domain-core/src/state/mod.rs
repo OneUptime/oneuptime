@@ -84,7 +84,7 @@ use ou_security::{
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -860,11 +860,6 @@ impl CoreDomainState {
     /// Current epoch timestamp in milliseconds as `i64`.
     pub fn now_ms(&self) -> i64 {
         i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX)
-    }
-
-    /// Helper returning an empty JSON map for optional request payloads.
-    pub fn empty_object() -> Map<String, Value> {
-        Map::new()
     }
 }
 

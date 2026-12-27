@@ -415,6 +415,7 @@ impl MonitorStore for PgCoreStore {
             .map_err(failed)
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     async fn save_monitor_timeline(
         &self,
         monitor_id: &str,
@@ -436,7 +437,7 @@ impl MonitorStore for PgCoreStore {
         .await
         .map_err(failed)?;
         for row in &rows {
-            write_timeline_row(&mut tx, monitor, row).await?;
+            helpers::write_timeline_row(&mut tx, monitor, row).await?;
         }
         tx.commit().await.map_err(failed)
     }

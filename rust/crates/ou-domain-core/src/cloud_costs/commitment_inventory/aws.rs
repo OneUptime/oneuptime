@@ -172,26 +172,6 @@ pub(super) async fn send_ce_or_nothing(
     }
 }
 
-/// `getAwsSavingsPlansEndpoint`: host and signing Region for the Savings Plans REST API.
-pub fn aws_savings_plans_endpoint(cost_region: &str) -> (String, String) {
-    if partition(cost_region) == "aws" {
-        return (
-            "savingsplans.amazonaws.com".to_string(),
-            "us-east-1".to_string(),
-        );
-    }
-    let trimmed = cost_region.trim();
-    let domain = if trimmed.to_lowercase().starts_with("cn-") {
-        "amazonaws.com.cn"
-    } else {
-        "amazonaws.com"
-    };
-    (
-        format!("savingsplans.{trimmed}.{domain}"),
-        trimmed.to_string(),
-    )
-}
-
 /// `describeAwsSavingsPlanType`: human-readable Savings Plan product name.
 pub fn describe_aws_savings_plan_type(kind: &str) -> String {
     let key: String = kind

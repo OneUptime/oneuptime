@@ -218,6 +218,7 @@ pub struct IncidentOnAPart<'a> {
 /// recognise, a private incident stays between its people, and a worker someone disabled takes
 /// nothing from what a project runs. What could not be read is decided once the incident exists:
 /// then this hands over what to decide it from.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn prepare_for_incident(
     service: &PgService,
     pool: &PgPool,

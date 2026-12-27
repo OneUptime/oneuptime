@@ -277,6 +277,7 @@ impl MonitorStore for InMemoryCoreStore {
         Ok(periods)
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     async fn save_monitor_timeline(
         &self,
         monitor_id: &str,
