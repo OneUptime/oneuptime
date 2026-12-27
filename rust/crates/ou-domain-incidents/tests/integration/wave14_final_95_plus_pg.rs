@@ -1,12 +1,11 @@
 //! Wave 14 high-yield live PostgreSQL behavioral + resilience tests for `#16204` (`ou-domain-incidents` -> 95%+):
-//! - Test 1 (`wave14_hooks_helpers_carry_over_ack_episode_delete_and_record_cancel_pg`):
+//! - Test 1 (`wave14_hooks_helpers_carry_over_ack_and_episode_delete_pg`):
 //!   `hooks/records/helpers.rs` (`alertIdsToLink`, `acknowledgeAlertsToLink`, `carryOverAlertOwners`,
 //!   non-root `CreateAlertStateTimeline` refusal, private incident ack cause, and `RejectWriteHook`
 //!   failures), `hooks/feeds.rs` (`sync_episode_count_and_templates(..., false)` on member delete),
-//!   `hooks/records/mod.rs` (`cancel_active_runs_for_deleted_records` cancelling BOTH run AND
-//!   `UserOnCallLog` + dead-pool error branch), `hooks/episode_roles.rs` (`(None, None)` member create
-//!   on role update), and `hooks/lifecycle/mod.rs` (dead-pool cascade/commander/SLA/monitors/postmortem
-//!   error branches with `createdByUserId` + linked alert).
+//!   `hooks/episode_roles.rs` (`(None, None)` member create on role update), and
+//!   `hooks/lifecycle/mod.rs` (dead-pool cascade/commander/SLA/monitors/postmortem error branches
+//!   with `createdByUserId` + linked alert).
 //! - Test 2 (`wave14_custom_channel_actions_who_is_told_and_incidents_api_pg`):
 //!   `custom_channel_actions.rs` (`acknowledge`, `escalate` direct/policy/refusal, `resolve`
 //!   missing-record/no-service/resolved/already-resolved), `incidents_api/episodes_alerts.rs`
@@ -589,7 +588,7 @@ async fn insert_exec_tl(
 //         records/mod.rs (cancel runs + UserOnCallLog), episode_roles.rs, lifecycle/mod.rs
 // ============================================================================
 #[tokio::test]
-async fn wave14_hooks_helpers_carry_over_ack_episode_delete_and_record_cancel_pg() -> TestResult {
+async fn wave14_hooks_helpers_carry_over_ack_and_episode_delete_pg() -> TestResult {
     enable_tracing();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let s = seed(&pool).await?;
@@ -974,67 +973,6 @@ async fn wave14_hooks_helpers_carry_over_ack_episode_delete_and_record_cancel_pg
             Vec::new(),
         )
         .await;
-
-    // 5. hooks/records/mod.rs:1087-1105: Delete Incident that has BOTH active OnCallDutyPolicyExecutionLog AND active UserOnCallLog!
-    let pol_id = Uuid::new_v4();
-    let esc_id = Uuid::new_v4();
-    let exec_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'Cancel Pol', $3, 'System', NOW(), NOW())"#,
-    )
-    .bind(pol_id)
-    .bind(s.project_id)
-    .bind(format!("cp-{}", short_id(pol_id)))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "version", "projectId", "onCallDutyPolicyId", "name", "order", "escalateAfterInMinutes", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, 'L1', 1, 5, 'System', NOW(), NOW())"#,
-    )
-    .bind(esc_id)
-    .bind(s.project_id)
-    .bind(pol_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, 'Executing', 'active', 'Incident Created', 'System', NOW(), NOW())"#,
-    )
-    .bind(exec_id)
-    .bind(s.project_id)
-    .bind(pol_id)
-    .bind(priv_inc_id)
-    .execute(&pool)
-    .await?;
-    let exec_tl = insert_exec_tl(&pool, s.project_id, pol_id, esc_id, exec_id, s.user1).await?;
-    let uocl_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "UserOnCallLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'Executing', 'paging', 'Incident Created', 'System', NOW(), NOW())"#,
-    )
-    .bind(uocl_id)
-    .bind(s.project_id)
-    .bind(pol_id)
-    .bind(esc_id)
-    .bind(exec_id)
-    .bind(exec_tl)
-    .bind(s.user1)
-    .bind(priv_inc_id)
-    .execute(&pool)
-    .await?;
-
-    svc.delete_one_by_id(inc_tbl, priv_inc_id, false, &root)
-        .await?;
-    let uocl_status: Option<String> =
-        sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLog" WHERE "_id" = $1"#)
-            .bind(uocl_id)
-            .fetch_optional(&pool)
-            .await?;
-    assert!(
-        uocl_status.is_none() || uocl_status.as_deref() == Some("Completed"),
-        "uocl_status={uocl_status:?}"
-    );
 
     Ok(())
 }
@@ -3406,7 +3344,6 @@ async fn wave16_pg_triggers_lifecycle_ai_holds_backfill_handoff_reminders_and_tr
     let root = InteractionProps::root();
 
     // 1. hooks/lifecycle/mod.rs (L483-487 SLA, L512-516 want_draft, L539-543 inc reminder, L645-649 alert reminder)
-    //    + hooks/records/mod.rs (L1087-1105 cancel_active_on_call_runs_for_records Err branches)
     sqlx::query(
         r#"UPDATE "Project" SET "enableAi" = TRUE, "enableAutomaticPostmortemDraft" = TRUE WHERE "_id" = $1"#,
     )
@@ -3517,7 +3454,6 @@ async fn wave16_pg_triggers_lifecycle_ai_holds_backfill_handoff_reminders_and_tr
         .execute(&pool)
         .await?;
 
-    // hooks/records/mod.rs:1087-1105 — delete Incident with active run + UserOnCallLog while triggers fail UPDATEs!
     let pol_empty = Uuid::new_v4();
     let pol_with_rule = Uuid::new_v4();
     let rule_id = Uuid::new_v4();
@@ -3545,79 +3481,6 @@ async fn wave16_pg_triggers_lifecycle_ai_holds_backfill_handoff_reminders_and_tr
     .bind(pol_with_rule)
     .execute(&pool)
     .await?;
-
-    let inc_del1 = insert_incident_row(&pool, &s, "W16 Del1", s.inc_created, s.inc_sev_low).await?;
-    let inc_del2 = insert_incident_row(&pool, &s, "W16 Del2", s.inc_created, s.inc_sev_low).await?;
-    let del_run1 = Uuid::new_v4();
-    let del_run2 = Uuid::new_v4();
-    for (rid, iid) in [(del_run1, inc_del1), (del_run2, inc_del2)] {
-        sqlx::query(
-            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, 'Executing', 'active', 'Incident Created', 'System', NOW(), NOW())"#,
-        )
-        .bind(rid)
-        .bind(s.project_id)
-        .bind(pol_with_rule)
-        .bind(iid)
-        .execute(&pool)
-        .await?;
-        let tl = insert_exec_tl(&pool, s.project_id, pol_with_rule, rule_id, rid, s.user1).await?;
-        sqlx::query(
-            r#"INSERT INTO "UserOnCallLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'Executing', 'active', 'Incident Created', 'System', NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(s.project_id)
-        .bind(pol_with_rule)
-        .bind(rule_id)
-        .bind(rid)
-        .bind(tl)
-        .bind(s.user1)
-        .bind(iid)
-        .execute(&pool)
-        .await?;
-    }
-    let inc_table = find_table("Incident").ok_or("Incident")?;
-    sqlx::query(
-        r#"CREATE OR REPLACE FUNCTION w16_fail_cancel_run() RETURNS trigger AS $$
-           BEGIN RAISE EXCEPTION 'forced run cancel failure'; END;
-           $$ LANGUAGE plpgsql"#,
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"CREATE TRIGGER trg_w16_fail_cancel_run BEFORE UPDATE ON "OnCallDutyPolicyExecutionLog"
-           FOR EACH ROW EXECUTE FUNCTION w16_fail_cancel_run()"#,
-    )
-    .execute(&pool)
-    .await?;
-    let _ = svc
-        .delete_one_by_id(inc_table, inc_del1, false, &root)
-        .await?;
-    sqlx::query(
-        r#"DROP TRIGGER IF EXISTS trg_w16_fail_cancel_run ON "OnCallDutyPolicyExecutionLog""#,
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"CREATE OR REPLACE FUNCTION w16_fail_cancel_uocl() RETURNS trigger AS $$
-           BEGIN RAISE EXCEPTION 'forced uocl cancel failure'; END;
-           $$ LANGUAGE plpgsql"#,
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"CREATE TRIGGER trg_w16_fail_cancel_uocl BEFORE UPDATE ON "UserOnCallLog"
-           FOR EACH ROW EXECUTE FUNCTION w16_fail_cancel_uocl()"#,
-    )
-    .execute(&pool)
-    .await?;
-    let _ = svc
-        .delete_one_by_id(inc_table, inc_del2, false, &root)
-        .await?;
-    sqlx::query(r#"DROP TRIGGER IF EXISTS trg_w16_fail_cancel_uocl ON "UserOnCallLog""#)
-        .execute(&pool)
-        .await?;
 
     // 2. policy_runs/ai_holds.rs: L835-840 (missing policy Error update Err), L877-882 (no rule Error update Err),
     //    and L445-454 (ReviewAiFirstResponderHolds failed for record)!

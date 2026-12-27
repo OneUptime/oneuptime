@@ -1,7 +1,9 @@
 //! The chat message that follows an on-call run (Node's `OnCallPolicyRunMessage`): what the run
 //! came to is read and put into words here, and [`WorkspaceMessaging::draw_on_call_run`] posts it
-//! and edits it wherever it belongs.
+//! and edits it wherever it belongs. A run is deleted with its record, its message is not: what
+//! that says then is read before (`last_words`).
 
+mod last_words;
 mod reading;
 mod run;
 mod words;
@@ -11,16 +13,19 @@ use crate::pg::pg_err;
 use crate::state::DomainError;
 use async_trait::async_trait;
 use ou_db_pg::workspace_messaging::{
-    OnCallRunEnding, OnCallRunMessage, OnCallRunReader, WorkspaceMessaging,
+    OnCallRunEnding, OnCallRunMessage, OnCallRunReader, WorkspaceMessaging, WorkspaceRecord,
 };
 use ou_model_hooks::DashboardUrl;
 use parking_lot::Mutex;
-use reading::{read_run, RunReading};
+use reading::read_run;
+use run::OnCallRun;
 use sqlx::PgPool;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
+
+pub(crate) use last_words::{read_last_words, say_last_words, LastWords};
 
 /// What draws the messages of runs.
 #[derive(Clone, Default)]
@@ -40,6 +45,27 @@ impl std::fmt::Debug for RunMessageConfig {
     }
 }
 
+impl OnCallRun {
+    /// What its message says, of `record`, or once that is deleted. A run that is over is told as
+    /// `told_as` says.
+    fn message(
+        mut self,
+        record: Option<WorkspaceRecord>,
+        told_as: Option<&OnCallRunEnding>,
+    ) -> OnCallRunMessage {
+        let ending = self.keep_ending(told_as);
+        OnCallRunMessage {
+            record,
+            markdown: self.markdown(false),
+            text: self.plain_text(false),
+            markdown_where_paged: self.markdown(true),
+            text_where_paged: self.plain_text(true),
+            alarms: self.alarms(),
+            ending,
+        }
+    }
+}
+
 /// Reads one run for its message.
 struct RunReader<'a> {
     pool: &'a PgPool,
@@ -53,22 +79,12 @@ impl OnCallRunReader for RunReader<'_> {
         &self,
         told_as: Option<&OnCallRunEnding>,
     ) -> Result<Option<OnCallRunMessage>, String> {
-        let reading = read_run(self.pool, self.dashboard_url, self.run_id)
+        let reading = read_run(self.pool, self.run_id)
             .await
             .map_err(|error| error.to_string())?;
-        let Some(RunReading { mut run, record }) = reading.filter(|read| read.run.has_started)
-        else {
-            return Ok(None);
-        };
-        let ending = run.keep_ending(told_as);
-        Ok(Some(OnCallRunMessage {
-            record,
-            markdown: run.markdown(false),
-            text: run.plain_text(false),
-            markdown_where_paged: run.markdown(true),
-            text_where_paged: run.plain_text(true),
-            alarms: run.alarms(),
-            ending,
+        Ok(reading.and_then(|(rows, record)| {
+            let run = rows.to_run(self.run_id, self.dashboard_url)?;
+            run.has_started.then(|| run.message(Some(record), told_as))
         }))
     }
 }

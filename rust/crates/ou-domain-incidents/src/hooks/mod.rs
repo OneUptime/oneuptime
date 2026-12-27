@@ -22,6 +22,7 @@ mod lifecycle;
 mod monitor_holds;
 mod moved_together;
 mod oncall;
+mod paged_records;
 mod paging;
 mod policy_roles;
 mod postmortem_hooks;
@@ -435,6 +436,7 @@ pub fn register_model_hooks(
     paging::register(registry, deps)?;
     user_overrides::register(registry, deps)?;
     records::register(registry, deps)?;
+    paged_records::register(registry, deps)?;
     calendar_feeds::register(registry)?;
     external_calendars::register(registry, deps)?;
     shift_reminder_logs::register(registry)?;

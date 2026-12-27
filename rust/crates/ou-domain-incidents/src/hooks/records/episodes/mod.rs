@@ -1114,25 +1114,6 @@ impl ModelHooks for EpisodeHooks {
         }
         Ok(())
     }
-
-    async fn on_delete_success(
-        &self,
-        _ctx: HookContext<'_>,
-        _on_delete: &mut OnDelete,
-        deleted_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        if deleted_ids.is_empty() {
-            return Ok(());
-        }
-        if let Some(ref pool) = self.postgres {
-            let (run_col, noun) = match self.episode {
-                EpisodeRecord::Incident => ("triggeredByIncidentEpisodeId", "incident episode"),
-                EpisodeRecord::Alert => ("triggeredByAlertEpisodeId", "alert episode"),
-            };
-            cancel_active_on_call_runs_for_records(pool, run_col, deleted_ids, noun).await;
-        }
-        Ok(())
-    }
 }
 
 /// The "Episode Created by grouping rule" entry a grouping rule hands over with the episode it

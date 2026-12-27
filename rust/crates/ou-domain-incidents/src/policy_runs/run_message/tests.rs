@@ -6,13 +6,19 @@ use ou_notifications::{set_installation_brand, InstallationBrand};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use uuid::uuid;
+use uuid::{uuid, Uuid};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Runs, and what Node's `OnCallPolicyRunMessage` and `OnCallPolicyRunMessageView` said of each:
 /// written by running them.
 const RUNS: &str = include_str!("../../../tests/fixtures/on_call_runs.json");
+
+const RUN: Uuid = uuid!("00000000-0000-4000-8000-000000000002");
+
+fn dashboard() -> DashboardUrl {
+    DashboardUrl::new(true, "oneuptime.example.com")
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,7 +84,7 @@ fn says(mut run: OnCallRun, told_as: Option<&OnCallRunEnding>) -> Option<Says> {
 }
 
 impl Case {
-    fn read(self) -> (String, Option<OnCallRun>, Option<Says>) {
+    fn rows(self) -> (String, RunRows, Option<Says>) {
         let rows = RunRows {
             run: self.run,
             levels: self.levels,
@@ -87,9 +93,12 @@ impl Case {
             record: self.record,
             is_somebody_on_it: self.is_somebody_on_it,
         };
-        let dashboard = DashboardUrl::new(true, "oneuptime.example.com");
-        let run = rows.to_run(uuid!("00000000-0000-4000-8000-000000000002"), &dashboard);
-        (self.name, run, self.says)
+        (self.name, rows, self.says)
+    }
+
+    fn read(self) -> (String, Option<OnCallRun>, Option<Says>) {
+        let (name, rows, says) = self.rows();
+        (name, rows.to_run(RUN, &dashboard()), says)
     }
 }
 
@@ -175,5 +184,59 @@ fn a_run_that_is_over_is_told_as_it_was_first() -> TestResult {
     run.outcome_detail = Some("Resolved".to_owned());
     assert_ne!(says(run.clone(), None), node_says);
     assert_eq!(says(run, Some(&first)), node_says);
+    Ok(())
+}
+
+/// The message of a run whose record is deleted says so. It links to no page that is gone with the
+/// record and says of nobody that they are being paged now. Nobody has to take the record any more,
+/// so nothing it says is an alarm.
+#[test]
+fn a_run_says_that_its_record_was_deleted() -> TestResult {
+    let primary_stopped = "Incident INC-8 was deleted, so Primary stopped paging";
+    let primary_paged_nobody = "Incident INC-8 was deleted, so Primary did not page anyone";
+    let mut left: Vec<(&str, &str)> = vec![
+        ("the first level is paged", primary_stopped),
+        ("an earlier level reached nobody", primary_stopped),
+        ("the only level paged nobody", primary_paged_nobody),
+        ("it waits for OneUptime AI", primary_paged_nobody),
+        (
+            "a person pages a team",
+            "Alert ALR-12 was deleted, so paging stopped",
+        ),
+        (
+            "a team of observers is paged",
+            "Incident Episode IE-3 was deleted, so paging stopped: Heads up",
+        ),
+        (
+            "a workflow pages",
+            "Incident INC-8 was deleted, so workflow Page *SRE* stopped paging",
+        ),
+    ];
+    let cases: Vec<Case> = serde_json::from_str(RUNS)?;
+    for case in cases {
+        let (name, rows, _) = case.rows();
+        let Some(place) = left.iter().position(|(told, _)| *told == name) else {
+            continue;
+        };
+        let (_, text) = left.remove(place);
+        let run = rows
+            .into_run_of_deleted(RUN, &dashboard())
+            .ok_or("no run")?;
+        let told = says(run, None).ok_or("nothing is said")?;
+        assert_eq!(told.text, text, "{name}");
+        let record = text.split(" was deleted").next().unwrap_or_default();
+        let start = format!("🗑️ **{record}** was deleted, so ");
+        assert!(told.markdown.starts_with(&start), "{name}: {told:?}");
+        for gone in ["execution-logs", "See every step", "being paged now"] {
+            assert!(!told.markdown.contains(gone), "{name}: {told:?}");
+        }
+        assert_eq!(told.alarms, [], "{name}");
+        let ending = Ending {
+            outcome: "RecordDeleted".to_owned(),
+            detail: None,
+        };
+        assert_eq!(told.ending, Some(ending), "{name}");
+    }
+    assert!(left.is_empty(), "{left:?}");
     Ok(())
 }

@@ -1,6 +1,4 @@
 //! Wave 11B live PostgreSQL + mock-HTTP integration tests for `#16204`:
-//! - `hooks/records/mod.rs`: deleting an `Incident` cancels active `OnCallDutyPolicyExecutionLog`
-//!   and `UserOnCallLog` rows (`cancel_active_runs_for_deleted_records`).
 //! - `policy_runs/ai_holds.rs`: `review_ai_first_responder_holds` handing off a `Waiting` run
 //!   whose `onCallDutyPolicyId IS NULL` -> marks `status = 'Error'` with `NO_ESCALATION_RULES_MESSAGE`.
 //! - `paging_feed/runs.rs` + `paging_feed/effects.rs`: `recover_started_feed_entry_for_escalation`
@@ -29,9 +27,8 @@ use axum::http::StatusCode;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
-use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::call_transcripts::providers::TranscriptProviders;
 use ou_domain_incidents::call_transcripts::{
     CallTranscriptParts, CallTranscripts, ConnectionToken, ConnectionTokens, TokenError,
@@ -331,16 +328,14 @@ impl ConnectionTokens for SelectiveTokens {
 }
 
 // ============================================================================
-// Test 1: Incident delete cancels runs/pages, AI hold NULL policy -> Error, PagingFeed AlertEpisode/IncidentEpisode recovery + Debug, RunMessage with_fallback
+// Test 1: AI hold NULL policy -> Error, PagingFeed AlertEpisode/IncidentEpisode recovery + Debug, RunMessage with_fallback
 // ============================================================================
 #[tokio::test]
-async fn wave11_hooks_delete_cancel_ai_holds_null_policy_and_paging_feed_episodes_pg() -> TestResult
-{
+async fn wave11_ai_holds_null_policy_and_paging_feed_episodes_pg() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let s = seed(&pool).await?;
     let svc = build_hooked_service(&pool)?;
-    let root = InteractionProps::root();
     let now = Utc::now();
     let cache = LocalCacheBackend::new(1024);
 
@@ -364,78 +359,6 @@ async fn wave11_hooks_delete_cancel_ai_holds_null_policy_and_paging_feed_episode
     .bind(policy_id)
     .execute(&pool)
     .await?;
-
-    // 1. hooks/records/mod.rs (L1087-1105): delete Incident with active ExecutionLog & UserOnCallLog!
-    let inc_tbl = find_table("Incident").ok_or("Incident table missing")?;
-    let inc_res = svc
-        .create(
-            inc_tbl,
-            serde_json::from_value(json!({
-                "projectId": s.project_id,
-                "title": "To Be Deleted",
-                "currentIncidentStateId": s.inc_created,
-                "incidentSeverityId": s.inc_sev,
-            }))?,
-            &root,
-            Vec::new(),
-        )
-        .await?;
-    let del_inc_id = Uuid::parse_str(
-        inc_res
-            .record
-            .get("_id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("del inc id")?,
-    )?;
-
-    let exec_del = Uuid::new_v4();
-    let exec_tl_del = Uuid::new_v4();
-    let uocl_del = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, 'Executing', 'running', 'Incident Created', 'System', NOW(), NOW())"#,
-    )
-    .bind(exec_del)
-    .bind(s.project_id)
-    .bind(policy_id)
-    .bind(del_inc_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyExecutionLogId", "alertSentToUserId", "status", "statusMessage", "userNotificationEventType", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, $5, $6, 'Executing', 'step', 'Incident Created', 'System', NOW(), NOW())"#,
-    )
-    .bind(exec_tl_del)
-    .bind(s.project_id)
-    .bind(policy_id)
-    .bind(esc_rule_id)
-    .bind(exec_del)
-    .bind(s.user1)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserOnCallLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'Executing', 'paging', 'Incident Created', 'System', NOW(), NOW())"#,
-    )
-    .bind(uocl_del)
-    .bind(s.project_id)
-    .bind(policy_id)
-    .bind(esc_rule_id)
-    .bind(exec_del)
-    .bind(exec_tl_del)
-    .bind(s.user1)
-    .bind(del_inc_id)
-    .execute(&pool)
-    .await?;
-
-    svc.delete_one_by_id(inc_tbl, del_inc_id, false, &root)
-        .await?;
-    let uocl_st: Option<String> =
-        sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLog" WHERE "_id" = $1"#)
-            .bind(uocl_del)
-            .fetch_optional(&pool)
-            .await?;
-    assert!(uocl_st.is_none() || uocl_st.as_deref() == Some("Completed"));
 
     // 2. policy_runs/ai_holds.rs (L817-840): Waiting run with aiHoldOutcome='Holding' & onCallDutyPolicyId=NULL!
     let ai_inc = Uuid::new_v4();

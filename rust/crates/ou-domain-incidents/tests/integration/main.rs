@@ -33,6 +33,7 @@ mod cut_monitors_pg;
 mod dashboard_feeds_notes_deletes_pg;
 mod data_alerts_pg;
 mod declared_from_alerts_pg;
+mod deleted_while_paged_pg;
 mod epic_14394_oncall_regressions;
 mod episode_bulk_add_and_create_with_members_pg;
 mod episode_memberships_pg;

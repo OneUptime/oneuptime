@@ -392,13 +392,16 @@ impl OnCallRun {
         if self.is_direct() && self.outcome == RunOutcome::NobodyReached {
             parts.push(Words::said(WHEN_NOBODY_WAS_REACHED, &[]));
         }
-        parts.push(Words::said(
-            "[See every step in {}]({})",
-            &[
-                &Words::text(installation_brand().name()),
-                &Words::text(&self.url),
-            ],
-        ));
+        // The page that lists them is deleted with the record.
+        if self.outcome != RunOutcome::RecordDeleted {
+            parts.push(Words::said(
+                "[See every step in {}]({})",
+                &[
+                    &Words::text(installation_brand().name()),
+                    &Words::text(&self.url),
+                ],
+            ));
+        }
         Words::joined(&parts, "\n\n").into_markdown()
     }
 
@@ -475,6 +478,10 @@ impl OnCallRun {
     }
 
     fn record(&self) -> Words {
+        if self.outcome == RunOutcome::RecordDeleted {
+            // It has no page any more.
+            return Words::bold(&self.record_label);
+        }
         Words::link(&self.record_label, &self.record_url)
     }
 
@@ -545,6 +552,14 @@ impl OnCallRun {
                 )
                 .with_plain(self.stopped_paging(who, record)),
             },
+            RunOutcome::RecordDeleted => Headline::same(
+                "🗑️",
+                if self.paged.is_empty() && !self.is_of_person() {
+                    Words::said("{} was deleted, so {} did not page anyone", &[record, by])
+                } else {
+                    Words::said("{} was deleted, {}", &[record, so_stopped])
+                },
+            ),
             RunOutcome::PolicyArchived => Headline::same(
                 "⏹️",
                 Words::said(
@@ -795,12 +810,15 @@ impl OnCallRun {
             .collect()
     }
 
-    /// The first level that reached nobody, while nobody is on the record.
+    /// The first level that reached nobody, while somebody has to take the record.
     fn level_alarm(&self) -> Option<OnCallRunAlarm> {
         let (SkippedLevel { level, moved_on_to }, why) = self.level_without_reach.as_ref()?;
         if matches!(
             self.outcome,
-            RunOutcome::Acknowledged | RunOutcome::RecordHandled | RunOutcome::HandledWhileWaiting
+            RunOutcome::Acknowledged
+                | RunOutcome::RecordHandled
+                | RunOutcome::HandledWhileWaiting
+                | RunOutcome::RecordDeleted
         ) {
             return None;
         }
