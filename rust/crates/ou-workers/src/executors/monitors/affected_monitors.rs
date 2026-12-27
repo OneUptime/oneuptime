@@ -78,7 +78,8 @@ pub(super) struct NotedAs {
 
 /// Those of `monitor_ids` of which it is so by now that nothing checks them, where `probe` is
 /// disconnected, or that something does, where it is connected: a monitor may have been changed
-/// since.
+/// since. Monitors that are archived, turned off or paused are left out: no probe would check them
+/// either way (#20900).
 pub(super) async fn monitors_that_say_so(
     pool: &PgPool,
     probe: &ProbeFlipCandidate,
@@ -87,6 +88,10 @@ pub(super) async fn monitors_that_say_so(
     sqlx::query_scalar(
         r#"SELECT "_id" FROM "Monitor"
            WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
+             AND NOT COALESCE("isArchived", false)
+             AND NOT COALESCE("disableActiveMonitoring", false)
+             AND NOT COALESCE("disableActiveMonitoringBecauseOfManualIncident", false)
+             AND NOT COALESCE("disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", false)
              AND NOT COALESCE("isNoProbeEnabledOnThisMonitor", false)
              AND COALESCE("isAllProbesDisconnectedFromThisMonitor", false) = $2"#,
     )
