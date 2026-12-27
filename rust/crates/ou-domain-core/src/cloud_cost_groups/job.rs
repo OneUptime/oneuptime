@@ -2,13 +2,15 @@
 //! cost view made per tag value or per owner team gets the groups it is missing - a group for
 //! each new value its tag carries in the costs, or for each team that has come to own cloud
 //! resources. A view is given its groups when it is saved too: that run, queued by the view's
-//! hook, names the view and makes only its groups.
+//! hook, names the view and makes only its groups. Neither makes one again that a person deleted.
 //!
 //! No view is started once the run's time limit has passed, and the next run starts with the
 //! views this one did not reach (`JobRotation`). A view whose groups cannot be made does not
 //! stop the others; the run then fails, naming it, and the next run tries it again.
 
-use super::sync::{is_tag_view_due, read_costs_read_at, read_made_views, GroupMaker};
+use super::sync::{
+    is_tag_view_due, read_costs_read_at, read_made_views, DeletedGroups, GroupMaker,
+};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -50,7 +52,8 @@ impl DomainJobExecutor for MakeGroupsExecutor {
             Utc::now(),
         );
         if let Some(view_id) = queued_view(&ctx.payload) {
-            let made = maker.make_for_view(view_id).await.map_err(|error| {
+            let made = maker.make_for_view(view_id, DeletedGroups::StayAway).await;
+            let made = made.map_err(|error| {
                 HandlerError::Failed(format!(
                     "Cost view {view_id}'s groups could not be made after it was saved: {error}"
                 ))
@@ -113,7 +116,7 @@ async fn make_all(
         if !rotation.begin(key, &ctx.deadline).await {
             break;
         }
-        match maker.make_for_view(view.id).await {
+        match maker.make_for_view(view.id, DeletedGroups::StayAway).await {
             Ok(groups) => made += groups,
             Err(error) => {
                 tracing::error!("Cost view {}'s groups could not be made: {error}", view.id);

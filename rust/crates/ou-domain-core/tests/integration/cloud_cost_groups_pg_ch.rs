@@ -635,6 +635,72 @@ async fn a_changed_view_has_the_groups_of_what_it_names_now() -> TestResult {
     Ok(())
 }
 
+/// Deletes the group of a view that is called `name`.
+async fn delete_group(
+    pool: &PgPool,
+    service: &Arc<PgService>,
+    view: Uuid,
+    name: &str,
+) -> TestResult {
+    let id: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "CloudCostGroup" WHERE "cloudCostViewId" = $1 AND "name" = $2"#,
+    )
+    .bind(view)
+    .bind(name)
+    .fetch_one(pool)
+    .await?;
+    let table = find_table("CloudCostGroup").ok_or("CloudCostGroup is a table")?;
+    let root = InteractionProps::root();
+    service.delete_one_by_id(table, id, false, &root).await?;
+    Ok(())
+}
+
+/// A group OneUptime made that a person deletes stays deleted, through the hourly run and a save
+/// of its view, while a new value gets its group (#20683).
+#[tokio::test]
+async fn a_made_group_that_a_person_deletes_is_not_made_again() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = seed_project(&pool).await?;
+    let service = hooked(&pool)?;
+    let costs = [
+        ("USD", json!({"team": "Core"}), 40.0),
+        ("USD", json!({"team": "payments"}), 10.0),
+    ];
+    insert_costs(&clickhouse, project, &costs).await?;
+    let view = create(
+        &service,
+        "CloudCostView",
+        json!({"projectId": project.to_string(), "name": "By team",
+            "grouping": "TagValue", "tagKey": "team"}),
+        &InteractionProps::root(),
+    )
+    .await?;
+    assert_eq!(make_groups(&pool, &service, &clickhouse, view).await?, 2);
+
+    delete_group(&pool, &service, view, "Core").await?;
+    let new_value = [("USD", json!({"team": "data"}), 5.0)];
+    insert_costs(&clickhouse, project, &new_value).await?;
+    let same = json!({"name": "By team, still", "grouping": "TagValue", "tagKey": "team"});
+    assert_eq!(
+        save_view(&pool, &service, &clickhouse, view, same).await?,
+        1
+    );
+    assert_eq!(names_of(&pool, view).await?, ["payments", "data"]);
+
+    // The hourly run reads the values again, as after a read of the costs.
+    sqlx::query(r#"UPDATE "CloudCostView" SET "groupsMadeAt" = NULL"#)
+        .execute(&pool)
+        .await?;
+    let made = run(&pool, &service, &clickhouse, json!({}))
+        .await?
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(made.records_processed, 0, "{}", made.summary);
+    assert_eq!(names_of(&pool, view).await?, ["payments", "data"]);
+    Ok(())
+}
+
 /// A group OneUptime made that was changed since, or that something names, is not taken away
 /// without a word: the change of the view that would do it is refused, naming the group, and
 /// nothing is saved. Once nothing names it any more, the view is changed.
@@ -865,6 +931,10 @@ async fn the_button_makes_a_views_groups_for_whoever_may_create_one() -> TestRes
     assert_eq!(groups_of(&pool, view).await?[0]["name"], "R&D");
     let (status, made) = ask(view.to_string(), owner.clone()).await?;
     assert_eq!((status, made), (StatusCode::OK, json!({"made": 0})));
+    // One that a person deleted is made again, as the button is pressed for the missing ones.
+    delete_group(&pool, &service, view, "R&D").await?;
+    let (status, made) = ask(view.to_string(), owner.clone()).await?;
+    assert_eq!((status, made), (StatusCode::OK, json!({"made": 1})));
 
     let (status, gone) = ask(Uuid::new_v4().to_string(), owner).await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
