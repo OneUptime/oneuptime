@@ -342,9 +342,6 @@ pub const DATA_MIGRATIONS_RUN_BY_THIS_RELEASE: &[&str] = &[
     "AddAuditLogMcpClientColumns",
 ];
 
-/// Records how far an interrupted application got; dropped once it is done.
-pub const PROGRESS_TABLE: &str = "ou_baseline_progress";
-
 /// Statements applied per transaction: few enough locks for a Postgres with
 /// the default lock table, shared by many sessions.
 pub const DEFAULT_CHUNK_STATEMENTS: usize = 64;

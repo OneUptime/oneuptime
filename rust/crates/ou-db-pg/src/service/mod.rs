@@ -68,11 +68,12 @@ mod workflow_changes;
 mod write;
 
 pub use aggregate::{AggregateBy, NamedSql};
+#[cfg(any(test, feature = "testkit"))]
+pub use emitters::NoopPgHooks;
 pub use emitters::{
-    can_emit_workflow_for_record, AuditEmitter, AuditEvent, AuditUpdate, ModelEventEmitters,
-    NoopPgHooks, PgHooks, PubSubRealtimeEmitter, RealtimeEvent, RealtimeEventEmitter,
-    RealtimeWriteDecision, SignInSettingsClearedAudit, ToldChange, WorkflowTriggerEmitter,
-    WorkflowTriggerEvent,
+    AuditEmitter, AuditEvent, AuditUpdate, ModelEventEmitters, PgHooks, RealtimeEvent,
+    RealtimeEventEmitter, RealtimeWriteDecision, SignInSettingsClearedAudit, ToldChange,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use emitters::{RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter};
@@ -631,6 +632,7 @@ impl PgService {
     }
 
     /// Accessor to the `ReadReplicaRouter`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn replica_router(&self) -> &ReadReplicaRouter {
         &self.config.replica_router
     }

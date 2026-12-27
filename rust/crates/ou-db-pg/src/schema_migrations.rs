@@ -297,6 +297,7 @@ pub type SendFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Brings the database to this release's schema: the embedded baseline,
 /// then `migrations`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn run_schema_migrations<'a>(
     pool: &'a PgPool,
     migrations: &'a [SqlMigration],

@@ -56,7 +56,7 @@ use uuid::Uuid;
 
 use crate::ai_run_privacy;
 use crate::deleted_resource_limits::{self, has_telemetry, SetApartKinds};
-use crate::hooks::{CountBy, FindBy};
+use crate::hooks::FindBy;
 use crate::labelled_references::labelled_references;
 use crate::metadata::{
     find_column, find_table, operational_wildcard_for, OwnerTableEntry, OwnerTableRegistry,
@@ -458,11 +458,6 @@ impl ReadAudience {
             && is_read_with_any_of(table, &self.labelled_permissions)
     }
 
-    /// Whether some reader of the kind reads it only by owner or label (`isNarrowed`).
-    pub fn is_narrowed(&self, table: &PgTableDescriptor) -> bool {
-        self.is_narrowed_by_owners(table) || self.is_narrowed_by_labels(table)
-    }
-
     /// Whether an owner sets a record of the kind apart from somebody who reads it `through`
     /// another record, or as itself.
     fn is_set_apart_by_owners(&self, table: &PgTableDescriptor, through: NarrowedThrough) -> bool {
@@ -715,11 +710,6 @@ impl ReadAudience {
     /// A read for the audience of the rows `query` matches (`findBy` with `getReadProps`).
     pub fn find_by(&self, query: Map<String, Value>) -> FindBy {
         FindBy::new(query, self.read_props())
-    }
-
-    /// A count for the audience of the rows `query` matches.
-    pub fn count_by(&self, query: Map<String, Value>) -> CountBy {
-        CountBy::new(query, self.read_props())
     }
 }
 
@@ -1044,7 +1034,6 @@ mod tests {
         assert!(props.is_root);
         assert_eq!(props.tenant_id, Some(project().to_string()));
         assert_eq!(props.audience(), Some(&audience));
-        assert_eq!(audience.count_by(Map::new()).props, props);
         assert!(!props.reads_everything());
 
         let read = DatabaseRequestType::Read;

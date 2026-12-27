@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
 # MySQL's driver beside PostgreSQL's. Without TLS, MySQL's default login needs `mysql-rsa`: the
 # driver only encrypts with the server's public key, so RUSTSEC-2023-0071 (private keys) is not ours.
 mysql = ["sqlx-driver/mysql", "sqlx-driver/mysql-rsa"]
@@ -25,6 +27,7 @@ url.workspace = true
 [dev-dependencies]
 # A certificate authority of a test's own.
 ou-http-kit = { workspace = true, features = ["testing"] }
+ou-sqlx = { path = ".", features = ["testkit"] }
 ou-testkit.workspace = true
 
 [[test]]

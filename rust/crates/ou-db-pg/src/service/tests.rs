@@ -14,7 +14,6 @@ use crate::read_replica::ReplicaReads;
 use crate::record_memory::RecordMemory;
 use crate::record_privacy::private_parent_write_reason;
 use async_trait::async_trait;
-use ou_cache::{LocalCacheBackend, PubSubBackend};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -757,11 +756,7 @@ async fn full_pg_service_crud_hooks_crypto_slug_m2m_list_changes_move_and_emitte
     let exec = Arc::new(InMemoryPgExecutor::new());
     let audit = Arc::new(RecordingAuditEmitter::new_default());
     let wf = Arc::new(RecordingWorkflowEmitter::new_default());
-    let cache = Arc::new(LocalCacheBackend::new(100));
-    let mut rt_rx = cache
-        .subscribe(&PubSubRealtimeEmitter::channel_for(Some(P1), "Incident"))
-        .await?;
-    let rt = Arc::new(PubSubRealtimeEmitter::new(cache));
+    let rt = Arc::new(RecordingRealtimeEmitter::default());
 
     let replica_router = ReadReplicaRouter::new(true).with_window(Duration::from_millis(20));
 
@@ -772,7 +767,7 @@ async fn full_pg_service_crud_hooks_crypto_slug_m2m_list_changes_move_and_emitte
         replica_router: Arc::new(replica_router),
         audit_emitter: Some(audit.clone()),
         workflow_emitter: Some(wf.clone()),
-        realtime_emitter: Some(rt),
+        realtime_emitter: Some(rt.clone()),
         hooks: PgHookRegistry::default(),
     };
     let mut service = PgService::new(exec.clone(), config);
@@ -840,11 +835,18 @@ async fn full_pg_service_crud_hooks_crypto_slug_m2m_list_changes_move_and_emitte
     assert_eq!(hooks.after_create.load(Ordering::SeqCst), 1);
     assert_eq!(audit.events().len(), 1);
     assert_eq!(wf.events().len(), 1);
-    let rt_msg = tokio::time::timeout(Duration::from_secs(1), rt_rx.recv()).await?;
-    assert!(rt_msg.is_some_and(|m| m.contains(&inc_id.to_string())));
+    assert_eq!(
+        rt.events(),
+        vec![RealtimeEvent {
+            table_name: "Incident".to_string(),
+            event_type: "create".to_string(),
+            record_id: inc_id.to_string(),
+            tenant_id: Some(P1.to_string()),
+        }]
+    );
 
     // 3. Private-capable models report workflow events to the emitter so the emitter decides
-    //    privacy fail-closed from Postgres (#14145); `can_emit_workflow_for_record` still fails closed.
+    //    privacy fail-closed from Postgres (#14145).
     let priv_inc = service
         .create(
             incident,
@@ -856,7 +858,6 @@ async fn full_pg_service_crud_hooks_crypto_slug_m2m_list_changes_move_and_emitte
             vec![],
         )
         .await?;
-    assert!(!can_emit_workflow_for_record(incident, &priv_inc.record));
     assert_eq!(
         wf.events().len(),
         2,
@@ -873,7 +874,6 @@ async fn full_pg_service_crud_hooks_crypto_slug_m2m_list_changes_move_and_emitte
             vec![],
         )
         .await?;
-    assert!(!can_emit_workflow_for_record(incident, &unmarked.record));
     assert_eq!(
         wf.events().len(),
         3,
@@ -2477,13 +2477,10 @@ async fn a_record_its_create_success_hook_fails_on_is_kept_and_heard_of(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let exec = Arc::new(InMemoryPgExecutor::new());
     let wf = Arc::new(RecordingWorkflowEmitter::new_default());
-    let cache = Arc::new(LocalCacheBackend::new(10));
-    let mut heard = cache
-        .subscribe(&PubSubRealtimeEmitter::channel_for(Some(P1), "Monitor"))
-        .await?;
+    let rt = Arc::new(RecordingRealtimeEmitter::default());
     let config = PgServiceConfig {
         workflow_emitter: Some(wf.clone()),
-        realtime_emitter: Some(Arc::new(PubSubRealtimeEmitter::new(cache))),
+        realtime_emitter: Some(rt.clone()),
         ..PgServiceConfig::default()
     };
     let mut service = PgService::new(exec.clone(), config);
@@ -2500,8 +2497,8 @@ async fn a_record_its_create_success_hook_fails_on_is_kept_and_heard_of(
     let rows = exec.all_rows("Monitor");
     assert_eq!(rows.len(), 1);
     assert!(wf.events().is_empty());
-    let message = tokio::time::timeout(Duration::from_secs(1), heard.recv()).await?;
-    assert!(message.is_some_and(|m| m.contains("create")));
+    let heard: Vec<String> = rt.events().into_iter().map(|e| e.event_type).collect();
+    assert_eq!(heard, ["create"]);
 
     // One that OneUptime wrote itself goes the same way.
     let kept = extract_uuid(&rows[0]["_id"])?;
@@ -2512,8 +2509,8 @@ async fn a_record_its_create_success_hook_fails_on_is_kept_and_heard_of(
         Some(DbError::BadData("refused once written".to_string()))
     );
     assert!(wf.events().is_empty());
-    let message = tokio::time::timeout(Duration::from_secs(1), heard.recv()).await?;
-    assert!(message.is_some_and(|m| m.contains("create")));
+    let heard: Vec<String> = rt.events().into_iter().map(|e| e.event_type).collect();
+    assert_eq!(heard, ["create", "create"]);
     Ok(())
 }
 

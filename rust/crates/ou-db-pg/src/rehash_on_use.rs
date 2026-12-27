@@ -71,6 +71,7 @@ impl RehashOnUse {
     }
 
     /// This one, reading the time it remembers credentials by from `now_ms`.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_clock(mut self, now_ms: NowMs) -> Self {
         self.now_ms = now_ms;
@@ -79,6 +80,7 @@ impl RehashOnUse {
 
     /// The secret `ENCRYPTION_SECRET` was before it was rotated, while it is
     /// (`getPreviousSecret`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn previous_secret(&self) -> Option<&str> {
         self.previous_secret.as_deref()
     }

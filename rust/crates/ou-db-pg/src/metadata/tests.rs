@@ -152,7 +152,13 @@ fn metadata_registries_cover_real_schema_ir_tables() -> Result<(), Box<dyn std::
 
     // List order registry (5 numbered + 40 @ListOrderColumn = 45)
     assert_eq!(LIST_ORDER_SPECS.len(), 45);
-    assert_eq!(NUMBERED_LIST_TABLES.len(), 5);
+    assert_eq!(
+        LIST_ORDER_SPECS
+            .iter()
+            .filter(|spec| spec.is_numbered_list)
+            .count(),
+        5
+    );
     let esc = list_order_spec("OnCallDutyPolicyEscalationRule").ok_or("esc")?;
     assert!(esc.is_numbered_list);
     assert_eq!(esc.column, "order");

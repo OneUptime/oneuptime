@@ -83,6 +83,7 @@ ou-testkit.workspace = true
 ou-workers = { workspace = true, features = ["testkit"] }
 rcgen.workspace = true
 rustls.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 tower.workspace = true

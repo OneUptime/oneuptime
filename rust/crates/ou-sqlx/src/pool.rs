@@ -56,11 +56,13 @@ impl PgPool {
     }
 
     /// A pool with sqlx's own settings, which opens its connections when they are needed.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn connect_lazy(url: &str) -> Result<Self, Error> {
         PgPoolOptions::new().connect_lazy(url)
     }
 
     /// The same, opened with `options`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn connect_lazy_with(options: PgConnectOptions) -> Self {
         PgPoolOptions::new().connect_lazy_with(options)
     }
@@ -257,6 +259,7 @@ impl PgPoolOptions {
     }
 
     /// What is done with each new connection.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn after_connect<F>(mut self, callback: F) -> Self
     where
         for<'c> F: Fn(
@@ -305,6 +308,7 @@ impl PgPoolOptions {
     }
 
     /// The pool on the database `url` names, which opens its connections when they are needed.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn connect_lazy(self, url: &str) -> Result<PgPool, Error> {
         Ok(self.connect_lazy_with(url.parse()?))
     }

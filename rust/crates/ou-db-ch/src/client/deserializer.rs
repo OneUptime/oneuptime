@@ -42,26 +42,6 @@ where
     }
 }
 
-/// Serde helper that accepts either a JSON number or a quoted decimal string as `i64`
-/// (ClickHouse versions prior to 25.8 quote `Int64` in `JSONEachRow` by default).
-pub fn de_i64_from_str_or_num<'de, D>(deserializer: D) -> Result<i64, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum StrOrI64 {
-        Num(i64),
-        Unsigned(u64),
-        Str(String),
-    }
-    match StrOrI64::deserialize(deserializer)? {
-        StrOrI64::Num(n) => Ok(n),
-        StrOrI64::Unsigned(n) => i64::try_from(n).map_err(de::Error::custom),
-        StrOrI64::Str(s) => s.trim().parse::<i64>().map_err(de::Error::custom),
-    }
-}
-
 /// Deserializer wrapper over `&serde_json::Value` that transparently parses
 /// ClickHouse-quoted integer strings (e.g. `"12345"`) when the Rust target type
 /// expects a numeric primitive, while leaving `String` and `Value` fields untouched.
@@ -465,6 +445,26 @@ mod tests {
     use serde::de::IgnoredAny;
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    /// Serde helper that accepts either a JSON number or a quoted decimal string as `i64`
+    /// (ClickHouse versions prior to 25.8 quote `Int64` in `JSONEachRow` by default).
+    fn de_i64_from_str_or_num<'de, D>(deserializer: D) -> Result<i64, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum StrOrI64 {
+            Num(i64),
+            Unsigned(u64),
+            Str(String),
+        }
+        match StrOrI64::deserialize(deserializer)? {
+            StrOrI64::Num(n) => Ok(n),
+            StrOrI64::Unsigned(n) => i64::try_from(n).map_err(de::Error::custom),
+            StrOrI64::Str(s) => s.trim().parse::<i64>().map_err(de::Error::custom),
+        }
+    }
 
     #[derive(Debug, Deserialize, PartialEq)]
     struct NumAdapters {

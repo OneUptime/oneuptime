@@ -4,7 +4,6 @@
 
 use crate::client::{ClickHouseClient, ClickHouseError};
 use crate::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
-use crate::wal::{IngestBuffer, WalRecord};
 use chrono::{DateTime, Duration, Utc};
 use ou_config::js::trim as js_trim;
 use ou_js_values::date as js_date;
@@ -949,40 +948,10 @@ pub async fn write_change_event_to_clickhouse(
     Ok(row)
 }
 
-/// Serializes and appends one `ChangeEventV1` row into an [`IngestBuffer`].
-pub async fn append_change_event_to_buffer(
-    buffer: &dyn IngestBuffer,
-    project_id: &str,
-    entry: &ParsedChangeEventEntry,
-    entity: Option<&ChangeEventEntityRef>,
-    retention_days: i64,
-    system_attributes: Option<&BTreeMap<String, String>>,
-) -> Result<Value, ClickHouseError> {
-    let row = build_change_event_db_row(
-        entry,
-        project_id,
-        entity,
-        retention_days,
-        system_attributes,
-        Utc::now(),
-    );
-    let mut payload =
-        serde_json::to_vec(&row).map_err(|err| ClickHouseError::Protocol(err.to_string()))?;
-    payload.push(b'\n');
-    buffer
-        .append(&WalRecord {
-            table: "ChangeEventV1".to_string(),
-            payload,
-        })
-        .await?;
-    Ok(row)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::ClickHouseConfig;
-    use crate::wal::{LocalDiskWal, WalConfig};
     use parking_lot::Mutex;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1486,21 +1455,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_and_buffer_change_events_serialize_ndjson_rows(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_change_event_is_written_as_one_row() -> Result<(), Box<dyn std::error::Error>> {
         let parsed = entry(json!({"title": "Deploy v9"})).ok_or("parsed entry")?;
 
-        // Test append_change_event_to_buffer via LocalDiskWal.
-        let dir = tempfile::tempdir()?;
-        let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
-        let buffered =
-            append_change_event_to_buffer(&wal, "proj-wal", &parsed, None, 30, None).await?;
-        assert_eq!(buffered["projectId"], "proj-wal");
-        let records = wal.read_all_sync()?;
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].1.table, "ChangeEventV1");
-
-        // Test write_change_event_to_clickhouse against mock HTTP server.
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));

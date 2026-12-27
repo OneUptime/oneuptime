@@ -408,21 +408,6 @@ fn matches_prefilter_group(lower: &str) -> bool {
         .any(|(req, any_of)| lower.contains(req) && any_of.iter().any(|w| lower.contains(w)))
 }
 
-/// Returns `true` when `text` is a keyed (`[HASHED:<16 hex>]`) or legacy
-/// (`[HASHED:<8 hex>]`) scrub hash token.
-pub fn is_scrub_hash_token(text: &str) -> bool {
-    let Some(inner) = text
-        .strip_prefix("[HASHED:")
-        .and_then(|rest| rest.strip_suffix(']'))
-    else {
-        return false;
-    };
-    (inner.len() == 16 || inner.len() == 8)
-        && inner
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// Returns `true` when `text` contains a current 16-hex scrub hash token
 /// (`[HASHED:<16 lowercase hex>]`) anywhere within it.
 pub fn holds_scrub_hash_token(text: &str) -> bool {
@@ -616,6 +601,7 @@ impl Statement {
 
     /// Configures a custom length of the pieces long parameters are sent in (primarily for
     /// unit testing them).
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_max_hex_len(mut self, max_hex_len: usize) -> Self {
         self.max_hex_len = max_hex_len.max(2);
         self

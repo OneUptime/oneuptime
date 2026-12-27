@@ -31,8 +31,6 @@ pub use validate::{
     validate_document_or_err, SchemaValidationIssue, SchemaValidationReport,
 };
 
-use serde::Serialize;
-
 /// A permission identifier paired with its `PermissionHelper` human-readable title.
 pub type TitledPermission = (&'static str, &'static str);
 
@@ -419,11 +417,6 @@ impl PgTableDescriptor {
         &PG_RELATIONS[self.relations_start..self.relations_start + self.relations_len]
     }
 
-    /// All indexes declared on this table.
-    pub fn indexes(&self) -> &'static [PgIndexDescriptor] {
-        &PG_INDEXES[self.indexes_start..self.indexes_start + self.indexes_len]
-    }
-
     /// The names of every column and relation, in the order the model declares them, the
     /// base model's first (the Schema IR's `fieldOrder`; name order, columns then
     /// relations, where it records none).
@@ -652,11 +645,6 @@ impl ChTableDescriptor {
         STRING_LISTS[self.projections_id as usize]
     }
 
-    /// Materialized view names defined on this table.
-    pub fn materialized_views(&self) -> &'static [&'static str] {
-        STRING_LISTS[self.materialized_views_id as usize]
-    }
-
     /// Table-level create permissions: the model's `accessControl.create`, empty for a model that
     /// gives no `accessControl` (AnalyticsBaseModel reads a missing list as nobody's).
     pub fn create_permissions(&self) -> &'static [&'static str] {
@@ -679,28 +667,6 @@ impl ChTableDescriptor {
     }
 }
 
-/// Summary statistics of the compiled Schema-IR registry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SchemaSummary {
-    /// Schema-IR format version.
-    pub schema_version: u32,
-    /// Deterministic SHA-256 hash of the extracted model set.
-    pub sha256: &'static str,
-    /// Total PostgreSQL models.
-    pub postgres_table_count: usize,
-    /// Total PostgreSQL columns across all tables.
-    pub postgres_column_count: usize,
-    /// Total PostgreSQL relations across all tables.
-    pub postgres_relation_count: usize,
-    /// Total PostgreSQL indexes across all tables.
-    pub postgres_index_count: usize,
-    /// Total ClickHouse models (exported + internal).
-    pub clickhouse_table_count: usize,
-    /// Exported ClickHouse models in `AnalyticsModels/Index.ts`.
-    pub clickhouse_exported_count: usize,
-}
-
 include!(concat!(env!("OUT_DIR"), "/generated_schema.rs"));
 
 /// Returns all compiled PostgreSQL table descriptors (sorted by `table_name`).
@@ -716,14 +682,6 @@ pub fn find_pg_table(table_name: &str) -> Option<&'static PgTableDescriptor> {
         .map(|idx| &PG_TABLES[idx])
 }
 
-/// Looks up a PostgreSQL table descriptor by `@CrudApiEndpoint` path in O(log N) time.
-pub fn find_pg_table_by_crud_path(crud_path: &str) -> Option<&'static PgTableDescriptor> {
-    PG_CRUD_INDEX
-        .binary_search_by_key(&crud_path, |&(p, _)| p)
-        .ok()
-        .map(|idx| &PG_TABLES[PG_CRUD_INDEX[idx].1])
-}
-
 /// Returns all compiled ClickHouse table descriptors (sorted by `table_name`).
 pub fn ch_tables() -> &'static [ChTableDescriptor] {
     CH_TABLES
@@ -735,14 +693,6 @@ pub fn find_ch_table(table_name: &str) -> Option<&'static ChTableDescriptor> {
         .binary_search_by_key(&table_name, |t| t.table_name)
         .ok()
         .map(|idx| &CH_TABLES[idx])
-}
-
-/// Looks up a ClickHouse table descriptor by CRUD API path in O(log N) time.
-pub fn find_ch_table_by_crud_path(crud_path: &str) -> Option<&'static ChTableDescriptor> {
-    CH_CRUD_INDEX
-        .binary_search_by_key(&crud_path, |&(p, _)| p)
-        .ok()
-        .map(|idx| &CH_TABLES[CH_CRUD_INDEX[idx].1])
 }
 
 /// Returns all `PermissionHelper` `(permission_key, title)` entries sorted by key.
@@ -983,53 +933,48 @@ pub fn pg_fields_required_on_create(table: &PgTableDescriptor) -> Vec<&'static s
     required
 }
 
-/// Returns summary counts and fingerprint of the compiled schema metadata.
-pub fn schema_summary() -> SchemaSummary {
-    SchemaSummary {
-        schema_version: SCHEMA_IR_VERSION,
-        sha256: SCHEMA_IR_SHA256,
-        postgres_table_count: PG_TABLES.len(),
-        postgres_column_count: PG_COLUMNS.len(),
-        postgres_relation_count: PG_RELATIONS.len(),
-        postgres_index_count: PG_INDEXES.len(),
-        clickhouse_table_count: CH_TABLES.len(),
-        clickhouse_exported_count: CH_TABLES.iter().filter(|t| t.is_exported).count(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::{BTreeMap, HashMap};
 
-    #[test]
-    fn summary_counts_every_postgres_and_clickhouse_model() {
-        let summary = schema_summary();
-        assert_eq!(summary.schema_version, 1);
-        assert_eq!(summary.sha256.len(), 64);
-        assert!(summary.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert!(summary.postgres_table_count >= 705);
-        assert!(summary.postgres_column_count > 10_000);
-        assert!(summary.postgres_relation_count > 2_000);
-        assert!(summary.postgres_index_count > 2_000);
-        assert!(summary.clickhouse_table_count >= 35);
-        assert!(summary.clickhouse_exported_count >= 30);
-        assert!(summary.clickhouse_exported_count < summary.clickhouse_table_count);
+    impl PgTableDescriptor {
+        /// All indexes declared on this table.
+        fn indexes(&self) -> &'static [PgIndexDescriptor] {
+            &PG_INDEXES[self.indexes_start..self.indexes_start + self.indexes_len]
+        }
+    }
 
-        assert_eq!(pg_tables().len(), summary.postgres_table_count);
-        assert_eq!(ch_tables().len(), summary.clickhouse_table_count);
+    impl ChTableDescriptor {
+        /// Materialized view names defined on this table.
+        fn materialized_views(&self) -> &'static [&'static str] {
+            STRING_LISTS[self.materialized_views_id as usize]
+        }
     }
 
     #[test]
-    fn postgres_tables_are_found_by_name_and_crud_path() -> Result<(), Box<dyn std::error::Error>> {
+    fn every_postgres_and_clickhouse_model_is_compiled_in() {
+        assert_eq!(SCHEMA_IR_VERSION, 1);
+        assert_eq!(SCHEMA_IR_SHA256.len(), 64);
+        assert!(SCHEMA_IR_SHA256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(pg_tables().len() >= 705);
+        assert!(PG_COLUMNS.len() > 10_000);
+        assert!(PG_RELATIONS.len() > 2_000);
+        assert!(PG_INDEXES.len() > 2_000);
+        assert!(ch_tables().len() >= 35);
+        let exported = ch_tables().iter().filter(|table| table.is_exported).count();
+        assert!(exported >= 30);
+        assert!(exported < ch_tables().len());
+    }
+
+    #[test]
+    fn postgres_tables_are_found_by_name() -> Result<(), Box<dyn std::error::Error>> {
         let project = find_pg_table("Project").ok_or("missing Project")?;
         assert_eq!(project.crud_api_path, Some("/project"));
         assert_eq!(project.tenant_column, Some("_id"));
         assert!(project.allow_access_if_subscription_is_unpaid);
         assert!(project.is_multi_tenant_query_allowed);
-        assert_eq!(find_pg_table_by_crud_path("/project"), Some(project));
         assert!(find_pg_table("NoSuchTable").is_none());
-        assert!(find_pg_table_by_crud_path("/no-such-path").is_none());
 
         let monitor = find_pg_table("Monitor").ok_or("missing Monitor")?;
         assert_eq!(monitor.crud_api_path, Some("/monitor"));
@@ -1213,8 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn clickhouse_tables_are_found_by_name_and_crud_path() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn clickhouse_tables_are_found_by_name() -> Result<(), Box<dyn std::error::Error>> {
         let logs = find_ch_table("LogItemV3").ok_or("missing LogItemV3")?;
         assert_eq!(logs.table_engine, "MergeTree");
         assert_eq!(logs.crud_api_path, Some("/logs"));
@@ -1225,9 +1169,7 @@ mod tests {
         assert!(!logs.sort_keys().is_empty());
         assert!(!logs.projections().is_empty());
         assert!(logs.materialized_views().is_empty());
-        assert_eq!(find_ch_table_by_crud_path("/logs"), Some(logs));
         assert!(find_ch_table("MissingChTable").is_none());
-        assert!(find_ch_table_by_crud_path("/missing-ch").is_none());
 
         let body_col = logs.find_column("body").ok_or("missing LogItemV3.body")?;
         assert_eq!(body_col.clickhouse_type, "Nullable(String)");

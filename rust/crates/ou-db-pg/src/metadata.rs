@@ -62,15 +62,6 @@ pub const SYSTEM_SERVER_OWNED_COLUMNS: &[&str] = &[
     "lastModifiedByActorId",
 ];
 
-/// Five legacy numbered-list tables ordered by `"order"` (`NUMBERED_LIST_TABLES` in `MoveInList.ts`).
-pub const NUMBERED_LIST_TABLES: &[&str] = &[
-    "OnCallDutyPolicyEscalationRule",
-    "OnCallDutyPolicyScheduleLayer",
-    "OnCallDutyPolicyScheduleLayerUser",
-    "StatusPageGroup",
-    "StatusPageResource",
-];
-
 /// Permissions exempt from `Owned`/`Labels` narrowing (`isScopeApplicable == false`).
 pub const SCOPE_EXEMPT_PERMISSIONS: &[&str] = &[
     "ProjectOwner",

@@ -61,11 +61,6 @@ pub struct ProjectReferenceTable {
     pub json_columns: &'static [&'static str],
 }
 
-/// Every table whose Node service extends `ProjectReferencesService`, by name.
-pub fn project_reference_tables() -> &'static [ProjectReferenceTable] {
-    PROJECT_REFERENCE_TABLES
-}
-
 /// The table `table_name`, if its Node service extends `ProjectReferencesService`.
 pub fn project_reference_table(table_name: &str) -> Option<&'static ProjectReferenceTable> {
     PROJECT_REFERENCE_TABLES
@@ -1048,6 +1043,11 @@ mod tests {
     use crate::service::{InMemoryPgExecutor, PgServiceConfig};
     use async_trait::async_trait;
     use std::sync::Arc;
+
+    /// Every table whose Node service extends `ProjectReferencesService`, by name.
+    fn project_reference_tables() -> &'static [ProjectReferenceTable] {
+        PROJECT_REFERENCE_TABLES
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

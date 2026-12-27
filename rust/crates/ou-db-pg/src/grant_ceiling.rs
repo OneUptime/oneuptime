@@ -789,71 +789,6 @@ pub async fn assert_can_give_role_to_api_key(
     Ok(())
 }
 
-/// The allow rows of an API key of `project_id` - its own and its custom roles' copies alike -
-/// each a permission and its labels, read as OneUptime (what `assertCallerCanTakeKey` weighs).
-pub async fn api_key_allow_rows(
-    service: &PgService,
-    api_key_id: &str,
-    project_id: &str,
-) -> Result<Vec<(String, Vec<String>)>, DbError> {
-    let found = service
-        .find_by(
-            table("ApiKeyPermission")?,
-            object(json!({
-                "apiKeyId": api_key_id, "projectId": project_id, "isBlockPermission": false
-            })),
-            Some(&object(
-                json!({ "permission": true, "labels": { "_id": true } }),
-            )),
-            None,
-            0,
-            LIMIT_MAX,
-            &InteractionProps::root(),
-            false,
-        )
-        .await?;
-    Ok(found
-        .rows
-        .iter()
-        .filter_map(|row| {
-            let permission = row.get("permission").and_then(Value::as_str)?;
-            let labels = row
-                .get("labels")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(crate::relation_id::read)
-                .map(|id| label_key(&id))
-                .collect();
-            Some((permission.to_string(), labels))
-        })
-        .collect())
-}
-
-/// Refuses `props` taking the API key `api_key_id` of `project_id`, named `api_key_name` -
-/// resetting it, which answers them its new value - unless they could give it every
-/// permission it allows (Node's `ApiKeyPermissionService.assertCallerCanTakeKey`), naming the
-/// key and the first permission they lack.
-pub async fn assert_caller_can_take_key(
-    service: &PgService,
-    api_key_id: &str,
-    api_key_name: &str,
-    project_id: &str,
-    props: &InteractionProps,
-) -> Result<(), DbError> {
-    if props.is_root || props.is_master_admin {
-        return Ok(());
-    }
-    let allows = api_key_allow_rows(service, api_key_id, project_id).await?;
-    match first_api_key_permission_not_givable(props, project_id, &allows) {
-        Some(permission) => Err(DbError::NotAuthorized(api_key_take_refused_message(
-            api_key_name,
-            permission,
-        ))),
-        None => Ok(()),
-    }
-}
-
 /// A permission row of a team (`TeamPermission`), as a grant ceiling weighs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamRow {
@@ -2546,49 +2481,6 @@ mod tests {
             assert_can_give_role_to_api_key(&service, &unnamed_role_id, PROJECT, &reader_only_role)
                 .await,
             Err(DbError::NotAuthorized(msg)) if msg.contains("this role")
-        ));
-
-        // API key take check
-        let key_id = seed(
-            &service,
-            "ApiKey",
-            json!({ "projectId": PROJECT, "name": "CI Key" }),
-        )
-        .await?;
-        let _ = seed(
-            &service,
-            "ApiKeyPermission",
-            json!({
-                "projectId": PROJECT,
-                "apiKeyId": key_id,
-                "permission": "ReadIncident",
-                "isBlockPermission": false,
-                "labels": [{ "_id": L1 }]
-            }),
-        )
-        .await?;
-        assert!(assert_caller_can_take_key(
-            &service,
-            &key_id,
-            "CI Key",
-            PROJECT,
-            &InteractionProps::root()
-        )
-        .await
-        .is_ok());
-        assert!(
-            assert_caller_can_take_key(&service, &key_id, "CI Key", PROJECT, &reader_l1)
-                .await
-                .is_ok()
-        );
-        assert!(matches!(
-            assert_caller_can_take_key(&service, &key_id, "CI Key", PROJECT, &reader_only_role)
-                .await,
-            Err(DbError::NotAuthorized(msg)) if msg.contains("CI Key")
-        ));
-        assert!(matches!(
-            assert_caller_can_take_key(&service, &key_id, "", PROJECT, &reader_only_role).await,
-            Err(DbError::NotAuthorized(msg)) if msg.contains("this API key")
         ));
 
         // assert_can_give_role_to_team: owner bypass, missing role, workflow Owned refusal, user refusal, allowed

@@ -1905,13 +1905,6 @@ fn exhaustive_rbac_security_matrix() -> Result<(), Box<dyn std::error::Error>> {
     let code_repo = find_table("CodeRepository").ok_or("CodeRepository")?;
     let user_sms = find_table("UserSMS").ok_or("UserSMS")?;
 
-    // 1. column_permissions helper for all 4 ops
-    let title_col = find_column(incident, "title").ok_or("title")?;
-    assert!(!RbacEngine::column_permissions(title_col, DatabaseRequestType::Create).is_empty());
-    assert!(!RbacEngine::column_permissions(title_col, DatabaseRequestType::Read).is_empty());
-    assert!(!RbacEngine::column_permissions(title_col, DatabaseRequestType::Update).is_empty());
-    assert!(RbacEngine::column_permissions(title_col, DatabaseRequestType::Delete).is_empty());
-
     // 2. Root & MasterAdmin auto-pin explicit tenant_id when single-tenant
     let mut root_p1 = InteractionProps::root();
     root_p1.tenant_id = Some(P1.into());

@@ -1166,6 +1166,7 @@ impl PgHookRegistry {
     /// The tables that have hooks of their own (registered with `register`
     /// or `register_additional`), in order: not only those of the base class
     /// their Node service extends.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn tables_with_own_hooks(&self) -> Vec<&'static str> {
         let mut names: Vec<&'static str> = self
             .own

@@ -1215,14 +1215,6 @@ pub fn check_custom_sql_for_engine(
     check_custom_sql_for_dialect(value, SqlReadOnlyDialect::from(engine))
 }
 
-/// `checkDatabaseAgentCustomSql`: a custom query must be one SELECT (or WITH) - no second
-/// statement after a semicolon outside a string, balanced parentheses, and none of the words
-/// that change data. The read-only transaction it runs in is what stops a write; this says why
-/// a query was refused.
-pub fn check_custom_sql(value: &str) -> Result<String, DatabaseAgentRefusal> {
-    check_custom_sql_for_dialect(value, SqlReadOnlyDialect::Generic)
-}
-
 /// `buildDatabaseAgentCheckStatement`: the one statement a check runs, built on the agent.
 pub fn build_check_statement(
     engine: DatabaseAgentEngine,
@@ -1528,6 +1520,14 @@ pub(crate) const READ_AS_POSTGRESQL: [(&str, &str, Option<i64>); 15] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `checkDatabaseAgentCustomSql`: a custom query must be one SELECT (or WITH) - no second
+    /// statement after a semicolon outside a string, balanced parentheses, and none of the words
+    /// that change data. The read-only transaction it runs in is what stops a write; this says why
+    /// a query was refused.
+    fn check_custom_sql(value: &str) -> Result<String, DatabaseAgentRefusal> {
+        check_custom_sql_for_dialect(value, SqlReadOnlyDialect::Generic)
+    }
 
     fn check(check_type: &str) -> DatabaseAgentCheck {
         DatabaseAgentCheck {

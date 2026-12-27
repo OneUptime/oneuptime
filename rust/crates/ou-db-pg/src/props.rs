@@ -167,6 +167,7 @@ impl UserPermission {
     }
 
     /// Attaches label IDs (normalized to trimmed lowercase) to this permission row.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_labels<I, S>(mut self, labels: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -187,6 +188,7 @@ impl UserPermission {
     }
 
     /// Attaches the granting/blocking team ID and optional human-readable team name.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_team(
         mut self,
         team_id: impl Into<String>,

@@ -52,6 +52,7 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 url.workspace = true

@@ -213,6 +213,7 @@ fn read_templates(json: &str) -> Vec<AlertTemplate> {
 }
 
 /// `getAllDatabaseAlertTemplates`: every database alert template, in Node's order.
+#[cfg(any(test, feature = "testkit"))]
 pub fn all_templates() -> &'static [AlertTemplate] {
     &TEMPLATES
 }

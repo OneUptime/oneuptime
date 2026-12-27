@@ -33,7 +33,6 @@ pub const WAL_REPLICA_DIR_PREFIX: &str = "replica-";
 #[derive(Debug)]
 pub struct WalDirClaim {
     dir: PathBuf,
-    taken_over_segments: usize,
     taken_over_logs: Vec<String>,
     _lock: File,
 }
@@ -42,11 +41,6 @@ impl WalDirClaim {
     /// The directory this process keeps its log in.
     pub fn dir(&self) -> &Path {
         &self.dir
-    }
-
-    /// How many segments it took over, as it opened, from directories no running process held.
-    pub fn taken_over_segments(&self) -> usize {
-        self.taken_over_segments
     }
 
     /// What other servers knew the logs by that it took over ([`log_name`]).
@@ -165,10 +159,9 @@ pub fn claim_wal_dir(root: &Path) -> Result<WalDirClaim, ClickHouseError> {
     };
 
     rename_earlier_segments(&dir)?;
-    let first_free = list_segment_files(&dir)?
+    let mut next = list_segment_files(&dir)?
         .last()
         .map_or(1, |(id, _)| id.saturating_add(1));
-    let mut next = first_free;
     let mut sources: Vec<(PathBuf, Option<File>)> = free
         .map(|(_, orphan, orphan_lock)| (orphan, Some(orphan_lock)))
         .collect();
@@ -189,14 +182,12 @@ pub fn claim_wal_dir(root: &Path) -> Result<WalDirClaim, ClickHouseError> {
             );
         }
     }
-    let taken_over_segments = usize::try_from(next - first_free).unwrap_or(usize::MAX);
     // The orphans' locks go with the claims lock: their directories, emptied of segments, are
     // free for the next process that starts.
     drop(sources);
     drop(claims);
     Ok(WalDirClaim {
         dir,
-        taken_over_segments,
         taken_over_logs,
         _lock: lock,
     })
@@ -277,7 +268,7 @@ mod tests {
 
         let started = claim_wal_dir(root.path())?;
         assert_eq!(started.dir(), root.path().join("replica-1"));
-        assert_eq!(started.taken_over_segments(), 1);
+        assert_eq!(list_segment_files(started.dir())?.len(), 3);
         drop(started);
         let started = LocalDiskWal::open(shared(root.path()))?;
         assert_eq!(
@@ -370,7 +361,7 @@ mod tests {
         fs::create_dir_all(root.path().join("llm-conversations"))?;
         let claim = claim_wal_dir(root.path())?;
         assert_eq!(claim.dir(), root.path().join("replica-1"));
-        assert_eq!(claim.taken_over_segments(), 0);
+        assert!(list_segment_files(claim.dir())?.is_empty());
         assert!(root.path().join("replica-7").is_file());
         Ok(())
     }

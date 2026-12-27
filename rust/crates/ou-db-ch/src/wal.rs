@@ -98,17 +98,6 @@ impl WalConfig {
         }
     }
 
-    /// Reads WAL directory and size limits from `env`, scaling disk capacity from
-    /// registered `TELEMETRY_FANIN_MAX_PENDING_BYTES` and segment rotation from
-    /// `TELEMETRY_FANIN_MAX_BATCH_BYTES`.
-    pub fn from_env(env: &EnvSource) -> Self {
-        let dir = env
-            .get_non_empty("TELEMETRY_WAL_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("oneuptime-telemetry-wal"));
-        Self::from_env_with_dir(dir, env)
-    }
-
     /// Reads WAL size limits from `env` using an explicit WAL directory `dir`.
     pub fn from_env_with_dir(dir: impl Into<PathBuf>, env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
@@ -436,6 +425,7 @@ impl LocalDiskWal {
     ///
     /// Returns the new `active_segment_id`: every segment with `seg_id < returned_id`
     /// is sealed and will never receive further appends.
+    #[cfg(any(test, feature = "testing"))]
     pub fn seal_active_segment(&self) -> u64 {
         self.files.seal(&mut self.files.state.lock())
     }
@@ -829,6 +819,19 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::ffi::OsStrExt;
     use tempfile::tempdir;
+
+    impl WalConfig {
+        /// Reads WAL directory and size limits from `env`, scaling disk capacity from
+        /// registered `TELEMETRY_FANIN_MAX_PENDING_BYTES` and segment rotation from
+        /// `TELEMETRY_FANIN_MAX_BATCH_BYTES`.
+        fn from_env(env: &EnvSource) -> Self {
+            let dir = env
+                .get_non_empty("TELEMETRY_WAL_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join("oneuptime-telemetry-wal"));
+            Self::from_env_with_dir(dir, env)
+        }
+    }
 
     #[tokio::test]
     async fn local_disk_wal_durability_rotation_backpressure_and_crash_recovery(

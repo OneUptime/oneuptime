@@ -191,6 +191,7 @@ impl AggregationInterval {
 
     /// Returns `true` for calendar intervals (`Day`, `Week`, `Month`, `Year`)
     /// whose bucket boundaries depend on the reader's timezone.
+    #[cfg(any(test, feature = "testing"))]
     pub const fn is_calendar(self) -> bool {
         matches!(self, Self::Day | Self::Week | Self::Month | Self::Year)
     }

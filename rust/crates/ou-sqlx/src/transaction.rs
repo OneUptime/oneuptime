@@ -21,9 +21,6 @@ pub struct Transaction<'c, DB = Postgres> {
     database: PhantomData<DB>,
 }
 
-/// A transaction of PostgreSQL's.
-pub type PgTransaction<'c> = Transaction<'c, Postgres>;
-
 /// The connection a transaction runs on.
 pub(crate) enum Lent<'c> {
     Borrowed(&'c mut PgConnection),

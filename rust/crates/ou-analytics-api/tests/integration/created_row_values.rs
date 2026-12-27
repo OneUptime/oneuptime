@@ -172,7 +172,9 @@ async fn each_kind_of_column_stores_what_was_sent() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{path} {column} {sent}: {body}");
     }
     for (row, (path, column, sent, stored)) in cases.iter().enumerate() {
-        let table = ou_schema_ir::find_ch_table_by_crud_path(path)
+        let table = ou_schema_ir::ch_tables()
+            .iter()
+            .find(|table| table.crud_api_path == Some(path))
             .ok_or("no table")?
             .table_name;
         let rows: Vec<Value> = ch

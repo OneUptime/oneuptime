@@ -28,13 +28,13 @@ pub use answer::{query_read_timeout, QUERY_READ_TIMEOUT_MESSAGE};
 pub use connection::{ConnectOptions, Connection, PgConnection};
 pub use pool::PgPool;
 pub use sqlx_driver::*;
-pub use transaction::{Acquire, PgTransaction, Transaction};
+pub use transaction::{Acquire, Transaction};
 pub use watcher::{StatementEnd, StatementWatcher, WatchedStatement};
 
 /// PostgreSQL's types, as sqlx has them.
 pub mod postgres {
     pub use crate::listener::PgListener;
     pub use crate::pool::{PgPool, PgPoolOptions};
-    pub use crate::{PgConnection, PgTransaction};
+    pub use crate::PgConnection;
     pub use sqlx_driver::postgres::*;
 }

@@ -824,10 +824,6 @@ async fn clickhouse_client_parameterized_queries_timeout_deletes_wal_and_migrati
                 ("500 Internal Server Error", "DELETE query is not supported")
             } else if raw.contains("FAIL_LW_OTHER") {
                 ("500 Internal Server Error", "unexpected delete failure")
-            } else if raw.contains("system.columns") {
-                ("200 OK", "{\"name\":\"_id\"}\n{\"name\":\"body\"}\n")
-            } else if raw.contains("SELECT name FROM ou_ch_data_migrations") {
-                ("200 OK", "{\"name\":\"mig_already\"}\n")
             } else if raw.contains("FORMAT JSONEachRow") {
                 (
                     "200 OK",
@@ -963,24 +959,7 @@ async fn clickhouse_client_parameterized_queries_timeout_deletes_wal_and_migrati
     assert_eq!(client.flush_wal(&wal).await?, 1);
     assert_eq!(wal.total_bytes(), 0);
 
-    // 8. verify_table_columns (compatible & incompatible)
-    let compat = client
-        .verify_table_columns("LogItemV3", &["_id", "body"])
-        .await?;
-    assert!(compat.compatible);
-    let incompat = client
-        .verify_table_columns("LogItemV3", &["_id", "missing_col"])
-        .await?;
-    assert!(!incompat.compatible);
-    assert_eq!(incompat.missing_columns, vec!["missing_col"]);
-
-    // 9. run_data_migrations (skips mig_already, applies mig_new)
-    let applied = client
-        .run_data_migrations(&[("mig_already", "SELECT 1"), ("mig_new", "SELECT 2")])
-        .await?;
-    assert_eq!(applied, vec!["mig_new"]);
-
-    // 10. Error paths on ping, insert_json_each_row_bytes, and unreachable host
+    // 8. Error paths on ping, insert_json_each_row_bytes, and unreachable host
     assert!(client
         .insert_json_each_row_bytes("ERR_500", b"{\"a\":1}\n")
         .await
@@ -988,7 +967,7 @@ async fn clickhouse_client_parameterized_queries_timeout_deletes_wal_and_migrati
     let unreachable = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     assert!(unreachable.ping().await.is_err());
 
-    // 11. A ping the server answers with an error, an insert it runs out of
+    // 9. A ping the server answers with an error, an insert it runs out of
     // time on, and a statement that brings its own SETTINGS clause, which is
     // sent without a second one.
     let failing = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}/ERR_500")))?;

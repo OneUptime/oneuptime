@@ -75,6 +75,7 @@ impl RbacEngine {
     /// Holds the filters of `query` to what the caller may read, as
     /// [`Self::check_query_columns_permission_inner`] does, with the query itself saying whether
     /// it is held to the caller's own rows.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn check_query_columns_permission(
         &self,
         table: &PgTableDescriptor,
@@ -602,6 +603,7 @@ impl RbacEngine {
 
     /// Holds `select` to what the caller may read, as [`Self::check_select_permission_inner`]
     /// does, for a read nothing says is held to the caller's own rows.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn check_select_permission(
         &self,
         table: &PgTableDescriptor,
@@ -848,6 +850,7 @@ impl RbacEngine {
 
     /// Holds `sort` to what the caller may read, as [`Self::check_sort_permission_inner`] does, for
     /// a read nothing says is held to the caller's own rows.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn check_sort_permission(
         &self,
         table: &PgTableDescriptor,

@@ -807,6 +807,7 @@ impl ServerProducts {
     }
 
     /// The products off, in the menu's order (Node's `getOffProducts`, for logs and the doctor).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn off_products(&self) -> Vec<ProductKey> {
         self.off().await.into_keys().collect()
     }

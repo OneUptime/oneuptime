@@ -1,16 +1,15 @@
 //! Exhaustive Query Compiler, RBAC Security Matrix, and PgService Integration Tests.
 
 use async_trait::async_trait;
-use ou_cache::LocalCacheBackend;
 use ou_db_pg::list_order::{from_end_of_list, in_list_order};
 use ou_db_pg::{
     compile_branches_where, compute_move_in_list, find_column, find_table, parse_list_changes,
     ColumnWithholdingPlan, DatabaseRequestType, DbError, FindBy, HeldPermissions,
     InMemoryPgExecutor, InteractionProps, NoopPgHooks, ParamBinder, PermissionScope,
     PgDriverErrorInfo, PgHooks, PgRow, PgService, PgServiceConfig, PlanType,
-    PostgresErrorTranslator, PubSubRealtimeEmitter, RbacEngine, ReadReplicaRouter, ScopePredicate,
-    ScopedQueryBranch, Slug, SortDirection, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission, UserType,
+    PostgresErrorTranslator, RbacEngine, ReadReplicaRouter, ScopePredicate, ScopedQueryBranch,
+    Slug, SortDirection, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    UserType,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -523,15 +522,7 @@ async fn service_hooks_errors_replica_sticky_slug_utf8_and_unique_updates(
     );
     assert!(rr.may_read_from_replica(&other_reader, "AlertFeed").await);
 
-    // 4. PubSubRealtimeEmitter Debug & global channel
-    let rt = PubSubRealtimeEmitter::new(Arc::new(LocalCacheBackend::new(16)));
-    let _ = format!("{rt:?}");
-    assert_eq!(
-        PubSubRealtimeEmitter::channel_for(None, "Project"),
-        "realtime:global:Project"
-    );
-
-    // 5. parse_list_changes with null fields & ObjectID entries
+    // 4. parse_list_changes with null fields & ObjectID entries
     let incident = find_table("Incident").ok_or("Incident")?;
     let lc = parse_list_changes(
         incident,
@@ -3707,7 +3698,7 @@ async fn service_rejects_client_supplied_id_on_non_root_create(
 }
 
 #[tokio::test]
-async fn service_workflow_fail_closed_guard_blocks_private_records(
+async fn a_private_capable_records_writes_are_told_to_the_workflows(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let exec = Arc::new(InMemoryPgExecutor::new());
     let wf = Arc::new(ou_db_pg::RecordingWorkflowEmitter::default());
@@ -3717,16 +3708,6 @@ async fn service_workflow_fail_closed_guard_blocks_private_records(
     };
     let svc = PgService::new(exec, cfg);
     let root = InteractionProps::root();
-
-    // Helper still fails closed for in-memory snapshots that omit or set isPrivate=true.
-    let inc = find_table("Incident").ok_or("Incident")?;
-    let mut row = Map::new();
-    row.insert("isPrivate".into(), json!(true));
-    assert!(!ou_db_pg::can_emit_workflow_for_record(inc, &row));
-    let mut pub_row = Map::new();
-    pub_row.insert("isPrivate".into(), json!(false));
-    assert!(ou_db_pg::can_emit_workflow_for_record(inc, &pub_row));
-    assert!(!ou_db_pg::can_emit_workflow_for_record(inc, &Map::new()));
 
     // PgService reports create, update (even when patch omits isPrivate), and soft-delete
     // workflow events for private-capable tables so the emitter decides privacy from Postgres (#14145).
@@ -3856,35 +3837,6 @@ async fn service_encryption_roundtrip_and_key_rotation() -> Result<(), Box<dyn s
         .await?
         .ok_or("row")?;
     assert_eq!(fetched["secretValue"], "my-db-secret");
-    Ok(())
-}
-
-#[tokio::test]
-async fn service_realtime_emitter_publishes_to_local_cache_pubsub(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let cache = Arc::new(LocalCacheBackend::new(1000));
-    let rt = Arc::new(PubSubRealtimeEmitter::new(cache));
-    let exec = Arc::new(InMemoryPgExecutor::new());
-    let cfg = PgServiceConfig {
-        realtime_emitter: Some(rt),
-        ..PgServiceConfig::default()
-    };
-    let svc = PgService::new(exec, cfg);
-    let inc = find_table("Incident").ok_or("Incident")?;
-    let root = InteractionProps::root();
-
-    let created = svc
-        .create(
-            inc,
-            json!({"projectId": P1, "title": "RT"})
-                .as_object()
-                .cloned()
-                .ok_or("o")?,
-            &root,
-            vec![],
-        )
-        .await?;
-    assert!(created.record.get("_id").is_some());
     Ok(())
 }
 
