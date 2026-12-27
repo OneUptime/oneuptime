@@ -27,6 +27,7 @@ use crate::security_project_turns::Turn;
 use chrono::Utc;
 use ou_crypto::decrypt_with_rotation;
 use ou_db_ch::ClickHouseClient;
+use ou_runtime::job_failures::one_failed;
 /// The product the setup test's events name.
 pub use ou_telemetry::security_event_rows::SETUP_TEST_PRODUCT_NAME;
 use ou_workers::ExecutorDeps;
@@ -158,6 +159,7 @@ async fn forward_project(
         Err(error) => {
             done.failed += 1;
             tracing::error!(%project_id, %error, "SecurityEventForwarder: the project's destinations could not be read");
+            one_failed("projects", &error);
             return turn;
         }
     };
@@ -189,6 +191,7 @@ async fn forward_project(
             Err(error) => {
                 done.failed += 1;
                 tracing::error!(%project_id, error, "SecurityEventForwarder: the project's destinations wait for the next turn");
+                one_failed("projects", &error);
                 return turn;
             }
         };

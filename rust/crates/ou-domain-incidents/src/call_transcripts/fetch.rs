@@ -4,6 +4,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{find_table, InteractionProps, PgRow as Record};
+use ou_runtime::job_failures::one_failed;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -119,12 +120,15 @@ impl CallTranscripts {
             let call = Call::read(row).map_err(failed)?;
             match self.fetch_one(&call, now).await {
                 Ok(outcome) => outcomes.push(outcome),
-                Err(error) => tracing::error!(
-                    project_id = %call.project_id,
-                    incident_id = %call.incident_id,
-                    %error,
-                    "Could not get an incident call's transcript; trying again later"
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        project_id = %call.project_id,
+                        incident_id = %call.incident_id,
+                        %error,
+                        "Could not get an incident call's transcript; trying again later"
+                    );
+                    one_failed("call transcripts", &error);
+                }
             }
         }
         Ok(outcomes)

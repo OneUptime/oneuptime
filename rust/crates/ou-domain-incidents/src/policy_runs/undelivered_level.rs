@@ -39,6 +39,7 @@ use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::state::{DomainError, NotificationDispatcher, OnCallStore, SystemClock};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
+use ou_runtime::job_failures::one_failed;
 use ou_runtime::job_places::WaitsOutside;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -226,6 +227,7 @@ impl UndeliveredLevels {
                     Ok(is_paged) => still_paged.extend(is_paged.then_some(run_id)),
                     Err(err) => {
                         tracing::error!(%run_id, error = %err, "Could not look at whether the pages of an on-call level were delivered; the job that moves runs on looks again");
+                        one_failed("on-call runs", &err);
                     }
                 }
             }

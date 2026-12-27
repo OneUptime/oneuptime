@@ -58,6 +58,7 @@ use ou_model_hooks::feed::{
 };
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_runtime::job_failures::one_failed;
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -800,12 +801,15 @@ pub(crate) async fn resume(
                 taken_up = taken_up.saturating_add(1);
             }
             Ok(None) => give_up(&deps.pool, &notice, now).await,
-            Err(error) => tracing::error!(
-                kind = notice.kind.as_str(),
-                event_id = %notice.event_id,
-                error = %error,
-                "a notification a stopped run left could not be read again; a later run tries again"
-            ),
+            Err(error) => {
+                tracing::error!(
+                    kind = notice.kind.as_str(),
+                    event_id = %notice.event_id,
+                    error = %error,
+                    "a notification a stopped run left could not be read again; a later run tries again"
+                );
+                one_failed("notifications", &error);
+            }
         }
     }
     Ok(taken_up)
@@ -1396,6 +1400,7 @@ async fn run_event_job(
                         error = %error,
                         "a record to tell the owners of could not be read; the next run tries again"
                     );
+                    one_failed("records", &error);
                     continue;
                 }
             };
@@ -1537,6 +1542,7 @@ async fn run_batches(
                     error = %error,
                     "an episode's new members could not be read; the next run tries again"
                 );
+                one_failed("episodes", &error);
                 continue;
             }
         };
@@ -1627,6 +1633,7 @@ async fn run_announcements(
                     error = %error,
                     "an announcement could not be read; the next run tries again"
                 );
+                one_failed("announcements", &error);
                 continue;
             }
         };

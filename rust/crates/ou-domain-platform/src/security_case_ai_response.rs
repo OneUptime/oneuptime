@@ -31,6 +31,7 @@ use ou_db_pg::{DbError, InteractionProps, PgService, UpdateBy};
 use ou_jobs::JobError;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::INDIGO_500;
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -1239,6 +1240,7 @@ pub async fn stop_every_case(
                     error = %error,
                     "SecurityCaseResponseProductOff: could not stop AI response on case"
                 );
+                one_failed("security cases", &error);
             }
         }
     }
@@ -1320,6 +1322,7 @@ pub async fn start_due_looks(
                     error = %error,
                     "SecurityCaseResponse: could not lease due security case"
                 );
+                one_failed("security cases", &error);
                 continue;
             }
         };
@@ -1344,11 +1347,13 @@ pub async fn start_due_looks(
             Ok(true) => {
                 if let Err(error) = stop_working(&hand_off, LeftToPeople::default()).await {
                     tracing::error!(%project_id, %case_id, %error, "SecurityCaseResponse: could not hand over a case whose look failed; the next tick tries again");
+                    one_failed("security cases", &error);
                 }
                 continue;
             }
             Err(error) => {
                 tracing::error!(%project_id, %case_id, %error, "SecurityCaseResponse: could not read how the last look at a case went; the next tick tries again");
+                one_failed("security cases", &error);
                 continue;
             }
         }

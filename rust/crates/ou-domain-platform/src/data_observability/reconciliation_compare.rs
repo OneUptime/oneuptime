@@ -30,6 +30,7 @@ use crate::data_observability::CheckError;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::{FoundOut, FoundRow};
+use ou_runtime::job_failures::one_failed;
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -583,6 +584,7 @@ pub async fn compare_many(
             tracing::error!(
                 "Data Observability: what the reconciliations of project {project_id} compared was not taken and is tried again: {error}"
             );
+            one_failed("projects", &error);
             refused.insert(project_id);
         }
     }
@@ -599,6 +601,7 @@ pub async fn compare_many(
                     reconciliation.id
                 );
                 tracing::error!("{error}");
+                one_failed("reconciliations", &error);
             }
         }
     }

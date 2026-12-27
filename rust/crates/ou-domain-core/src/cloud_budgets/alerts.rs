@@ -17,6 +17,7 @@ use ou_config::automatic_records::AutomaticRecord;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_model_hooks::state_order;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
 };
@@ -317,10 +318,13 @@ pub(crate) async fn write_and_resolve(
                     tracing::debug!("The job of alert {id}, which is resolved, stays: {err}");
                 }
             }
-            Err(err) => tracing::error!(
-                alert_id = %id,
-                "Alert {id} could not be resolved, and is tried again within a minute: {err}"
-            ),
+            Err(err) => {
+                tracing::error!(
+                    alert_id = %id,
+                    "Alert {id} could not be resolved, and is tried again within a minute: {err}"
+                );
+                one_failed("alerts", &err);
+            }
         }
     }
     Ok(())
@@ -355,6 +359,7 @@ async fn resolve_each(deps: &ExecutorDeps, over: Vec<OverAlert>) {
                 alert_id = %id,
                 "Alert {id} could not be resolved, and is tried again by the next run: {err}"
             );
+            one_failed("alerts", &err);
         }
     }
 }

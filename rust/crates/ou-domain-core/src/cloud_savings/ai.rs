@@ -31,6 +31,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::PgRow;
 use ou_model_hooks::js;
 use ou_model_hooks::rule_matching::RuleQuestions;
+use ou_runtime::job_failures::one_failed;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::cmp::Ordering;
@@ -861,6 +862,7 @@ pub async fn evaluate_accounts(
                 project_id = %project_id,
                 "Cloud savings AI: the savings of project {project_id} could not be decided: {error}"
             );
+            one_failed("projects", &error);
             SavingsAiOutcome::default()
         }
     }

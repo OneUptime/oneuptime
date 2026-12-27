@@ -25,6 +25,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures::future::try_join_all;
 use ou_cache::CacheBackend;
 use ou_db_ch::ClickHouseClient;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -556,7 +557,7 @@ pub async fn publish_all(
             Ok(page) => page,
             Err(err) => {
                 summary.stop_reason = "page-fetch-failed";
-                tracing::error!("SessionReplayBudgetMetrics: could not read the applications after {cursor}; ending this sweep: {err}");
+                tracing::error!("SessionReplayBudgetMetrics: could not read the applications after {cursor}; ending this sweep: {err}"); one_failed("pages of applications", &err);
                 break;
             }
         };
@@ -585,6 +586,10 @@ pub async fn publish_all(
                     "SessionReplayBudgetMetrics: the budget counters could not be read from Redis, so the applications after {page_start} are not published this tick ({} row(s) from earlier pages were; an unknown count is never posted as 0).",
                     summary.rows_written
                 );
+                one_failed(
+                    "pages of applications",
+                    &"the budget counters could not be read",
+                );
                 break;
             }
             Ok((rows, true, mismatch)) => {
@@ -599,6 +604,7 @@ pub async fn publish_all(
                     "SessionReplayBudgetMetrics: could not publish the {} application(s) after {page_start}; skipping them this tick: {err}",
                     applications.len()
                 );
+                one_failed("pages of applications", &err);
                 if consecutive_failed >= SESSION_REPLAY_BUDGET_SWEEP_MAX_CONSECUTIVE_FAILED_PAGES {
                     summary.stop_reason = "too-many-failed-pages";
                     break;

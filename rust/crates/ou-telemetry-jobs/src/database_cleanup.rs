@@ -24,6 +24,7 @@ use ou_databases::evidence::{is_client_socket_row, ClientSocketRow};
 use ou_db_pg::{find_table, InteractionProps};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, YELLOW_500};
+use ou_runtime::job_failures::one_failed;
 use ou_workers::cron::HandlerError;
 use ou_workers::receiving_coverage::ReceivingCoverage;
 use ou_workers::ExecutorDeps;
@@ -224,9 +225,12 @@ async fn delete_client_socket_databases(deps: &ExecutorDeps) -> Result<u64, Stri
                 }
                 Ok(_) => {}
                 // One row that cannot be deleted never holds up the rest.
-                Err(error) => tracing::warn!(
+                Err(error) => {
+                    tracing::warn!(
                     "DatabaseServerService: could not delete database {id} of project {project_id}, which application traces created for the client end of a connection: {error}"
-                ),
+                );
+                    one_failed("databases", &error);
+                }
             }
         }
         let Some(last) = rows.last() else {

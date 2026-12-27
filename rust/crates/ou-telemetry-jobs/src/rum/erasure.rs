@@ -46,6 +46,7 @@ use ou_db_ch::{
     format_clickhouse_datetime64, to_array_text, ChParamType, ClickHouseClient, QuerySettings,
     SettingValue, Statement,
 };
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::delete_session_replay_blobs;
@@ -971,6 +972,7 @@ impl ErasureStore<'_> {
                     "{PROCESS_SESSION_ERASURE_REQUESTS}: erasure request {} failed (attempt {attempts} of {MAX_ERASURE_ATTEMPTS}): {error}",
                     request.id
                 );
+                one_failed("erasure requests", &error);
                 if attempts < MAX_ERASURE_ATTEMPTS {
                     sqlx::query(
                         r#"UPDATE "RumSessionErasureRequest" SET "status" = 'Pending', "attempts" = $2, "failureReason" = $3, "updatedAt" = now() WHERE "_id" = $1"#,

@@ -36,6 +36,7 @@ use ou_cache::CacheBackend;
 use ou_db_pg::announce_insert;
 use ou_delivery_ledger::timing::{self, PageStartMoment};
 use ou_runtime::app_metrics::notification::PageStartKind;
+use ou_runtime::job_failures::one_failed;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -163,6 +164,7 @@ pub async fn settle_pages_again_in_flight(
             }
             Err(error) => {
                 tracing::error!(run_id = %orig_run_id, %error, "Could not settle the page again in flight of an on-call run; tried again at the next tick");
+                one_failed("on-call runs", &error);
             }
         }
     }
@@ -322,6 +324,7 @@ async fn stop_clock_and_count(pool: &PgPool, run: &ClockRunRow, report: &mut Pag
                 error = %err,
                 "Failed stopping acknowledgement timeout clock"
             );
+            one_failed("on-call runs", &err);
             report.failed += 1;
         }
     }
@@ -366,6 +369,7 @@ async fn process_clock_run(
         }
         Err(err) => {
             tracing::error!(run_id = %run.id, error = %err, "Failed reading record state for page-again clock");
+            one_failed("on-call runs", &err);
             report.failed += 1;
             return;
         }
@@ -391,6 +395,7 @@ async fn process_clock_run(
         Ok(n) => n,
         Err(err) => {
             tracing::error!(run_id = %run.id, error = %err, "Failed counting prior page-again runs");
+            one_failed("on-call runs", &err);
             report.failed += 1;
             return;
         }
@@ -409,6 +414,7 @@ async fn process_clock_run(
         Ok(false) => {}
         Err(err) => {
             tracing::error!(run_id = %run.id, error = %err, "Failed checking active runs for page-again");
+            one_failed("on-call runs", &err);
             report.failed += 1;
             return;
         }
@@ -467,6 +473,7 @@ async fn page_again(
                 // Its clock goes on: the next tick asks again, and pages them first.
                 Err(err) if now - due_at < Duration::minutes(ACKNOWLEDGER_READ_WITHIN_MINUTES) => {
                     tracing::error!(run_id = %run.id, error = %err, "Could not read who acknowledged the record of an on-call run; it pages again at the next tick");
+                    one_failed("on-call runs", &err);
                     report.failed += 1;
                     return;
                 }
@@ -503,6 +510,7 @@ async fn page_again(
         // The claim stays: a clock that did stop is given back as the claim is settled.
         Err(err) => {
             tracing::error!(run_id = %run.id, error = %err, "Failed stopping acknowledgement timeout clock");
+            one_failed("on-call runs", &err);
             report.failed += 1;
             return;
         }
@@ -516,6 +524,7 @@ async fn page_again(
     keep_level_in_flight(deps.cache, &new_run_id_str, &start).await;
     if let Err(err) = insert_page_again_run(deps.pool, new_run_id, run, due, now).await {
         tracing::error!(run_id = %run.id, error = %err, "Failed inserting page-again execution log");
+        one_failed("on-call runs", &err);
         forget_level_in_flight(deps.cache, &new_run_id_str).await;
         // Give back the clock since no new run was written (#8514). While that fails too, the
         // claim stays, and a later tick gives it back.

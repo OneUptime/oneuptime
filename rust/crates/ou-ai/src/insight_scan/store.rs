@@ -10,6 +10,7 @@
 //!   has got worse since, which is a new row;
 //! - closed longer ago: a new row (the problem came back).
 
+use ou_runtime::job_failures::one_failed;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -120,6 +121,7 @@ pub async fn upsert_candidates(
                     error = %error,
                     "AI Insights: could not file a finding; continuing with the others"
                 );
+                one_failed("insights", &error);
             }
         }
     }

@@ -44,6 +44,7 @@ use ou_db_pg::{CreateBy, DbError, InteractionProps, PgService, StepFailure};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::told_to_others::ToldRecord;
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::job_failures::one_failed;
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::executors::monitor_status_follow_up::{
     queue_follow_up_together, FOLLOWED_UP_TOGETHER, MARKS_MONITORING,
@@ -895,6 +896,7 @@ impl<'a> MonitorPauses<'a> {
                     error = %error,
                     "Working out whether monitor {monitor_id} is paused, and what its time counts as, failed; continuing with the remaining monitors."
                 );
+                one_failed("monitors", &error);
                 are_synced = false;
             }
         }

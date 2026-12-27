@@ -12,6 +12,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_admin::global_probes_behind::{roughly, DevicePollCapacity, DevicePollCapacitySource};
 use ou_cache::{AtomicCacheBackend, CacheError};
 use ou_i18n::figures::format_number;
+use ou_runtime::job_failures::one_failed;
 use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
@@ -101,6 +102,7 @@ pub async fn tell_owners_of_waiting_devices(
     for behind in probes {
         if let Err(err) = tell_once(deps, capacities, behind).await {
             tracing::error!(probe_id = %behind.probe_id, error = %err, "the owners of a probe that is behind on its network devices could not be told");
+            one_failed("probes", &err);
         }
     }
 }

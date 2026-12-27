@@ -29,6 +29,7 @@ use ou_model_hooks::js;
 use ou_openstack::spend::{month_start, SpendProject, SpendSummary};
 use ou_openstack::usage::usage_month;
 use ou_openstack::usage_refresh::Reading;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -235,6 +236,7 @@ pub async fn evaluate_cloud_budgets(
                 "OpenStack budget {} could not be checked: {error}",
                 budget.id
             );
+            one_failed("OpenStack budgets", &error);
         }
     }
     Ok(budgets.len())

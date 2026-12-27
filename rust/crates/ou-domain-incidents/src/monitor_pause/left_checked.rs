@@ -9,6 +9,7 @@ use crate::maintenance_phase::EventPhase;
 use crate::pg::pg_failed;
 use crate::state::DomainError;
 use ou_db_pg::PgService;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -43,11 +44,14 @@ pub(crate) async fn hold_monitors_of_events_in_progress(
         }
         match hold_in_project(service, pool, project_id).await {
             Ok(monitors) => held += monitors,
-            Err(error) => tracing::error!(
-                %project_id,
-                error = %error,
-                "Looking for the monitors that a maintenance event in progress does not pause failed"
-            ),
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    error = %error,
+                    "Looking for the monitors that a maintenance event in progress does not pause failed"
+                );
+                one_failed("projects", &error);
+            }
         }
     }
     Ok(held)
@@ -81,12 +85,15 @@ async fn hold_in_project(
                 );
             }
             Ok(false) => {}
-            Err(error) => tracing::error!(
-                %project_id,
-                scheduled_maintenance_id = %event_id,
-                error = %error,
-                "Pausing the monitors of a maintenance event in progress failed; it is tried again."
-            ),
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    scheduled_maintenance_id = %event_id,
+                    error = %error,
+                    "Pausing the monitors of a maintenance event in progress failed; it is tried again."
+                );
+                one_failed("maintenance events", &error);
+            }
         }
     }
     Ok(held)

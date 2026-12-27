@@ -7,6 +7,7 @@ use crate::maintenance_phase::EventPhase;
 use crate::pg::pg_failed;
 use crate::state::DomainError;
 use ou_db_pg::PgService;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -41,11 +42,14 @@ pub(crate) async fn give_back_monitors_nothing_pauses(
         }
         match give_back_in_project(service, pool, project_id).await {
             Ok(monitors) => given_back += monitors,
-            Err(error) => tracing::error!(
-                %project_id,
-                error = %error,
-                "Looking for the monitors that are paused although nothing pauses them failed"
-            ),
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    error = %error,
+                    "Looking for the monitors that are paused although nothing pauses them failed"
+                );
+                one_failed("projects", &error);
+            }
         }
     }
     Ok(given_back)
@@ -71,11 +75,14 @@ async fn give_back_in_project(
         {
             Ok(true) => given_back.push(monitor_id),
             Ok(false) => {}
-            Err(error) => tracing::error!(
-                %project_id,
-                error = %error,
-                "Giving monitor {monitor_id} back, which nothing pauses, failed; it is tried again."
-            ),
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    error = %error,
+                    "Giving monitor {monitor_id} back, which nothing pauses, failed; it is tried again."
+                );
+                one_failed("monitors", &error);
+            }
         }
     }
     let cleared = pauses.resolved_incidents_hold_nothing(&given_back).await;

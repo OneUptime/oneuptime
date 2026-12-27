@@ -18,6 +18,7 @@ use ou_db_ch::{
 };
 use ou_db_pg::relation_id;
 use ou_model_hooks::metric_name::stored_metric_name;
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1268,6 +1269,7 @@ pub(super) async fn compute_single_recording_rule(
                     error = %err,
                     "Recording rule write failed; rolling back watermark"
                 );
+                one_failed("recording rules", &err);
                 rollback_recording_rule_watermark(
                     &deps.pool,
                     table,
@@ -1289,6 +1291,7 @@ pub(super) async fn compute_single_recording_rule(
                 error = %err,
                 "Recording rule ClickHouse query failed; rolling back watermark"
             );
+            one_failed("recording rules", &err);
             rollback_recording_rule_watermark(
                 &deps.pool,
                 table,

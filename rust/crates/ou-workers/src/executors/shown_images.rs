@@ -22,6 +22,7 @@
 //! row written twice is nothing (`ON CONFLICT DO NOTHING`), so two runs at once write each row
 //! once.
 
+use ou_runtime::job_failures::one_failed;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -413,6 +414,7 @@ pub async fn record_missed(
                     "{RECORD_MISSED_JOB_NAME}: could not read the {} records saved since {SAVED_SINCE}; the next run reads them again, and the other tables go on.",
                     source.table
                 );
+                one_failed("kinds of records", &error);
             }
         }
     }

@@ -44,6 +44,7 @@ use ou_model_hooks::feed::{
 };
 use ou_model_hooks::incident_feed::INCIDENT_FEED;
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::job_failures::one_failed;
 use ou_runtime::job_places::WaitsOutside;
 use ou_workers::affected_resources;
 use ou_workers::cron::HandlerError;
@@ -273,13 +274,16 @@ pub async fn send_unresolved_reminders(
             match remind(deps, of, &due, now).await {
                 Ok(true) => reminded = reminded.saturating_add(1),
                 Ok(false) => {}
-                Err(error) => tracing::error!(
-                    record_id = %record_id,
-                    project_id = %project_id,
-                    table = of.table,
-                    error = %error,
-                    "a due reminder was not sent; the next run tries again"
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        record_id = %record_id,
+                        project_id = %project_id,
+                        table = of.table,
+                        error = %error,
+                        "a due reminder was not sent; the next run tries again"
+                    );
+                    one_failed("reminders", &error);
+                }
             }
         }
         if i64::try_from(rows.len()).unwrap_or(i64::MAX) < PAGE_SIZE || after.is_none() {
@@ -782,13 +786,16 @@ async fn take_up_left_reminders(
         match result {
             Ok(true) => taken_up = taken_up.saturating_add(1),
             Ok(false) => {}
-            Err(error) => tracing::error!(
-                record_id = %record_id,
-                project_id = %project_id,
-                table = of.table,
-                error = %error,
-                "a reminder a stopped run left was not taken up; the next run tries again"
-            ),
+            Err(error) => {
+                tracing::error!(
+                    record_id = %record_id,
+                    project_id = %project_id,
+                    table = of.table,
+                    error = %error,
+                    "a reminder a stopped run left was not taken up; the next run tries again"
+                );
+                one_failed("reminders", &error);
+            }
         }
     }
     Ok(taken_up)

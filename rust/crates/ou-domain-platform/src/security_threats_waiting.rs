@@ -26,6 +26,7 @@ use crate::security_user_erasure::unnaming::{
 };
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_runtime::job_failures::one_failed;
 use ou_security::log_parsers::ocsf::OcsfSeverity;
 use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
@@ -214,6 +215,7 @@ impl<'a> ThreatLine<'a> {
                 Ok(taken) => most = most.saturating_sub(taken),
                 Err(error) => {
                     tracing::error!(%project_id, %source_id, "SecurityCases: the threats that wait open their cases later: {error}");
+                    one_failed("threat sources", &error);
                     break;
                 }
             }
@@ -262,6 +264,7 @@ impl<'a> ThreatLine<'a> {
                 Err(error) => {
                     let fingerprint = &one.fingerprint;
                     tracing::error!(%source_id, fingerprint, "SecurityCases: a threat that waits could not be read: {error}");
+                    one_failed("threats", &error);
                     not_recorded.push(fingerprint.clone());
                 }
             }
@@ -539,7 +542,7 @@ impl DomainJobExecutor for OpenWaitingCases {
                 let opened = open_waiting_cases(&self.deps, source_id, until).await;
                 Turn {
                     done: opened.unwrap_or_else(|error| {
-                        tracing::error!(%source_id, "SecurityCases: the threats that wait open their cases later: {error}");
+                        tracing::error!(%source_id, "SecurityCases: the threats that wait open their cases later: {error}"); one_failed("threat sources", &error);
                         0
                     }),
                     // A source has a turn a minute.

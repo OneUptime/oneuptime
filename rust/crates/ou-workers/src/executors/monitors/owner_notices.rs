@@ -10,6 +10,7 @@ use crate::user_notifications::{
     UserNotificationService, UserWhatsAppPayload,
 };
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
@@ -102,6 +103,7 @@ pub(super) async fn send(
                 %error,
                 "{job_name}: an owner could not be told"
             );
+            one_failed("owners", &error);
         }
     }
 }

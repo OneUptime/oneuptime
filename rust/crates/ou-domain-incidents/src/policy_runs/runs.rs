@@ -11,6 +11,7 @@ use crate::policy_runs::stuck::StuckIn;
 use crate::state::DomainError;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
+use ou_runtime::job_failures::one_failed;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -134,6 +135,7 @@ pub async fn hand_started_run_to_escalation(
         Err(err) => {
             let message = format!("Could not hand on-call execution log {run_id} to its escalation after its start failed.");
             tracing::error!("{message} {err}");
+            one_failed("on-call runs", &err);
             false
         }
     }

@@ -422,6 +422,13 @@ impl EnterpriseJobExecutor {
                 let run = add_custom_channels_to_everyones_rules(&self.ctx.pool, now)
                     .await
                     .map_err(job_err)?;
+                let added = run.finished + run.joined;
+                ctx.report.partial(
+                    "additions to on-call rules",
+                    run.failed,
+                    added,
+                    run.first_error,
+                );
                 let left = if run.failed > 0 {
                     format!(
                         "; {} failed and are tried again by the next run",
@@ -431,7 +438,7 @@ impl EnterpriseJobExecutor {
                     String::new()
                 };
                 Ok((
-                    run.finished + run.joined,
+                    added,
                     format!(
                         "added {} custom channel(s) to everyone's on-call rules, and those that are on again to the rules of {} people who had joined while they were off{left}",
                         run.finished, run.joined
@@ -595,6 +602,8 @@ impl EnterpriseJobExecutor {
                         .await
                         .map_err(job_err)?;
                     let done = run.started - run.failed;
+                    ctx.report
+                        .partial("purchases", run.failed, done, run.first_error.clone());
                     Ok((done, run.sync_summary()))
                 }
             }

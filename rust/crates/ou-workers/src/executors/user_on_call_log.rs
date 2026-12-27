@@ -12,6 +12,7 @@ use crate::execution::JobDeadline;
 use crate::executors::support::{failed, root, table, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map};
 use sqlx::Row;
 use std::sync::Arc;
@@ -143,6 +144,7 @@ async fn hand_over_stuck_user_on_call_logs(
                         "Could not hand stuck on-call log {id} to the person's-log worker; it is tried again next minute."
                     );
                     tracing::error!("{err}");
+                    one_failed("on-call logs", &err);
                 }
             }
         }

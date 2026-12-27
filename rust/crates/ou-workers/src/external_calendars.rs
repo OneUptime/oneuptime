@@ -25,6 +25,7 @@ use ou_http_kit::{
     outbound_user_agent, send_pinned_request, HttpClientError, RetryConfig, SsrfError, SsrfPolicy,
 };
 use ou_ical::{CalendarError, CalendarEvent, CalendarEvents, Limits, Window};
+use ou_runtime::job_failures::one_failed;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -502,11 +503,14 @@ impl ExternalCalendarReader {
                 // One calendar that fails to be read never stops the rest.
                 match self.read_calendar(id).await {
                     Ok(()) => read += 1,
-                    Err(error) => tracing::error!(
-                        calendar_id = %id,
-                        %error,
-                        "an external calendar could not be read"
-                    ),
+                    Err(error) => {
+                        tracing::error!(
+                            calendar_id = %id,
+                            %error,
+                            "an external calendar could not be read"
+                        );
+                        one_failed("external calendars", &error);
+                    }
                 }
             }
             if is_last_batch || has_nothing_new {

@@ -25,6 +25,7 @@
 //!
 //! Never fails the scan: one problem's failure is logged and the others go on.
 
+use ou_runtime::job_failures::one_failed;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -563,6 +564,7 @@ pub async fn start_waiting_fixes(
                     Ok(read) => rules = Some(read),
                     Err(error) => {
                         tracing::error!(%project_id, lane = lane.as_str(), "AI: could not read the AI rules; OneUptime AI opens no pull request they may have kept out: {error}");
+                        one_failed("projects", &error);
                         break;
                     }
                 }
@@ -655,6 +657,7 @@ async fn fix_of_problem(
         }
         Err(error) => {
             tracing::error!(%project_id, %insight_id, lane = lane.as_str(), "AI: could not start a pull request; continuing with the others: {error}");
+            one_failed("problems", &error);
             ProblemStep::Nothing
         }
     }

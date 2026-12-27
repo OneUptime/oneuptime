@@ -4,6 +4,7 @@ use super::*;
 use crate::maintenance_schedule::MaintenanceEventTimes;
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::{DbError, PostgresErrorTranslator};
+use ou_runtime::job_failures::one_failed;
 use sqlx::postgres::PgRow;
 use sqlx::PgConnection;
 
@@ -243,6 +244,7 @@ pub async fn schedule_recurring_maintenance_events(
                     %error,
                     "The event that a recurring maintenance template is due for could not be created; the next run tries again"
                 );
+                one_failed("recurring maintenance templates", &error);
             }
         }
 

@@ -23,6 +23,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::CreateBy;
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -390,6 +391,7 @@ async fn change_state_of_due_events(
                             event.project_id,
                             change.done,
                         );
+                        one_failed("maintenance events", &err);
                         // Counted too, for whoever runs OneUptime
                         // (`ScheduledMaintenanceStateChangeFailures`).
                         ou_runtime::app_metrics::notification::count_maintenance_state_change_failure(

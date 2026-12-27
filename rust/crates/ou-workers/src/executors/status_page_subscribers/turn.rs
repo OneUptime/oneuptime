@@ -9,6 +9,7 @@ use super::sending::{Held, MessageTo, News, Place, Progress};
 use super::{LoadedStatusPage, LoadedSubscriber};
 use futures::future::{BoxFuture, Fuse, FusedFuture, FutureExt};
 use futures::stream::{FuturesUnordered, StreamExt};
+use ou_runtime::job_failures::one_failed;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -288,7 +289,7 @@ impl<'a> Turn<'a> {
                             status_page_id = %page.page.id,
                             %error,
                             "The subscribers of a status page could not be read"
-                        );
+                        ); one_failed("status pages", &error);
                         to_read.retain(|(other, _)| other.page.id != page.page.id);
                         unread.get_or_insert(error);
                     }
@@ -303,7 +304,7 @@ impl<'a> Turn<'a> {
                         tracing::error!(
                             %error,
                             "How far a notification to subscribers has come could not be written down"
-                        );
+                        ); one_failed("notifications to subscribers", &error);
                         kept.is_behind = true;
                         kept.has_news = true;
                     }

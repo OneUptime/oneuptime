@@ -40,6 +40,7 @@ use ou_db_pg::on_call_run_feed::ON_CALL_RUN_EXECUTION_STARTED_MESSAGE;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_delivery_ledger::timing::{self, PageStartMoment};
 use ou_runtime::app_metrics::notification::PageStartKind;
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -469,6 +470,7 @@ pub async fn review_ai_first_responder_holds(
                     error = %err,
                     "ReviewAiFirstResponderHolds failed for record"
                 );
+                one_failed("held pages", &err);
                 report.failed += 1;
             }
         }
@@ -893,6 +895,7 @@ async fn end_without_levels(deps: &ReviewAiHoldsDeps<'_>, run_id: Uuid) {
         Ok(_) => {}
         Err(error) => {
             tracing::error!(%run_id, %error, "Failed marking no-escalation-rule execution log as Error");
+            one_failed("on-call runs", &error);
         }
     }
 }
@@ -941,6 +944,7 @@ async fn page_first_level(
         return;
     };
     tracing::error!(%run_id, %error, "Hand-off escalation advance failed; handing back for ExecutePendingExecutions retry");
+    one_failed("on-call runs", &error);
     let handed_back = sqlx::query(
         r#"UPDATE "OnCallDutyPolicyExecutionLog"
            SET "lastEscalationRuleExecutedAt" = COALESCE("lastEscalationRuleExecutedAt", $2),

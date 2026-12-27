@@ -71,6 +71,7 @@ use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_markdown::MarkdownText;
 use ou_model_hooks::DashboardUrl;
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -227,6 +228,7 @@ pub async fn evaluate_due_slos_until(
                     error = %err,
                     "SLO evaluation failed for single SLO"
                 );
+                one_failed("SLOs", &err);
             }
         }
     }
@@ -905,6 +907,7 @@ async fn persist_and_notify_slo_evaluation(
                 project_id = %project_id,
                 "Slo:EvaluateSlos - Could not have the status of SLO {slo_id} posted: {err}"
             );
+            one_failed("SLOs", &err);
         }
     }
 
@@ -924,6 +927,7 @@ async fn persist_and_notify_slo_evaluation(
             project_id = %project_id,
             "Slo:EvaluateSlos - Error writing SLO metrics for SLO {slo_id}: {err}"
         );
+        one_failed("SLOs", &err);
     }
     Ok(())
 }
@@ -984,12 +988,15 @@ async fn evaluate_slo_rules_and_tiers(
         .await
         {
             Ok(actions) => summary.burn_rate_actions += actions,
-            Err(err) => tracing::error!(
-                slo_id = %slo_id,
-                project_id = %project_id,
-                "Slo:EvaluateSlos - Error evaluating burn rate rule {} for SLO {slo_id}: {err}",
-                rule.id
-            ),
+            Err(err) => {
+                tracing::error!(
+                    slo_id = %slo_id,
+                    project_id = %project_id,
+                    "Slo:EvaluateSlos - Error evaluating burn rate rule {} for SLO {slo_id}: {err}",
+                    rule.id
+                );
+                one_failed("burn rate rules", &err);
+            }
         }
     }
     // The tiers the SLO is not in first, so a superseded record closes before the new
@@ -1005,12 +1012,15 @@ async fn evaluate_slo_rules_and_tiers(
     for tier in ordered {
         match evaluate_policy_tier_outputs(&record_ctx, tier, current_tier).await {
             Ok(actions) => summary.policy_tier_actions += actions,
-            Err(err) => tracing::error!(
-                slo_id = %slo_id,
-                project_id = %project_id,
-                "Slo:EvaluateSlos - Error evaluating error budget policy tier {} for SLO {slo_id}: {err}",
-                tier.id_uuid
-            ),
+            Err(err) => {
+                tracing::error!(
+                    slo_id = %slo_id,
+                    project_id = %project_id,
+                    "Slo:EvaluateSlos - Error evaluating error budget policy tier {} for SLO {slo_id}: {err}",
+                    tier.id_uuid
+                );
+                one_failed("error budget policies", &err);
+            }
         }
     }
 }

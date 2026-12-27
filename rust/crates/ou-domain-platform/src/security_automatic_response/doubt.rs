@@ -28,6 +28,7 @@ use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_runtime::job_failures::one_failed;
 use ou_workers::ExecutorDeps;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, Row};
@@ -105,6 +106,7 @@ pub async fn lift_on_doubt(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u6
             Ok(count) => lifted += count,
             Err(error) => {
                 tracing::error!(%project_id, %error, "SecurityAutomaticResponseDoubt: could not check the project's automatic blocks for signed-in users");
+                one_failed("projects", &error);
             }
         }
     }
@@ -223,6 +225,7 @@ async fn check_project(
                 Ok(is_lifted) => lifted += u64::from(is_lifted),
                 Err(error) => {
                     tracing::error!(%project_id, action = %action.id, %error, "SecurityAutomaticResponseDoubt: could not lift the block of an address a signed-in user was seen from; the next pass does");
+                    one_failed("automatic blocks", &error);
                 }
             }
         }

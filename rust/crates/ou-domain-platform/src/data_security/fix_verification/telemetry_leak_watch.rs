@@ -12,6 +12,7 @@
 //!    back (kept rules firing again, metric redactions appearing again, or scanner seeing the
 //!    finding again after `fixedAt`) and calls `mark_came_back`.
 
+use ou_runtime::job_failures::one_failed;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
@@ -1115,6 +1116,7 @@ pub async fn watch_verified_fixes(
             tracing::error!(
                 "Fix verification: could not watch verified fix {fix_id} for its leak coming back; it is watched again next hour: {error}"
             );
+            one_failed("verified fixes", &error);
         }
     }
     0

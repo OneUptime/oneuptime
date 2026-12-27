@@ -46,6 +46,7 @@ use ou_config::automatic_records::AutomaticRecord;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, InteractionProps};
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
 };
@@ -297,6 +298,7 @@ pub async fn declare_incidents_when_wait_is_up(
                         error = %err,
                         "AlertIncidentRule evaluation failed for waiting alert; continuing"
                     );
+                    one_failed("alerts", &err);
                 }
             }
         }
@@ -512,6 +514,7 @@ pub async fn check_sla_breaches(
                         error = %err,
                         "CheckSlaBreaches failed for SLA; continuing"
                     );
+                    one_failed("incident SLAs", &err);
                 }
             }
         }
@@ -732,6 +735,7 @@ pub async fn send_sla_note_reminders(
                         error = %err,
                         "SendNoteReminders failed for SLA; continuing"
                     );
+                    one_failed("incident SLAs", &err);
                 }
             }
         }

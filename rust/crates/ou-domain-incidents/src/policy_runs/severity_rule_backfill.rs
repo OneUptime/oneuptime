@@ -24,6 +24,7 @@ use ou_cache::redis_semaphore::{LockRequest, Semaphore, SemaphoreError};
 use ou_db_pg::list_order::in_list_order;
 use ou_notifications::user_notification_rule_defaults::default_ladder_waits_for_channel;
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
+use ou_runtime::job_failures::one_failed;
 use ou_runtime::own_telemetry::with_queueing_trace;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Value};
@@ -776,12 +777,15 @@ async fn sweep(
         }
         match backfill_severity(pool, severity).await {
             Ok(count) => written = written.saturating_add(count),
-            Err(err) => tracing::error!(
-                job = JOB_NAME,
-                error = %err,
-                severity_id = %severity.id,
-                "failed to backfill notification rules for a severity"
-            ),
+            Err(err) => {
+                tracing::error!(
+                    job = JOB_NAME,
+                    error = %err,
+                    severity_id = %severity.id,
+                    "failed to backfill notification rules for a severity"
+                );
+                one_failed("severities", &err);
+            }
         }
     }
     Ok(written)

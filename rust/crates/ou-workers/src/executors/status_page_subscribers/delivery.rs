@@ -26,6 +26,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::slack::{markdown_to_webhook_text, SlackClient};
 use ou_notifications::subscriber_messages::TemplateValues;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_runtime::job_failures::one_failed;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -518,6 +519,7 @@ impl<'a> Sender<'a> {
                         %error,
                         "The subscribers of a status page could not be read"
                     );
+                    one_failed("status pages", &error);
                     delivery.stop(Stopped::Failed);
                     break;
                 }

@@ -46,6 +46,7 @@ use ou_analytics_api::cloud_cost::days::CostWindow;
 use ou_analytics_api::AnalyticsApiError;
 use ou_db_pg::{DbError, InteractionProps};
 use ou_model_hooks::budgets::read_cloud_budget_thresholds;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
@@ -1087,6 +1088,7 @@ impl<'a> Evaluator<'a> {
                         "Telling the owners a stopped run left to be told of CloudBudgetThresholdPassed {} failed. A later run tries again.",
                         notice.budget_id
                     );
+                    one_failed("notices to owners", &err);
                 }
             }
         }

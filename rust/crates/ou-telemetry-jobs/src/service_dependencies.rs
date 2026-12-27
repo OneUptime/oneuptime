@@ -27,6 +27,7 @@ use ou_databases::endpoint::{
 use ou_databases::resolver::{call_target, ADDRESS_ATTRIBUTES, PORT_ATTRIBUTES};
 use ou_db_ch::{QueryGuardrailTier, QuerySettings, TimeoutOverflowMode};
 use ou_db_pg::inventory_items::{bring_back, IS_BACK_WITH_TELEMETRY_SQL};
+use ou_runtime::job_failures::one_failed;
 use serde_json::{Map, Value};
 use sqlx::types::Uuid;
 use sqlx::{PgPool, Row};
@@ -1287,6 +1288,7 @@ async fn reconcile_nodes(
                     node.entity_type,
                     node.entity_key
                 );
+                one_failed("services", &error);
                 continue;
             }
         };
@@ -1343,6 +1345,7 @@ async fn reconcile_nodes(
                     node.entity_type,
                     node.entity_key
                 );
+                one_failed("services", &error);
             }
             continue;
         }
@@ -1367,6 +1370,7 @@ async fn reconcile_nodes(
                             node.entity_type,
                             node.entity_key
                         );
+                        one_failed("services", &error);
                         continue;
                     }
                 }
@@ -1414,6 +1418,7 @@ async fn reconcile_nodes(
                 node.entity_type,
                 node.entity_key
             );
+            one_failed("services", &error);
         }
     }
 }

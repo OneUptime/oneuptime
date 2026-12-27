@@ -31,6 +31,7 @@ use ou_config::automatic_records::AutomaticRecord;
 use ou_db_ch::parse_datetime_str;
 use ou_model_hooks::js;
 use ou_model_hooks::required_tags::normalize_cloud_tag_key;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
@@ -608,9 +609,12 @@ impl ProjectRun<'_> {
             match written {
                 Ok(true) => resolved += 1,
                 Ok(false) => {}
-                Err(error) => tracing::error!(
+                Err(error) => {
+                    tracing::error!(
                     "CloudTagWatcher: finding {finding} could not be brought up to date: {error}"
-                ),
+                );
+                    one_failed("tag findings", &error);
+                }
             }
         }
         Ok(resolved)
@@ -719,9 +723,12 @@ impl ProjectRun<'_> {
             .await;
             match kept {
                 Ok(_) => creators_found += 1,
-                Err(error) => tracing::error!(
+                Err(error) => {
+                    tracing::error!(
                     "CloudTagWatcher: the creator of finding {finding} could not be kept: {error}"
-                ),
+                );
+                    one_failed("tag findings", &error);
+                }
             }
         }
         Ok(creators_found)
@@ -814,9 +821,12 @@ impl ProjectRun<'_> {
                 .await;
             match kept {
                 Ok(()) => counted += 1,
-                Err(error) => tracing::error!(
-                    "CloudTagWatcher: account {account_id}'s count could not be kept: {error}"
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        "CloudTagWatcher: account {account_id}'s count could not be kept: {error}"
+                    );
+                    one_failed("cloud accounts", &error);
+                }
             }
         }
         // Kept as long as the costs are.

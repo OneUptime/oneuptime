@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::find_table;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, EVENT_ALERT_CREATED_OWNER,
@@ -509,6 +510,7 @@ pub async fn tell(deps: &ExecutorDeps, delivery: &Delivery, facts: &NoticeFacts)
                         error = %err,
                         "Could not say that this run is telling an owner of {NOTICE_KIND}. They are told by a later run."
                     );
+                    one_failed("notices to owners", &err);
                     continue;
                 }
             }
@@ -521,6 +523,7 @@ pub async fn tell(deps: &ExecutorDeps, delivery: &Delivery, facts: &NoticeFacts)
                 error = %err,
                 "Telling an owner of {NOTICE_KIND} failed"
             );
+            one_failed("notices to owners", &err);
         }
         let is_sent = sent.is_ok();
         if let Some(row_id) = row_id {

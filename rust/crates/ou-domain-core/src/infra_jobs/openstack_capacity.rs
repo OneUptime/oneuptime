@@ -34,6 +34,7 @@ use ou_openstack::capacity_snapshot::{
 };
 use ou_openstack::forecast::{read_capacity_history, HistoryPoint};
 use ou_openstack::js::iso;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::TelemetryImporter;
@@ -202,6 +203,7 @@ pub async fn run_openstack_refresh_capacity(
                     "{OPENSTACK_REFRESH_CAPACITY_JOB}: cloud {}: {error}",
                     cloud.id
                 );
+                one_failed("OpenStack clouds", &error);
                 run.failed.push(format!("cloud {}: {error}", cloud.id));
             }
         }

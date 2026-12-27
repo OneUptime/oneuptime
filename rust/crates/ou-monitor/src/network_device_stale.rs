@@ -29,6 +29,7 @@ use crate::records::steps_of_row;
 use crate::snmp_trap_routing::steps_naming;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::executors::monitors::DevicePollsBehind;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -672,6 +673,7 @@ impl Sweep<'_> {
             ) {
                 let error = error.to_string();
                 self.evaluator.give_up_check(Some(monitor_id), &error).await;
+                one_failed("monitors", &error);
             }
         }
         if !is_judged {

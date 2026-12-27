@@ -36,6 +36,7 @@ use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_config::should_block_private_addresses;
 use ou_db_pg::{DbError, InteractionProps, PgRow};
 use ou_http_kit::outbound_user_agent;
+use ou_runtime::job_failures::one_failed;
 use ou_security::log_parsers::js::{is_js_whitespace, js_lower, js_prefix, js_trim};
 use ou_security_connectors::redaction::short_error_text;
 use ou_security_connectors::transport::{GuardedTransport, HttpRequest, MAX_QUOTED_BODY_LENGTH};
@@ -306,7 +307,10 @@ impl WatchlistUrlReads {
         for turn in turns {
             match turn {
                 Ok(turn) => pass.add(turn),
-                Err(error) => tracing::error!("SecurityWatchlistUrlImport: {error}"),
+                Err(error) => {
+                    tracing::error!("SecurityWatchlistUrlImport: {error}");
+                    one_failed("projects", &error);
+                }
             }
         }
         Ok(pass)

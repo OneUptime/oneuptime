@@ -10,6 +10,7 @@ use crate::security_data_hooks::common::worker_job;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_jobs::PgJobQueue;
+use ou_runtime::job_failures::one_failed;
 use ou_security::log_parsers::js::js_date_parse;
 use ou_security_connectors::catalog::PUSHED_ALERTS_NOTHING_TO_POLL;
 use ou_security_connectors::redaction::short_error_text;
@@ -422,6 +423,7 @@ impl SecurityConnections {
                     summary.failed += 1;
                     let why = short_error_text(&why);
                     tracing::error!(%connection_id, "Security event connections: the scheduled poll could not be queued: {why}");
+                    one_failed("security event connections", &why);
                     let written = sqlx::query(
                         r#"UPDATE "SecurityEventConnection" SET "lastError" = $2, "updatedAt" = NOW()
                            WHERE "_id" = $1"#,
@@ -457,6 +459,7 @@ impl SecurityConnections {
                 Ok(false) => {}
                 Err(error) => {
                     tracing::error!(%run_id, error = %error, "Security event connections: a run no worker finished could not be given up on");
+                    one_failed("security event connections", &error);
                 }
             }
         }

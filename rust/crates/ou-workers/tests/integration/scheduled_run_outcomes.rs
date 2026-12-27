@@ -8,6 +8,7 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_jobs::{EnqueueJob, NackOutcome};
 use ou_runtime::app_metrics::{cron, worker};
+use ou_runtime::job_failures::one_failed;
 use ou_workers::cron::{CronOptions, FnJobHandler, HandlerError, WorkerJobContext};
 use ou_workers::execution::{
     execute_scheduled_job, turn_wait, CronLeaseStore, CronLockConfig, InMemoryCronLeaseStore,
@@ -352,6 +353,41 @@ async fn a_catalog_runs_record_keeps_what_its_executor_did() -> TestResult {
     assert_eq!(
         done.summary,
         format!("executed {} ({})", job.name, job.domain)
+    );
+    Ok(())
+}
+
+/// A run that goes on past what it could not do ends as failed, and its record says what failed:
+/// how a run ended is all that OneUptime Health and the master admins hear of it (#12930).
+#[tokio::test]
+async fn a_run_that_goes_on_past_a_failure_ends_as_failed() -> TestResult {
+    let goes_on = FnJobHandler::new("goes on", |ctx: WorkerJobContext| async move {
+        one_failed("monitors", &"the database closed the connection");
+        one_failed("monitors", &"no such monitor");
+        ctx.report.partial("probes", 1, 4, None);
+        Ok(())
+    });
+    let recorder = Arc::new(InMemoryRunRecorder::new());
+    let run = execute_scheduled_job(
+        params(
+            "Job:GoesOn",
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+        ),
+        goes_on,
+        leases(),
+        Some(Arc::clone(&recorder) as Arc<dyn ScheduledJobRunRecorder>),
+    )
+    .await;
+    assert!(run.is_err());
+    let records = recorder.records_for("Job:GoesOn");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, ScheduledJobOutcome::Failed);
+    assert_eq!(
+        records[0].error.as_deref(),
+        Some(
+            "1 of 5 probes failed; 2 of the monitors failed, the first: the database closed the connection"
+        )
     );
     Ok(())
 }

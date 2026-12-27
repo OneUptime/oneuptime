@@ -22,6 +22,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_runtime::job_failures::one_failed;
 use ou_security_connectors::ConnectorTransport;
 use ou_telemetry::project_retention::ProjectRetention;
 use ou_telemetry::service_resolution::TelemetryPillar;
@@ -1290,10 +1291,13 @@ pub async fn enqueue_due_reads(
             }
             match queue.enqueue(&read_job(connection_id)).await {
                 Ok(_) => queued += 1,
-                Err(error) => tracing::warn!(
-                    %connection_id,
-                    "AI connections: a due read could not be queued: {error}"
-                ),
+                Err(error) => {
+                    tracing::warn!(
+                        %connection_id,
+                        "AI connections: a due read could not be queued: {error}"
+                    );
+                    one_failed("AI connections", &error);
+                }
             }
         }
         if i64::try_from(claimed_count).unwrap_or(i64::MAX) < DUE_BATCH_SIZE {

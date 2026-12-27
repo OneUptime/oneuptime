@@ -28,6 +28,7 @@ use crate::data_observability::CheckError;
 use chrono::{DateTime, Utc};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::{write_found, FoundRow};
+use ou_runtime::job_failures::one_failed;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -377,6 +378,7 @@ pub async fn check_all_products(
                         product.id
                     );
                     tracing::error!("{error}");
+                    one_failed("data products", &error);
                 }
             }
         }

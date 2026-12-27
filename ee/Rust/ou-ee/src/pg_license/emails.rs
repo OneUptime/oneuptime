@@ -30,6 +30,7 @@ use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::AuthError;
 use ou_base_api::session_token::is_valid_email;
 use ou_db_pg::DbError;
+use ou_runtime::job_failures::one_failed;
 use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -239,6 +240,7 @@ impl PgLicenseStore {
                 Err(err) => {
                     let message = format!("Enterprise license server: the mail service did not take the {} email for license {}: {err}", email.activity_type, license.id);
                     tracing::error!("{message}");
+                    one_failed("emails", &err);
                 }
             }
         }
@@ -337,6 +339,7 @@ impl PgLicenseStore {
                 Err(err) => {
                     let message = format!("Enterprise license server: could not email the customer of license {}: {err}", license.id);
                     tracing::error!("{message}");
+                    one_failed("licenses", &err);
                     run.failed += 1;
                 }
             }
@@ -498,6 +501,7 @@ impl PgLicenseStore {
             {
                 let message = format!("EnterpriseLicense:SendLicenseNotificationEmails: Error while processing license of {}: {err}", license.company_name);
                 tracing::error!("{message}");
+                one_failed("licenses", &err);
                 run.failed += 1;
             }
         }

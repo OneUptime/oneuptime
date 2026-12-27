@@ -13,6 +13,7 @@
 //! 3. From merge on, `FixProductionVerifier` follows it with the same `TelemetryLeak` and
 //!    `StoreConfiguration` checks AI fixes get, announcing realtime whenever a shown column moves.
 
+use ou_runtime::job_failures::one_failed;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -452,6 +453,7 @@ impl DataSecurityLinkedFixes {
                     "DataSecurityLinkedFixes: could not write what it found of linked pull request {}: {error}",
                     link.id
                 );
+                one_failed("linked pull requests", &error);
                 continue;
             }
 
@@ -483,6 +485,7 @@ impl DataSecurityLinkedFixes {
                             "DataSecurityLinkedFixes: could not check newly merged linked pull request {}: {error}",
                             link.id
                         );
+                        one_failed("linked pull requests", &error);
                     }
                 }
             }

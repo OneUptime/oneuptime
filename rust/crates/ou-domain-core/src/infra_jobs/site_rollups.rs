@@ -34,6 +34,7 @@ use ou_model_hooks::network_device_status::{
     forget_polls_nobody_renews, queue_site_rollup_job, request_site_rollups,
     NETWORK_SITE_ROLLUP_JOB,
 };
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
@@ -114,6 +115,7 @@ pub async fn sweep_stale_rollups(
         tracing::error!(
             "Network devices that nobody polls still show what their last polls found: {err}"
         );
+        one_failed("network devices", &err);
     }
     let sites = find_sites_due_for_rollup(&deps.pool, MAX_SITES_PER_RUN, started).await?;
     let mut sweep = StaleRollupSweep {

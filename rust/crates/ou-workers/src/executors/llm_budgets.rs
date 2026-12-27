@@ -24,6 +24,7 @@
 //! (`oneuptime.llm.provider.cost`, `ou_ai::llm_connections`), of its provider and model. A bill
 //! names no service, so a service scope does not apply to it.
 
+use ou_runtime::job_failures::one_failed;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, NaiveTime, Utc};
@@ -1318,6 +1319,7 @@ pub async fn evaluate_llm_cost_budgets(
                         %error,
                         "LLM cost budget could not be evaluated"
                     );
+                    one_failed("AI budgets", &error);
                 }
             }
             (project.len(), Some(spends))

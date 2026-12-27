@@ -22,6 +22,7 @@ use super::runner::{
 use super::target::{read_resource_target, Target, AWS, AZURE, GCP};
 use chrono::{DateTime, Datelike, TimeZone, Utc};
 use ou_model_hooks::off_hours::DEFAULT_TIMEZONE;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -301,19 +302,26 @@ impl Engine {
             match ran {
                 Ok(Some(summary)) if summary.stopped > 0 || summary.started > 0 => acted += 1,
                 Ok(_) => {}
-                Err(error) => tracing::error!("Off-hours schedule {id} could not run: {error}"),
+                Err(error) => {
+                    tracing::error!("Off-hours schedule {id} could not run: {error}");
+                    one_failed("off-hours schedules", &error);
+                }
             }
         }
         match self.start_left_stops(now, deadline).await {
             Ok(started) => acted += started,
-            Err(error) => tracing::error!(
-                "Off-hours schedules: stops whose schedule went could not be started: {error}"
-            ),
+            Err(error) => {
+                tracing::error!(
+                    "Off-hours schedules: stops whose schedule went could not be started: {error}"
+                );
+                one_failed("off-hours schedules", &error);
+            }
         }
         if let Err(error) = self.tell_owners_started_again(now).await {
             tracing::error!(
                 "Off-hours schedules: owners could not be told what runs again: {error}"
             );
+            one_failed("notices to owners", &error);
         }
         Ok(acted)
     }
@@ -403,6 +411,7 @@ impl Engine {
             }
             if let Err(error) = self.advance(*id, now).await {
                 tracing::error!("Cloud savings: action {id} could not be started: {error}");
+                one_failed("cloud savings actions", &error);
             }
             let is_started: Option<bool> = sqlx::query_scalar(
                 r#"SELECT "status" IN ('Ended', 'Undoing') AND "failureMessage" IS NULL
@@ -598,6 +607,7 @@ impl Engine {
             .await?;
             if let Err(error) = self.advance(id, now).await {
                 tracing::error!("Cloud savings: action {id} could not be stopped: {error}");
+                one_failed("cloud savings actions", &error);
             }
             let Some((status, environment)) = self.status_of(id).await? else {
                 continue;

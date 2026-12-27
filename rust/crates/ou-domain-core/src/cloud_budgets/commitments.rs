@@ -21,6 +21,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps};
 use ou_model_hooks::js;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
@@ -1432,6 +1433,7 @@ async fn resolve_deleted(deps: &ExecutorDeps) {
     ] {
         if let Err(err) = resolve_alerts_of_deleted(deps, alerts, table, reason.words()).await {
             tracing::error!("The alerts of each {table} that is deleted are left open: {err}");
+            one_failed("alerts", &err);
         }
     }
 }

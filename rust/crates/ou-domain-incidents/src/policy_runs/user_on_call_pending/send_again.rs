@@ -7,6 +7,7 @@
 use super::execution::{is_project_member, why_over};
 use super::*;
 use crate::live_notifications::{sent_right_now, DueAgain, NOT_KNOWN_YET, NOT_SENT_YET};
+use ou_runtime::job_failures::one_failed;
 
 /// How long a notification is tried.
 pub(super) const TRIED_FOR_HOURS: i32 = 24;
@@ -209,6 +210,7 @@ async fn look_after(
     if let Err(error) = worked {
         report.failed += 1;
         tracing::error!(log_id = %page_id, %error, "Could not send what did not go out of an on-call page again; the next run tries it");
+        one_failed("on-call pages", &error);
     }
     report
 }

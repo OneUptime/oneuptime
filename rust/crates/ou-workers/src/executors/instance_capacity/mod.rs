@@ -38,6 +38,7 @@ use crate::executors::health_record::run_with_instance_health_lease;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::ChannelDispatcher;
 use chrono::{DateTime, Utc};
+use ou_runtime::job_failures::one_failed;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -446,6 +447,7 @@ pub(super) async fn run_capacity_evaluation_under_lease(
                     error = %err,
                     "Instance capacity notification state machine failed for check"
                 );
+                one_failed("capacity checks", &err);
             }
         }
     }
@@ -459,6 +461,7 @@ pub(super) async fn run_capacity_evaluation_under_lease(
             }
             Err(err) => {
                 tracing::warn!(error = %err, "Failed to record or prune InstanceCapacitySample rows");
+                one_failed("capacity checks", &err);
             }
         }
     }

@@ -18,6 +18,7 @@
 
 mod content;
 
+use ou_runtime::job_failures::one_failed;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -503,6 +504,7 @@ impl SummarySender {
                     Ok(()) => sent += 1,
                     Err(err) => {
                         tracing::error!(summary_id = %id, error = %err, "WorkspaceNotificationSummary:SendSummary: Error sending summary");
+                        one_failed("workspace summaries", &err);
                     }
                 }
             }

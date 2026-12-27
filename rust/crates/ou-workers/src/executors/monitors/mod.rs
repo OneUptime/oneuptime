@@ -58,6 +58,7 @@ use ou_model_hooks::monitor_template_change::{
     stamp_policies_on_template, within_criteria_change, CriteriaReplacedBecause,
 };
 use ou_model_hooks::probe_flags::{TELL_OWNERS_OF_GIVEN_MONITORS_JOB, TELL_OWNERS_OF_PROBES_JOB};
+use ou_runtime::job_failures::one_failed;
 use probes_news::{id_in, tell_owners_of_given_monitors, tell_whether_its_probes_check_it};
 use rule_move::{
     monitors_made_meanwhile, point_auto_import_rule, RuleMove, MAX_MONITORS_PER_CHANGE,
@@ -322,10 +323,13 @@ pub(super) async fn sweep_template_changes(
         let (project_id, id) = (project_id.to_string(), change_id.to_string());
         match queue_template_change(&queue, &project_id, &id).await {
             Ok(()) => picked_up += 1,
-            Err(error) => tracing::error!(
-                error = %error,
-                "Monitor template change: could not queue change {change_id} again; the next sweep tries again."
-            ),
+            Err(error) => {
+                tracing::error!(
+                    error = %error,
+                    "Monitor template change: could not queue change {change_id} again; the next sweep tries again."
+                );
+                one_failed("monitor template changes", &error);
+            }
         }
     }
     Ok(picked_up)

@@ -9,6 +9,7 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, UpdateBy};
 use ou_domain_incidents::domain_jobs::schedule_recurring_maintenance_events;
+use ou_runtime::job_failures::heard;
 use ou_testkit::or_skip;
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
@@ -74,10 +75,14 @@ impl Planned {
         Ok(id)
     }
 
+    fn deps(&self) -> ExecutorDeps {
+        let cache = Arc::new(LocalCacheBackend::new(100));
+        ExecutorDeps::new(self.world.pool.clone(), self.world.service.clone(), cache)
+    }
+
     /// A server that runs the job.
     fn server(&self) -> JoinHandle<Result<u64, String>> {
-        let cache = Arc::new(LocalCacheBackend::new(100));
-        let deps = ExecutorDeps::new(self.world.pool.clone(), self.world.service.clone(), cache);
+        let deps = self.deps();
         tokio::spawn(async move {
             schedule_recurring_maintenance_events(&deps, &JobDeadline::none())
                 .await
@@ -174,7 +179,8 @@ fn object(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
-/// Refused before it is written, and as it is written.
+/// Refused before it is written, and as it is written. The run that could not create it ends as
+/// failed (#12930).
 #[tokio::test]
 async fn an_event_that_could_not_be_created_is_created_by_the_next_run() -> TestResult {
     let p = or_skip!(Planned::start().await?);
@@ -194,7 +200,12 @@ async fn an_event_that_could_not_be_created_is_created_by_the_next_run() -> Test
         ),
     ] {
         p.sql(spoil).await?;
-        assert_eq!(p.run().await?, 0);
+        let deps = p.deps();
+        let endless = JobDeadline::none();
+        let (created, failed) = heard(schedule_recurring_maintenance_events(&deps, &endless)).await;
+        assert_eq!(created?, 0);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0].count, 1);
         assert!(p.events().await?.is_empty());
         assert_eq!(p.waits_for(template).await?, Some(due), "{spoil}");
         p.sql(mend).await?;

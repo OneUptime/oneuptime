@@ -24,6 +24,7 @@
 //! its owners are owed is written down with it, and has a job of its own ([`crate::owed_notices`]):
 //! whoever could not be told is told later, as long as it is still so, and nobody twice.
 
+use ou_runtime::job_failures::one_failed;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -698,6 +699,7 @@ async fn walk_pass(
                     "{RUNNER_LIVE_STATUS_JOB_NAME}: could not update Runner {}: {error}",
                     runner.id,
                 );
+                one_failed("Runners", &error);
             }
         }
         if page.len() < page_size {

@@ -38,6 +38,7 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_notifications::email_color::template_variables;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
+use ou_runtime::job_failures::one_failed;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -1587,6 +1588,7 @@ pub(crate) async fn send_owner_added(
                     error = %error,
                     "the owners added could not be read; the next run tells them"
                 );
+                one_failed("records", &error);
                 continue;
             }
         };
@@ -1604,7 +1606,7 @@ pub(crate) async fn send_owner_added(
                         record_id = %record_id,
                         error = %error,
                         "an owner added could not be told, as the database failed; the next run tells them"
-                    );
+                    ); one_failed("owners", &error);
                     true
                 });
             }

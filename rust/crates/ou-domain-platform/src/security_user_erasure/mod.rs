@@ -52,6 +52,7 @@ use findings::scan_findings;
 use mutations::is_any_pending;
 use ou_crypto::{decrypt_with_rotation, encrypt};
 use ou_db_ch::{ClickHouseClient, ClickHouseError, QuerySettings, TimeoutOverflowMode};
+use ou_runtime::job_failures::one_failed;
 use ou_security::log_parsers::scrubbed::is_current_scrub_hash_token;
 use ou_workers::execution::JobDeadline;
 use ou_workers::owed_notices::{Notice as _, ProjectOwnersEmail};
@@ -1703,6 +1704,7 @@ async fn record_failure(
         reason = %truncated,
         "SecurityUserErasure: erasure request failed"
     );
+    one_failed("erasure requests", &truncated);
 
     if attempts < MAX_ERASURE_ATTEMPTS {
         if let Err(error) = sqlx::query(
