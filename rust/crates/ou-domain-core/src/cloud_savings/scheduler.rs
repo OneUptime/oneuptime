@@ -8,11 +8,10 @@
 //! the schedule is switched off (in its working hours) or deleted (at once). It never stops
 //! what is production, or what nothing says is not.
 //!
-//! A schedule's last run is kept on it (`lastRunSummary`): whether its hours were running,
-//! what it picked, stopped, started and skipped, its hours this month and its next change,
-//! which the Schedules page shows. A summary with no `runningNow` (a schedule's first run,
-//! or one written by the release that did not run schedules) is read as not knowing
-//! whether the hours turned: outside working hours the picked resources are stopped.
+//! A schedule's last run is kept on it (`lastRunAt`, `lastRunSummary`): whether its hours were
+//! running, what it picked, stopped, started and skipped, its hours this month and its next
+//! change, which the Schedules page shows. One that is switched on, or given others to stop,
+//! has no last run from then on (`CloudOffHoursScheduleHooks`): its next run is its first.
 
 use super::environment::{self, HoldReason};
 use super::hours::{is_within_working_hours, next_change, OffHours, DEFAULT_TIMEZONE};
@@ -122,16 +121,48 @@ pub struct Schedule {
     pub stops_instances: bool,
     /// Whether it stops databases.
     pub stops_databases: bool,
-    /// What its last run kept.
-    pub last_run_summary: Option<Value>,
+    /// Its last run, if it ran since it was made, switched on or given others to stop.
+    pub last_run: Option<LastRun>,
+    /// The version of its row, which every change of it moves on.
+    pub version: Option<i32>,
+}
+
+/// What a schedule's last run left on it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastRun {
+    /// When it ran.
+    pub at: DateTime<Utc>,
+    /// What it kept (`lastRunSummary`).
+    pub summary: Map<String, Value>,
+}
+
+impl LastRun {
+    /// Whether it was in the break from working hours that `now` is in, so what the schedule
+    /// picks has been stopped. A summary with no `runningNow` is of the release that did not run
+    /// schedules: it was in none.
+    fn was_in_this_break(&self, hours: &OffHours<'_>, now: DateTime<Utc>) -> bool {
+        self.summary.get("runningNow") == Some(&Value::Bool(false))
+            && next_change(hours, self.at).is_none_or(|(turn, _)| turn > now)
+    }
+
+    /// A number of its summary, 0 when it has none.
+    fn count(&self, key: &str) -> u64 {
+        self.summary
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|count| count.is_finite() && *count > 0.0)
+            .map_or(0, |count| count as u64)
+    }
 }
 
 const SCHEDULE_COLUMNS: &str = r#""_id", "projectId", "isEnabled", "cloudAccountId", "tagKey",
     "tagValue", "timezone", "workingDays", "startTime", "stopTime", "stopsInstances",
-    "stopsDatabases", "lastRunSummary""#;
+    "stopsDatabases", "lastRunAt", "lastRunSummary", "version""#;
 
 impl Schedule {
     fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        let last_run_at: Option<DateTime<Utc>> = row.try_get("lastRunAt")?;
+        let last_run_summary: Option<Value> = row.try_get("lastRunSummary")?;
         Ok(Self {
             id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
@@ -145,7 +176,14 @@ impl Schedule {
             stop_time: row.try_get("stopTime")?,
             stops_instances: row.try_get("stopsInstances")?,
             stops_databases: row.try_get("stopsDatabases")?,
-            last_run_summary: row.try_get("lastRunSummary")?,
+            last_run: last_run_at.map(|at| LastRun {
+                at,
+                summary: match last_run_summary {
+                    Some(Value::Object(summary)) => summary,
+                    _ => Map::new(),
+                },
+            }),
+            version: row.try_get("version")?,
         })
     }
 
@@ -229,14 +267,6 @@ pub fn scheduled_hours_this_month(
     let to = ended_at.map_or(now, |ended| ended.min(now));
     let hours = (to - from).num_milliseconds() as f64 / 3_600_000.0;
     ((hours * 100.0).round() / 100.0).max(0.0)
-}
-
-fn count(last: &Map<String, Value>, key: &str) -> u64 {
-    last.get(key)
-        .and_then(|v| v.as_f64())
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .map(|v| v as u64)
-        .unwrap_or(0)
 }
 
 impl Engine {
@@ -417,23 +447,19 @@ impl Engine {
         }
         let hours = schedule.hours();
         let running_now = is_within_working_hours(&hours, now);
-        let last: Map<String, Value> = schedule
-            .last_run_summary
-            .as_ref()
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let was_running: Option<bool> = last.get("runningNow").and_then(Value::as_bool);
+        let last_run = schedule.last_run.as_ref();
+        let last_count = |key: &str| last_run.map_or(0, |last| last.count(key));
         let mut summary = RunSummary {
             running_now,
-            matched: count(&last, "matched"),
-            skipped_production: count(&last, "skippedProduction"),
-            skipped_not_known: count(&last, "skippedNotKnown"),
-            skipped_no_access: count(&last, "skippedNoAccess"),
+            matched: last_count("matched"),
+            skipped_production: last_count("skippedProduction"),
+            skipped_not_known: last_count("skippedNotKnown"),
+            skipped_no_access: last_count("skippedNoAccess"),
             ..RunSummary::default()
         };
-        // Working hours ended (or the schedule's first run is outside them): stop.
-        if !running_now && was_running != Some(false) {
+        let has_stopped = last_run.is_some_and(|last| last.was_in_this_break(&hours, now));
+        // Working hours ended since its last run, or it has none: stop.
+        if !running_now && !has_stopped {
             self.stop_picked(schedule, &mut summary, now).await?;
         }
         if running_now {
@@ -444,15 +470,17 @@ impl Engine {
         summary.hours_this_month = self.hours_this_month(schedule.id, now).await?;
         summary.next_change_at = next_change(&hours, now)
             .map(|(at, _)| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        // Changed while it ran, a schedule may have begun anew: its next run reads it as it is.
         sqlx::query(
             r#"UPDATE "CloudOffHoursSchedule"
                SET "lastRunAt" = $2, "lastRunSummary" = $3,
                    "updatedAt" = $2, "version" = "version" + 1
-               WHERE "_id" = $1"#,
+               WHERE "_id" = $1 AND "version" IS NOT DISTINCT FROM $4"#,
         )
         .bind(schedule.id)
         .bind(now)
         .bind(serde_json::to_value(&summary).unwrap_or_else(|_| json!({})))
+        .bind(schedule.version)
         .execute(&self.pool)
         .await?;
         Ok(Some(summary))
@@ -829,6 +857,31 @@ mod tests {
             scheduled_hours_this_month(at("2026-12-17T00:00:00Z"), None, now),
             0.0
         );
+    }
+
+    #[test]
+    fn a_break_lasts_until_working_hours_run_again() {
+        let hours = |stop_time| OffHours {
+            timezone: DEFAULT_TIMEZONE,
+            working_days: None,
+            start_time: "08:00",
+            stop_time,
+        };
+        let run = |at: DateTime<Utc>, summary: Value| LastRun {
+            at,
+            summary: summary.as_object().cloned().unwrap_or_default(),
+        };
+        let friday_evening = at("2026-12-18T20:00:00Z");
+        let (saturday, monday_evening) = (at("2026-12-19T12:00:00Z"), at("2026-12-21T20:00:00Z"));
+        let stopped = run(friday_evening, json!({"runningNow": false}));
+        assert!(stopped.was_in_this_break(&hours("19:00"), saturday));
+        // Monday's working hours ran since, and by hours that end later so did Friday's.
+        assert!(!stopped.was_in_this_break(&hours("19:00"), monday_evening));
+        assert!(!stopped.was_in_this_break(&hours("21:00"), saturday));
+        // A run in working hours, and one that does not say, stopped nothing.
+        for summary in [json!({"runningNow": true}), json!({"status": "evaluated"})] {
+            assert!(!run(friday_evening, summary).was_in_this_break(&hours("19:00"), saturday));
+        }
     }
 
     #[test]
