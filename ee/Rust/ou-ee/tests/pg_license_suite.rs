@@ -3037,6 +3037,25 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
             "{label} must not fall back to unguarded Client::default()"
         );
     }
+    for (label, src) in [
+        (
+            "marketplace_clients/mod.rs",
+            include_str!("../src/marketplace_clients/mod.rs"),
+        ),
+        (
+            "marketplace_clients/purchase_resolver.rs",
+            include_str!("../src/marketplace_clients/purchase_resolver.rs"),
+        ),
+    ] {
+        assert!(
+            src.contains("marketplace_http_client("),
+            "{label} must build its HTTP client via marketplace_http_client"
+        );
+        assert!(
+            !src.contains("Client::builder()"),
+            "{label} must not construct an unwrapped Client::builder()"
+        );
+    }
     Ok(())
 }
 

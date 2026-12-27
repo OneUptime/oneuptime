@@ -635,6 +635,60 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
         Err(OidcVerifyError::Invalid("audience mismatch"))
     ));
 
+    // Redirect responses on JWKS and AWS resolution must be refused, never followed (#21139).
+    let redirect_app = Router::new()
+        .route(
+            "/jwks-redirect",
+            get({
+                let target = jwks_url.clone();
+                move || {
+                    let target = target.clone();
+                    async move { (StatusCode::FOUND, [(header::LOCATION, target)]) }
+                }
+            }),
+        )
+        .route(
+            "/aws-redirect",
+            post(|| async move {
+                (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, "https://example.invalid/")],
+                )
+            }),
+        );
+    let redirect_base = spawn_router(redirect_app).await?;
+    let redirect_jwks_url = format!("{redirect_base}/jwks-redirect");
+    let valid_jwt_for_redirect = signer.sign_jwt(
+        "k1",
+        &json!({
+            "iss": "https://issuer.test",
+            "aud": "aud.test",
+            "exp": (now + ChronoDuration::hours(1)).timestamp()
+        }),
+    )?;
+    assert_eq!(
+        verifier
+            .verify_rs256(&valid_jwt_for_redirect, &redirect_jwks_url, &iss, &aud, now)
+            .await,
+        Err(OidcVerifyError::FetchFailed)
+    );
+    let aws_redirect_env = EnvSource::from_pairs([
+        ("AWS_MARKETPLACE_ACCESS_KEY_ID", "AKIA_TEST"),
+        ("AWS_MARKETPLACE_SECRET_ACCESS_KEY", "secret-test"),
+        (
+            "AWS_MARKETPLACE_METERING_ENDPOINT",
+            &format!("{redirect_base}/aws-redirect"),
+        ),
+    ]);
+    let aws_redirect_resolver =
+        HttpMarketplacePurchaseResolver::from_env(&aws_redirect_env, Arc::clone(&verifier));
+    assert!(matches!(
+        aws_redirect_resolver
+            .resolve(CloudMarketplaceKind::Aws, "tok-redirect")
+            .await,
+        Err(MarketplaceTokenRefusal::Failed)
+    ));
+
     // 2. Production HttpMarketplacePurchaseResolver across AWS, Azure, GCP, and unconfigured/Vercel!
     let unconf =
         HttpMarketplacePurchaseResolver::from_env(&EnvSource::new(), Arc::clone(&verifier));
