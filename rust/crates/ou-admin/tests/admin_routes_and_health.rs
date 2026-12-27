@@ -1374,6 +1374,7 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
             "restart",
             "guide",
             "page",
+            "isReadOnce",
             "change",
             "roles",
         ] {

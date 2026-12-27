@@ -386,6 +386,7 @@ pub fn usable_inbound_email_webhook_secret(value: Option<&str>) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_list::settings_list;
 
     #[test]
     fn an_inbound_email_secret_from_the_guide_is_none_of_your_own() {
@@ -503,6 +504,24 @@ mod tests {
         assert_eq!(config.messaging.smtp_from_email, "first@example.com");
         assert_eq!(config.encryption.previous, None);
         assert_eq!(config.accounts_url, "http://localhost/accounts");
+    }
+
+    /// What is copied into the server's settings while it is new is said to be read then, with
+    /// the page that holds it afterwards, and nothing else is.
+    #[test]
+    fn the_settings_only_a_new_server_reads_say_so() {
+        let copied = |pairs: &[(&str, &str)]| {
+            let config = SetupConfig::from_env(&env(pairs));
+            (config.messaging, config.clickhouse_capacity)
+        };
+        let unset = copied(&[]);
+        for setting in settings_list() {
+            let is_copied = ["true", "false"]
+                .into_iter()
+                .any(|value| copied(&[(setting.name.as_str(), value)]) != unset);
+            assert_eq!(setting.is_read_once, is_copied, "{}", setting.name);
+            assert!(!is_copied || setting.starting_value_of.is_some());
+        }
     }
 
     #[test]

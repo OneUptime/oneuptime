@@ -47,6 +47,8 @@ export interface ConfigurationRow {
   guide: string | null;
   // The Admin Dashboard page that holds its value, or that it overrides.
   page: string | null;
+  // Only a new server reads it, once: `page` holds the value from then on.
+  isReadOnce: boolean;
   // The exact line to write to change it on this server: in config.env, or in values.yaml.
   change: string;
   // Its value in each role, when OneUptime's processes do not all run with the same one.

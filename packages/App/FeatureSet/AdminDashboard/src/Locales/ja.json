@@ -782,6 +782,7 @@
         "noValue": "なし",
         "valid": "有効",
         "startingValue": "新しいサーバーの初期値です。そのページを保存すると、以後はページに保存された値で動作します。",
+        "startingValueReadOnce": "サーバーが新しいときに一度だけ読み取られます。以後は、そのページに保存された値で動作します。",
         "appliesLive": "即時に反映",
         "needsNpmStart": "npm start が必要",
         "needsHelmUpgrade": "helm upgrade が必要",

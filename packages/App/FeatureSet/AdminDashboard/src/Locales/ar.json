@@ -782,6 +782,7 @@
         "noValue": "لا شيء",
         "valid": "صالح",
         "startingValue": "القيمة التي يبدأ بها الخادم الجديد. وبعد حفظ صفحته، تحمل الصفحة القيمة التي يعمل بها.",
+        "startingValueReadOnce": "تُقرأ مرة واحدة، حين يكون الخادم جديدًا. وبعد ذلك تحمل صفحتها القيمة التي يعمل بها.",
         "appliesLive": "يُطبَّق مباشرةً",
         "needsNpmStart": "يحتاج إلى npm start",
         "needsHelmUpgrade": "يحتاج إلى helm upgrade",

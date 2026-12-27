@@ -376,7 +376,13 @@ export const renderSettingRegistry: (data: {
 
     entry["owner"] = getSettingOwner(setting);
 
-    for (const key of ["forOneRunOf", "replacedBy", "since"] as const) {
+    for (const key of [
+      "startingValueOf",
+      "isReadOnce",
+      "forOneRunOf",
+      "replacedBy",
+      "since",
+    ] as const) {
       if (setting[key] !== undefined) {
         entry[key] = setting[key];
       }
@@ -545,9 +551,9 @@ export const renderReadByEnterprise: (
  *
  * And what Admin Dashboard > Settings > Configuration says of it, as
  * ConfigurationPage.ts said it (#15575): its group, its description, what it
- * takes in words, what a change needs, its guide, the page that holds or
- * that it overrides, and the Helm value that sets it; with the groups, in
- * their order.
+ * takes in words, what a change needs, its guide, the page that holds it
+ * (and whether only a new server reads the setting) or that it overrides,
+ * and the Helm value that sets it; with the groups, in their order.
  */
 export const renderSettingList: (
   groups: ReadonlyArray<SettingGroupDefinition>,
@@ -607,6 +613,7 @@ export const renderSettingList: (
       for (const key of [
         "guide",
         "startingValueOf",
+        "isReadOnce",
         "overridesPage",
       ] as const) {
         if (setting[key] !== undefined) {
@@ -848,6 +855,10 @@ export const describeSettingRestart: (setting: SettingDefinition) => string = (
   // Nothing to restart: it is given to the run that needs it (#13036).
   if (setting.forOneRunOf) {
     return `set in the shell, for one run of ${setting.forOneRunOf}`;
+  }
+
+  if (setting.isReadOnce) {
+    return `its page in the Admin Dashboard: \`${setting.startingValueOf}\``;
   }
 
   switch (getSettingRestart(setting)) {
