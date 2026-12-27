@@ -864,7 +864,12 @@ impl VercelProvider {
         .fetch_optional(&mut *tx)
         .await?;
         let resource_id = match earlier {
-            Some(resource_id) => resource_id,
+            Some(resource_id) => {
+                // Close the transaction and release the advisory lock before issuing
+                // subsequent pool queries so retries never hold locks or deadlock small pools.
+                tx.rollback().await?;
+                resource_id
+            }
             None => {
                 let ResourceOwner {
                     id: owner,
@@ -1083,44 +1088,57 @@ impl VercelProvider {
                 "The user's email address is not valid.",
             ));
         }
-        let existing: Option<(Uuid, bool, bool)> = sqlx::query_as(
-            r#"SELECT _id, COALESCE("isBlocked", false), COALESCE("isEmailVerified", false)
+        let settings: Option<(Option<bool>, Option<bool>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "disableSignup", "disableUserProjectCreation", "blockedEmailDomains"
+               FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .fetch_optional(&mut **tx)
+        .await?;
+        let (is_sign_up_off, is_project_creation_off, blocked_domains) =
+            settings.unwrap_or_default();
+        let project_creation_restricted = || {
+            VercelRefusal::forbidden("Project creation is restricted to admin users.").saying(
+                "Project creation is restricted to admin users only on this OneUptime Server. Please contact your server admin.",
+            )
+        };
+        let existing: Option<(Uuid, bool, bool, bool)> = sqlx::query_as(
+            r#"SELECT _id, COALESCE("isBlocked", false), COALESCE("isEmailVerified", false),
+                      COALESCE("isMasterAdmin", false)
                FROM "User" WHERE email = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(&email)
         .fetch_optional(&mut **tx)
         .await?;
         match existing {
-            Some((_, true, _)) => {
+            Some((_, true, _, _)) => {
                 return Err(VercelRefusal::forbidden("The OneUptime account is blocked.").saying(
                     "The OneUptime account with your email address is blocked. Contact OneUptime support.",
                 ))
             }
             // Someone other than the address's owner may have registered it: the project is
             // theirs once they have proved the mailbox.
-            Some((_, _, false)) => {
+            Some((_, _, false, _)) => {
                 return Err(VercelRefusal::forbidden("The OneUptime account's email address is not verified.")
                     .saying("A OneUptime account with your email address exists, but its email address is not verified. Sign in at oneuptime.com and verify it, then add OneUptime again."))
             }
-            Some((id, _, _)) => {
+            Some((id, _, _, is_master_admin)) => {
+                if is_project_creation_off == Some(true) && !is_master_admin {
+                    return Err(project_creation_restricted());
+                }
                 return Ok(ResourceOwner {
                     id,
                     email,
                     is_new: false,
-                })
+                });
             }
             None => {}
         }
-        let settings: Option<(Option<bool>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "disableSignup", "blockedEmailDomains" FROM "GlobalConfig"
-               WHERE "deletedAt" IS NULL LIMIT 1"#,
-        )
-        .fetch_optional(&mut **tx)
-        .await?;
-        let (is_sign_up_off, blocked_domains) = settings.unwrap_or_default();
         if is_sign_up_off == Some(true) {
             return Err(VercelRefusal::forbidden("Sign up is disabled.")
                 .saying("OneUptime is not taking new accounts right now."));
+        }
+        if is_project_creation_off == Some(true) {
+            return Err(project_creation_restricted());
         }
         // OneUptime Cloud makes no account that a sign-up would be refused.
         if let Some(refusal) = account_refusal(&email, true, blocked_domains.as_deref()) {
@@ -1221,6 +1239,9 @@ impl VercelProvider {
             self.previous_encryption_secret.as_deref(),
         );
         let key = key.map_err(|err| format!("the resource's ingestion key: {err}"))?;
+        if key.is_empty() {
+            return Err("the resource's ingestion key is empty".to_string().into());
+        }
         Ok(json!([
             { "name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": format!("{}/otlp", self.public_origin) },
             { "name": "OTEL_EXPORTER_OTLP_HEADERS", "value": format!("x-oneuptime-token={key}") },
