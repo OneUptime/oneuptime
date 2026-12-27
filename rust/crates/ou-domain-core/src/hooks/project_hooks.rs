@@ -459,6 +459,12 @@ impl ModelHooks for ProjectHooks {
             billing_enabled,
         )
         .await?;
+        crate::project_defaults::assert_audit_log_settings_change_is_licensed_on_create(
+            &create_by.data,
+            &create_by.props,
+            billing_enabled,
+            self.enterprise_features.as_deref(),
+        )?;
         crate::project_defaults::assert_project_telemetry_retention_within_limit(
             ctx.service,
             ctx.table,
@@ -654,6 +660,14 @@ impl ModelHooks for ProjectHooks {
             &mut update_by.data,
             &update_by.props,
             billing_enabled,
+        )
+        .await?;
+        crate::project_defaults::assert_audit_log_settings_change_is_licensed_on_update(
+            ctx.service,
+            ctx.table,
+            &mut update_by,
+            billing_enabled,
+            self.enterprise_features.as_deref(),
         )
         .await?;
 
