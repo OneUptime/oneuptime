@@ -5,6 +5,7 @@
 //! their chat tools and their webhook (`test_sends`), and their push devices (`push_devices`).
 
 mod api_keys;
+mod master_admin_recovery;
 mod method_addresses;
 mod profile_admin;
 mod push_devices;
@@ -16,6 +17,7 @@ mod tests;
 mod two_factor_notifications;
 
 use api_keys::*;
+pub use master_admin_recovery::recover_master_admin;
 use method_addresses::*;
 pub(crate) use profile_admin::*;
 pub(crate) use push_devices::PushDeviceHooks;

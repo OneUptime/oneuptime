@@ -232,7 +232,7 @@ OneUptime envía un correo a la dirección que tenía tu cuenta cada vez que esa
 :::
 
 :::details Perdí mi aplicación de autenticación
-En el segundo paso del inicio de sesión, elige **¿Perdió el acceso a su aplicación de autenticación?** y escribe uno de tus códigos de respaldo. Luego abre **Seguridad → Autenticación de dos factores** y añade tu aplicación nueva. Sin códigos de respaldo, pide a un administrador de tu instalación de OneUptime que restablezca la autenticación de dos factores de tu cuenta.
+En el segundo paso del inicio de sesión, elige **¿Perdió el acceso a su aplicación de autenticación?** y escribe uno de tus códigos de respaldo. Luego abre **Seguridad → Autenticación de dos factores** y añade tu aplicación nueva. Sin códigos de respaldo, pide a un administrador de tu instalación de OneUptime que restablezca la autenticación de dos factores de tu cuenta. Si eres el único, consulta [Dejar entrar de nuevo a un administrador maestro](/docs/self-hosted/hardening#dejar-entrar-de-nuevo-a-un-administrador-maestro).
 :::
 
 :::details Al iniciar sesión me pide esperar antes de probar otro código

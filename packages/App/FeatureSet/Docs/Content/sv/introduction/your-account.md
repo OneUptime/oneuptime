@@ -232,7 +232,7 @@ OneUptime mejlar adressen som ditt konto hade varje gång adressen ändras: när
 :::
 
 :::details Jag har tappat bort min autentiseringsapp
-I inloggningens andra steg väljer du **Förlorat åtkomsten till din autentiseringsapp?** och anger en av dina reservkoder. Öppna sedan **Säkerhet → Tvåfaktorsautentisering** och lägg till din nya app. Utan reservkoder ber du en administratör för din OneUptime-installation att återställa tvåfaktorsautentiseringen för ditt konto.
+I inloggningens andra steg väljer du **Förlorat åtkomsten till din autentiseringsapp?** och anger en av dina reservkoder. Öppna sedan **Säkerhet → Tvåfaktorsautentisering** och lägg till din nya app. Utan reservkoder ber du en administratör för din OneUptime-installation att återställa tvåfaktorsautentiseringen för ditt konto. Är du den enda, se [Släpp in en huvudadministratör igen](/docs/self-hosted/hardening#släpp-in-en-huvudadministratör-igen).
 :::
 
 :::details Inloggningen ber mig vänta innan jag provar en annan kod

@@ -70,6 +70,27 @@ Uma página de status recebe o seu maior público enquanto algo está fora do ar
 - **Sessões.** Limite quanto tempo um login dura, e quanto tempo ele pode ficar sem uso, com [Duração da sessão](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Mínimo privilégio.** Dê a cada pessoa, equipe e chave de API só as permissões de que ela precisa, e uma data de expiração a cada chave de API. Veja [Permissões](/docs/permissions/index).
 
+### Deixar um administrador mestre entrar de novo
+
+Um administrador mestre que perdeu a segunda etapa ou a senha pede a outro administrador mestre para redefini-la. O único volta a entrar com um comando, executado onde o OneUptime roda:
+
+:::tabs
+@tab Docker Compose
+A partir da pasta em que o OneUptime foi instalado:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+O comando remove os apps autenticadores, as chaves de acesso, as chaves de segurança e os códigos de backup da conta, encerra as sessões dela e mostra um link para escolher uma nova senha. O link funciona uma vez, dentro de um dia, para quem o tiver. Se antes era pedida uma segunda etapa, ela continua sendo pedida: a conta configura uma nova no próximo login. O comando só funciona para administradores mestres e fica registrado no [registro de auditoria](/docs/configuration/audit-logs) (Enterprise Edition) dos projetos deles.
+
+No início rápido independente, execute `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`.
+
 ## Registrar o que acontece
 
 - Ative os [Registros de auditoria](/docs/configuration/audit-logs) (Enterprise Edition) em todos os projetos. Cada entrada registra quem agiu, o que fez com qual recurso e a mudança; ninguém pode editar nem excluir uma entrada, e ela é mantida por 7 a 180 dias.

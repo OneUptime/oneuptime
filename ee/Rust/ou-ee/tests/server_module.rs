@@ -25,6 +25,7 @@ use logged::Logged;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
 use ou_app::enterprise::{EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount};
+use ou_app::recover_admin::recover_admin;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
@@ -621,6 +622,57 @@ async fn app_database_with_enterprise_registers_all_hooks_without_collision() ->
     let parts = Parts::new(&[("BILLING_ENABLED", "true")]).await?;
     let module: Arc<dyn EnterpriseModule> = Arc::new(OneUptimeEnterprise::default());
     let _db = AppDatabase::with_enterprise(&parts.env, &parts.datastores, Some(&module))?;
+    Ok(())
+}
+
+/// `oneuptime recover-admin` runs beside the server, and what it does is in the audit log all the
+/// same (#13401): it knows as well as the server does whose plan has one.
+#[tokio::test]
+async fn a_master_admin_let_back_in_is_in_the_audit_log_of_their_project() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    sqlx::query(
+        r#"WITH "ada" AS (
+               INSERT INTO "User" (version, email, slug, "isMasterAdmin")
+               VALUES (1, 'ada@example.com', 'ada', true) RETURNING _id
+           ), "shop" AS (
+               INSERT INTO "Project" (version, name, slug, "enableAuditLogs", "planName")
+               VALUES (1, 'Shop', 'shop', true, 'Enterprise') RETURNING _id
+           ), "owners" AS (
+               INSERT INTO "Team" (version, "projectId", name, slug)
+               SELECT 1, _id, 'Owners', 'owners' FROM "shop" RETURNING _id, "projectId"
+           )
+           INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           SELECT 1, "owners"."projectId", "owners"._id, "ada"._id, true FROM "owners", "ada""#,
+    )
+    .execute(&pool)
+    .await?;
+    let url = url::Url::parse(db.url())?;
+    let env = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "true"),
+        ("BLOB_STORE_BACKEND", "memory"),
+        ("DATABASE_HOST", url.host_str().unwrap_or_default()),
+        ("DATABASE_PORT", &url.port().unwrap_or(5432).to_string()),
+        ("DATABASE_USERNAME", url.username()),
+        ("DATABASE_PASSWORD", url.password().unwrap_or_default()),
+        ("DATABASE_NAME", url.path().trim_start_matches('/')),
+    ]);
+    let config = AppConfig::from_env(&env, Some(AppRole::All), None)?;
+    let module: Arc<dyn EnterpriseModule> = Arc::new(OneUptimeEnterprise::default());
+    recover_admin(&config, &env, Some(module), "ada@example.com").await?;
+    let entries: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT "entry" FROM "ou_jobs", jsonb_array_elements("payload"::jsonb -> 'data' -> 'rows') "entry"
+           WHERE "queue" = 'AuditLogWrite'"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let said: Vec<[&Value; 3]> = entries
+        .iter()
+        .map(|entry| ["resourceName", "action", "userType"].map(|name| &entry[name]))
+        .collect();
+    assert_eq!(said, [["ada@example.com", "Update", "System"]]);
     Ok(())
 }
 

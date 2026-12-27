@@ -70,6 +70,27 @@ Una pagina di stato attira più visitatori quando qualcosa non funziona, proprio
 - **Sessioni.** Limita quanto dura un accesso, e per quanto tempo può restare inutilizzato, con [Durata della sessione](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Privilegio minimo.** Dai a ogni persona, team e chiave API solo le autorizzazioni di cui ha bisogno, e una data di scadenza a ogni chiave API. Vedi [Autorizzazioni](/docs/permissions/index).
 
+### Far rientrare un amministratore principale
+
+Un amministratore principale che ha perso il secondo passaggio o la password chiede a un altro amministratore principale di reimpostarli. L'unico rientra con un comando, eseguito dove gira OneUptime:
+
+:::tabs
+@tab Docker Compose
+Dalla cartella in cui è stato installato OneUptime:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+Il comando rimuove le app di autenticazione, le passkey, le chiavi di sicurezza e i codici di backup dell'account, termina le sue sessioni e mostra un link per scegliere una nuova password. Il link funziona una sola volta, entro un giorno, per chiunque lo abbia. Se prima veniva chiesto un secondo passaggio, viene chiesto ancora: l'account ne configura uno nuovo al prossimo accesso. Il comando funziona solo per gli amministratori principali, e resta nel [log di audit](/docs/configuration/audit-logs) (Enterprise Edition) dei loro progetti.
+
+Sull'avvio rapido autonomo, esegui `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`.
+
 ## Registrare ciò che accade
 
 - Attiva i [Log di audit](/docs/configuration/audit-logs) (Enterprise Edition) in ogni progetto. Ogni voce registra chi ha agito, cosa ha fatto a quale risorsa, e la modifica; nessuno può modificare o eliminare una voce, che viene conservata da 7 a 180 giorni.

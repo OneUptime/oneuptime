@@ -67,6 +67,7 @@ mod project_mail_server;
 mod public_pages;
 mod realtime;
 mod record_actors_repaired;
+mod recover_admin;
 mod reference_answers;
 mod reference_examples;
 mod refused_settings;

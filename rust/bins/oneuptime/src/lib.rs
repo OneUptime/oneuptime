@@ -94,6 +94,13 @@ pub enum Command {
         #[arg(long)]
         check_connection: bool,
     },
+    /// Let a master admin back in who lost their second step or their password and has no other
+    /// master admin to ask: removes their second steps, ends their sessions and prints a link to
+    /// choose a password. Run it where the server runs, with the server's settings.
+    RecoverAdmin {
+        /// The email address they sign in with.
+        email: String,
+    },
     /// Generate (or `--check`) the OpenAPI spec, Terraform & Crossplane providers, MCP tool
     /// schemas and TypeScript SDK from ou-schema-ir (`ou_codegen::generate`).
     Generate(ou_codegen::GenerateArgs),
@@ -1286,6 +1293,9 @@ async fn run_args(
         )
         .await;
     }
+    if let Some(Command::RecoverAdmin { email }) = &cli.command {
+        return ou_app::recover_admin::recover_admin(&config, env, enterprise, email).await;
+    }
 
     if cli.check_config {
         return Ok(serde_json::to_string(&config).unwrap_or_default());
@@ -1417,12 +1427,15 @@ pub fn run(enterprise: Enterprise) -> ExitCode {
     run_in_runtime(env, enterprise)
 }
 
-/// The file whose settings the server, the probe or `migrate` is told to take (`--env-file`): no
-/// other command takes any.
+/// The file whose settings the server, the probe, `migrate` or `recover-admin` is told to take
+/// (`--env-file`): no other command takes any.
 fn env_file(args: Vec<OsString>) -> Option<PathBuf> {
     let (args, _) = normalize_legacy_npm_migrate_args(args);
     let cli = Cli::try_parse_from(args).ok()?;
-    let takes_settings = matches!(cli.command, None | Some(Command::Migrate { .. }));
+    let takes_settings = matches!(
+        cli.command,
+        None | Some(Command::Migrate { .. } | Command::RecoverAdmin { .. })
+    );
     cli.env_file.filter(|_| takes_settings)
 }
 

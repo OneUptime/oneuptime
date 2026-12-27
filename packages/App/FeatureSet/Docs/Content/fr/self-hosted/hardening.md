@@ -70,6 +70,27 @@ Une page de statut attire le plus de monde quand quelque chose est en panne, au 
 - **Sessions.** Limitez la durée d'une connexion, et combien de temps elle peut rester inutilisée, avec [Durée de session](/docs/self-hosted/session-length) (édition Enterprise).
 - **Moindre privilège.** Ne donnez à chaque personne, équipe et clé API que les autorisations dont elle a besoin, et une date d'expiration à chaque clé API. Voir [Autorisations](/docs/permissions/index).
 
+### Laisser rentrer un administrateur principal
+
+Un administrateur principal qui a perdu sa seconde étape ou son mot de passe demande à un autre administrateur principal de les réinitialiser. Le seul administrateur principal rentre de nouveau grâce à une commande, exécutée là où OneUptime tourne :
+
+:::tabs
+@tab Docker Compose
+Depuis le dossier dans lequel OneUptime a été installé :
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+La commande supprime les applications d'authentification, les clés d'accès, les clés de sécurité et les codes de secours du compte, met fin à ses sessions et affiche un lien pour choisir un nouveau mot de passe. Le lien fonctionne une seule fois, pendant un jour, pour quiconque l'a. Si une seconde étape était demandée avant, elle l'est toujours : le compte en configure une nouvelle à sa prochaine connexion. La commande ne fonctionne que pour les administrateurs principaux, et elle est enregistrée dans le [journal d'audit](/docs/configuration/audit-logs) (édition Enterprise) de leurs projets.
+
+Sur le démarrage rapide autonome, exécutez `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`.
+
 ## Enregistrer ce qui se passe
 
 - Activez les [Journaux d'audit](/docs/configuration/audit-logs) (édition Enterprise) dans chaque projet. Chaque entrée enregistre qui a agi, ce qu'il a fait à quelle ressource, et la modification ; personne ne peut modifier ni supprimer une entrée, et elle est conservée de 7 à 180 jours.

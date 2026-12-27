@@ -70,6 +70,27 @@ En statusside får flest besøgende, mens noget er nede, når appen har allermes
 - **Sessioner.** Begræns, hvor længe et login varer, og hvor længe det må stå ubrugt, med [Sessionslængde](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Mindst mulige rettigheder.** Giv hver person, hvert team og hver API-nøgle kun de tilladelser, de har brug for, og hver API-nøgle en udløbsdato. Se [Brugere, teams og tilladelser](/docs/permissions/index).
 
+### Luk en masteradministrator ind igen
+
+En masteradministrator, der har mistet sit andet trin eller sin adgangskode, beder en anden masteradministrator om at nulstille det. Den eneste lukkes ind igen derfra, hvor OneUptime kører, med én kommando:
+
+:::tabs
+@tab Docker Compose
+Fra den mappe, OneUptime blev installeret i:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+Kommandoen fjerner kontoens godkendelsesapps, adgangsnøgler, sikkerhedsnøgler og backupkoder, afslutter dens sessioner og udskriver et link, hvor der kan vælges en ny adgangskode. Linket virker én gang, inden for et døgn, for den, der har det. Blev der bedt om et andet trin før, bliver der det stadig: Kontoen opsætter et nyt, næste gang den logger ind. Kommandoen virker kun for masteradministratorer og registreres i [auditloggen](/docs/configuration/audit-logs) (Enterprise Edition) for deres projekter.
+
+På den selvstændige hurtigstart skal du køre `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`.
+
 ## Registrér, hvad der sker
 
 - Slå [Auditlogs](/docs/configuration/audit-logs) (Enterprise Edition) til i hvert projekt. Hver post registrerer, hvem der handlede, hvad de gjorde ved hvilken ressource, og ændringen; ingen kan redigere eller slette en post, og den opbevares i 7 til 180 dage.

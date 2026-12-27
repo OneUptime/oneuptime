@@ -73,6 +73,7 @@ pub mod probes;
 pub mod production_reviews;
 pub mod realtime;
 pub mod receiving;
+pub mod recover_admin;
 pub mod remediation_jobs;
 pub mod rule_runs;
 pub mod savings_code_tasks;

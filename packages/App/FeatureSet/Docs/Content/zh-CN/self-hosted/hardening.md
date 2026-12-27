@@ -70,6 +70,27 @@ app:
 - **会话。** 使用[会话时长](/docs/self-hosted/session-length)（Enterprise Edition）限制一次登录能持续多久，以及它可以闲置多久。
 - **最小权限。** 只给每个人、团队和 API 密钥它所需要的权限，并为每个 API 密钥设置到期日期。请参阅[权限](/docs/permissions/index)。
 
+### 让主管理员重新登录
+
+丢失第二步或密码的主管理员，可以请另一位主管理员为其重置。如果只有一位主管理员，在 OneUptime 运行的地方执行一条命令，就能让其重新登录：
+
+:::tabs
+@tab Docker Compose
+在安装 OneUptime 的文件夹中：
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+该命令会移除该账户的身份验证器应用、通行密钥、安全密钥和备用代码，结束其会话，并输出一个用于选择新密码的链接。链接在一天内有效，只能使用一次，任何拿到它的人都能使用。如果之前需要第二步，之后仍然需要：该账户会在下次登录时设置新的第二步。该命令仅对主管理员有效，并会记录在其项目的 [审计日志](/docs/configuration/audit-logs)（Enterprise Edition）中。
+
+在独立快速开始上，运行 `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`。
+
 ## 记录发生的事情
 
 - 在每个项目中开启[审计日志](/docs/configuration/audit-logs)（Enterprise Edition）。每个条目都会记录谁执行了操作、对哪个资源做了什么，以及所做的更改；没有人能编辑或删除条目，条目会保留 7 到 180 天。

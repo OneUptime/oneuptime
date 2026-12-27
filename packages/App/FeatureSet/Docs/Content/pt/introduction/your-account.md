@@ -232,7 +232,7 @@ O OneUptime envia um e-mail para o endereço que a sua conta tinha sempre que es
 :::
 
 :::details Perdi meu app autenticador
-Na segunda etapa do login, escolha **Perdeu o acesso ao seu autenticador?** e digite um dos seus códigos de backup. Depois abra **Segurança → Autenticação de dois fatores** e adicione seu novo app. Sem códigos de backup, peça a um administrador da sua instalação do OneUptime para redefinir a autenticação de dois fatores da sua conta.
+Na segunda etapa do login, escolha **Perdeu o acesso ao seu autenticador?** e digite um dos seus códigos de backup. Depois abra **Segurança → Autenticação de dois fatores** e adicione seu novo app. Sem códigos de backup, peça a um administrador da sua instalação do OneUptime para redefinir a autenticação de dois fatores da sua conta. Se você for o único, veja [Deixar um administrador mestre entrar de novo](/docs/self-hosted/hardening#deixar-um-administrador-mestre-entrar-de-novo).
 :::
 
 :::details O login pede que eu espere antes de tentar outro código

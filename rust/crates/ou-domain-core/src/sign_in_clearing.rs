@@ -320,7 +320,7 @@ async fn record(state: &CoreDomainState, clearer: &Clearer, people: &[ClearedPer
         .filter_map(|person| {
             Some(SignInSettingsClearedAudit {
                 user_id: Uuid::parse_str(&person.user_id).ok()?,
-                cleared_by_user_id,
+                cleared_by_user_id: Some(cleared_by_user_id),
                 changes: audit_changes_of(&person.cleared),
             })
         })
@@ -328,6 +328,29 @@ async fn record(state: &CoreDomainState, clearer: &Clearer, people: &[ClearedPer
     if !events.is_empty() {
         state.store.record_sign_in_settings_cleared(&events).await;
     }
+}
+
+/// Records that `user`, a master admin, was let back in from the server itself
+/// (`oneuptime recover-admin`), in the audit log of their projects: the second steps they had,
+/// which are gone, and the password link made for them.
+pub(crate) async fn record_let_back_in(state: &CoreDomainState, user: &UserRecord) {
+    let Ok(user_id) = Uuid::parse_str(user.id.trim()) else {
+        return;
+    };
+    let removed = LocalSignInSettings {
+        has_password: false,
+        has_password_reset_link: false,
+        is_two_factor_auth_enabled: false,
+        ..saved_settings_of(user, state.now_ms())
+    };
+    let mut changes = audit_changes_of(&removed);
+    changes.push(json!({ "field": "passwordResetLink", "oldValue": null, "newValue": REDACTED }));
+    let entry = SignInSettingsClearedAudit {
+        user_id,
+        cleared_by_user_id: None,
+        changes,
+    };
+    state.store.record_sign_in_settings_cleared(&[entry]).await;
 }
 
 /// The fields of an audit entry about one clear, in the order they are listed

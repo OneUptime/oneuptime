@@ -2317,7 +2317,7 @@ async fn sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects()
     ]);
     let cleared = |user_id: Uuid, changes: &Value| SignInSettingsClearedAudit {
         user_id,
-        cleared_by_user_id: admin,
+        cleared_by_user_id: Some(admin),
         changes: changes.as_array().cloned().unwrap_or_default(),
     };
     let events = [
@@ -2390,6 +2390,24 @@ async fn sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects()
         .query_json_rows("SELECT toString(resourceId) AS resourceId FROM AuditLogV2")
         .await?;
     assert_eq!(after.len(), rows.len());
+
+    // Where the server's operator let somebody back in, the entry names nobody for it.
+    let by_the_operator = SignInSettingsClearedAudit {
+        cleared_by_user_id: None,
+        ..cleared(nameless, &removed)
+    };
+    emitter
+        .record_sign_in_settings_cleared(&[by_the_operator])
+        .await;
+    store_queued_entries(&pool, &ch).await?;
+    let by_nobody: Vec<Value> = ch
+        .query_json_rows(
+            "SELECT resourceName, userType, ifNull(toString(userId), '') AS userId, \
+             ifNull(userName, '') AS userName FROM AuditLogV2 WHERE userType != 'User'",
+        )
+        .await?;
+    let expected = json!({ "resourceName": "nameless@acme.test", "userType": "System", "userId": "", "userName": "" });
+    assert_eq!(by_nobody, [expected]);
 
     // A database that cannot be read costs the clear nothing: it is logged.
     pool.close().await;

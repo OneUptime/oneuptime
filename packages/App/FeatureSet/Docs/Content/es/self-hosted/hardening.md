@@ -70,6 +70,27 @@ Una página de estado recibe más visitas que nunca mientras algo está caído, 
 - **Sesiones.** Limita cuánto dura un inicio de sesión, y cuánto tiempo puede quedar sin usarse, con [Duración de la sesión](/docs/self-hosted/session-length) (Edición Enterprise).
 - **Mínimo privilegio.** Da a cada persona, equipo y clave de API solo los permisos que necesita, y una fecha de caducidad a cada clave de API. Consulta [Permisos](/docs/permissions/index).
 
+### Dejar entrar de nuevo a un administrador maestro
+
+Un administrador maestro que perdió su segundo paso o su contraseña pide a otro administrador maestro que lo restablezca. Al único se le deja entrar de nuevo desde donde se ejecuta OneUptime, con un comando:
+
+:::tabs
+@tab Docker Compose
+Desde la carpeta en la que se instaló OneUptime:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+El comando elimina las aplicaciones de autenticación, las llaves de acceso, las llaves de seguridad y los códigos de respaldo de la cuenta, cierra sus sesiones y muestra un enlace para elegir una contraseña nueva. El enlace funciona una sola vez, durante un día, para quien lo tenga. Si antes se pedía un segundo paso, se sigue pidiendo: la cuenta configura uno nuevo en su siguiente inicio de sesión. El comando solo funciona para administradores maestros, y queda en el [registro de auditoría](/docs/configuration/audit-logs) (Edición Enterprise) de sus proyectos.
+
+En el inicio rápido independiente, ejecuta `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`.
+
 ## Registrar lo que ocurre
 
 - Activa los [Registros de auditoría](/docs/configuration/audit-logs) (Edición Enterprise) en cada proyecto. Cada entrada registra quién actuó, qué hizo y sobre qué recurso, y el cambio; nadie puede editar ni eliminar una entrada, y se conserva de 7 a 180 días.

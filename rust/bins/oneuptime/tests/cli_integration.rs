@@ -283,6 +283,65 @@ async fn a_pooler_that_keeps_no_prepared_statements_is_named_with_what_to_set(
     Ok(())
 }
 
+/// What an operator reads in their terminal, and what a script that keeps the link gets: the
+/// link alone on standard output, and a refusal as an error.
+#[cfg(unix)]
+#[tokio::test]
+async fn recover_admin_prints_a_link_for_a_master_admin_and_fails_for_anybody_else(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    for (email, is_master_admin) in [("ada@example.com", true), ("grace@example.com", false)] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("email", "slug", "isMasterAdmin", "version")
+               VALUES ($1, $1, $2, 1)"#,
+        )
+        .bind(email)
+        .bind(is_master_admin)
+        .execute(&pool)
+        .await?;
+    }
+    // As the containers are given their settings: from the environment, or a file.
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("config.env");
+    let mut settings = postgres_settings(database.url())?;
+    settings.push(("HOST", "oneuptime.example.com".to_string()));
+    settings.push(("HTTP_PROTOCOL", "https".to_string()));
+    let lines = settings
+        .iter()
+        .map(|(name, value)| format!("{name}={value}\n"));
+    std::fs::write(&file, lines.collect::<String>())?;
+    let run = async |arguments: &[&str], settings: &[(&'static str, String)]| {
+        let mut program = tokio::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"));
+        program.args(arguments).envs(settings.iter().cloned());
+        let ended = program.output().await?;
+        let read = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+        Ok::<_, std::io::Error>((ended.status, read(&ended.stdout), read(&ended.stderr)))
+    };
+    let from_file = file.to_str().ok_or("non-utf8 path")?;
+    let of_ada: [&[&str]; 2] = [
+        &["recover-admin", "ada@example.com"],
+        &["--env-file", from_file, "recover-admin", "ada@example.com"],
+    ];
+    for (arguments, settings) in of_ada.into_iter().zip([&settings[..], &[]]) {
+        let (status, said, log) = run(arguments, settings).await?;
+        assert!(status.success(), "{log}");
+        assert!(said.starts_with("The authenticator apps,"), "{said}");
+        let link = said.lines().last().unwrap_or_default();
+        let page = "https://oneuptime.example.com/accounts/reset-password/";
+        let token = link.strip_prefix(page).ok_or("no link")?;
+        assert_eq!(token.len(), 36, "{link}");
+        // A log is kept, and read by others.
+        assert!(!log.contains(token), "{log}");
+    }
+    let (status, said, log) = run(&["recover-admin", "grace@example.com"], &settings).await?;
+    assert_eq!((status.success(), said.as_str()), (false, ""));
+    let refusal = "No master admin of this server has the email \"grace@example.com\". Its master admins: ada@example.com.";
+    assert!(log.contains(refusal), "{log}");
+    let (status, _, log) = run(&["recover-admin"], &settings).await?;
+    assert!(!status.success() && log.contains("<EMAIL>"), "{log}");
+    Ok(())
+}
+
 /// The first line of the log of a server with `settings` that holds `words`.
 #[cfg(unix)]
 async fn line_of_a_server(
