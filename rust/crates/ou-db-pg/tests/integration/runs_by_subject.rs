@@ -1,9 +1,9 @@
 //! A run of OneUptime AI for an AI insight, an exception or a service is read by whoever may read
-//! that (#18914), and a task in Code by whoever may read what people added to its requests
-//! (#18916), over a real PostgreSQL: listed, opened and counted, and so is what is read through
-//! the run, by a role limited to what its holder owns, by one limited to a label, by one
-//! that a label blocks, by those that read the whole project, and by a run of OneUptime's own for
-//! everybody who reads its report.
+//! that (#18914), a task in Code by whoever may read what people added to its requests (#18916),
+//! and work on a pull request by whoever may read that (#20680), over a real PostgreSQL: listed,
+//! opened and counted, and so is what is read through the run, by a role limited to what its
+//! holder owns, by one limited to a label, by one that a label blocks, by those that read the
+//! whole project, and by a run of OneUptime's own for everybody who reads its report.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -538,5 +538,116 @@ async fn a_run_for_what_is_gone_is_read_by_those_who_see_every_record() -> TestR
     assert_eq!(everyone, (false, true, true));
     let admin = of_it(member(vec![role("ProjectAdmin")])).await?;
     assert_eq!(admin, (true, true, true));
+    Ok(())
+}
+
+/// What OneUptime AI does on pull requests: a review, a revision and an answer in the revision's
+/// task on each. The fix of a private incident opened the first, a reply to that fix the second,
+/// and a conversation about the incident the third; a fix of nothing private opened the fourth.
+/// The fifth, and the first of another repository, are people's own.
+async fn work_on_pull_requests(pool: &PgPool) -> TestResult<World> {
+    let (project, incident) = (id(PROJECT), id(80));
+    let (repository, another_repository) = (id(90), id(91));
+    stored(pool, "Project", project, project, json!({})).await?;
+    let private = json!({ "isPrivate": true });
+    stored(pool, "Incident", incident, project, private).await?;
+    let mut world = World {
+        runs: BTreeMap::new(),
+        pull_requests: BTreeMap::new(),
+        next: 1000,
+    };
+    let of_incident = json!({ "triggeredByIncidentId": incident });
+    let fix = world.run(pool, "the fix".into(), of_incident).await?;
+    let reply = json!({ "codeTaskId": fix });
+    let reply = world.run(pool, "its reply".into(), reply).await?;
+    let another = world
+        .run(
+            pool,
+            "another fix".into(),
+            json!({ "codeFixTaskType": "CodeRequest" }),
+        )
+        .await?;
+    for (number, opened_by) in [
+        (1_u32, json!({ "aiRunId": fix })),
+        (2, json!({ "aiRunId": reply })),
+        (3, json!({ "carriedIncidentIds": [incident] })),
+        (4, json!({ "aiRunId": another })),
+    ] {
+        let mut row = json!({ "codeRepositoryId": repository, "pullRequestNumber": number });
+        if let (Some(row), Some(opened_by)) = (row.as_object_mut(), opened_by.as_object()) {
+            row.extend(opened_by.clone());
+        }
+        let table = "AIAgentTaskPullRequest";
+        let record = id(100 + u128::from(number));
+        stored(pool, table, record, project, row).await?;
+    }
+    for (repository, number, name) in [
+        (repository, 1, "the fix"),
+        (repository, 2, "its reply"),
+        (repository, 3, "a conversation"),
+        (repository, 4, "another fix"),
+        (repository, 5, "a person"),
+        (another_repository, 1, "somebody else"),
+    ] {
+        let work_on = |host: &str| {
+            let on = json!({ "codeRepositoryId": repository, "pullRequestNumber": number });
+            json!({ "codeRepositoryId": repository, "taskContext": { host: on } })
+        };
+        let review = work_on("github");
+        world
+            .run(pool, format!("review for {name}"), review)
+            .await?;
+        let revision = work_on("codeHostPullRequest");
+        let revision = world
+            .run(pool, format!("revision for {name}"), revision)
+            .await?;
+        let reply = json!({ "codeTaskId": revision });
+        world.run(pool, format!("answer for {name}"), reply).await?;
+    }
+    Ok(world)
+}
+
+/// What OneUptime AI does on a pull request it opened is read by those who may read the pull
+/// request, and on another by everybody who reads the project's tasks.
+#[tokio::test]
+async fn work_on_a_pull_request_is_read_by_those_who_may_read_that() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let db = service(&pool)?;
+    let world = work_on_pull_requests(&pool).await?;
+    let work_for = |names: &[&str]| -> BTreeSet<String> {
+        ["review", "revision", "answer"]
+            .iter()
+            .flat_map(|kind| names.iter().map(move |name| format!("{kind} for {name}")))
+            .collect()
+    };
+    let of_nobody = with(
+        work_for(&["another fix", "a person", "somebody else"]),
+        &["another fix"],
+    );
+    let of_incident = with(
+        work_for(&["the fix", "its reply", "a conversation"]),
+        &["the fix", "its reply"],
+    );
+    let everything: BTreeSet<String> = of_nobody.union(&of_incident).cloned().collect();
+
+    let someone = member(vec![role("ProjectMember")]);
+    let runs = read(&db, "AIRun", &someone, &world.runs).await?;
+    assert_eq!(runs, of_nobody);
+    let admin = member(vec![role("ProjectAdmin")]);
+    let runs = read(&db, "AIRun", &admin, &world.runs).await?;
+    assert_eq!(runs, everything);
+
+    // A pull request that is only marked as deleted goes on keeping them.
+    sqlx::query(r#"UPDATE "AIAgentTaskPullRequest" SET "deletedAt" = now()"#)
+        .execute(&pool)
+        .await?;
+    let runs = read(&db, "AIRun", &someone, &world.runs).await?;
+    assert_eq!(runs, of_nobody);
+
+    // They own the incident now.
+    let owner = json!({ "incidentId": id(80), "userId": id(4) });
+    stored(&pool, "IncidentOwnerUser", id(81), id(PROJECT), owner).await?;
+    let runs = read(&db, "AIRun", &someone, &world.runs).await?;
+    assert_eq!(runs, everything);
     Ok(())
 }

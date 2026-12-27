@@ -12,6 +12,8 @@
 //! owners and labels that hold for it; where the insight or the exception is gone, only by those
 //! who see every record of the project. The exceptions and monitors that people add to a task's
 //! requests, and the services whose logs or profiles they add, hold the whole task the same way.
+//! Work on a pull request that OneUptime AI opened (a review, a revision, a repair of its CI) is
+//! held to what the pull request carries and to what the run that opened it is for.
 //! What a run of OneUptime's own reads for everybody who reads its report is held to all of this
 //! ([`crate::read_audience`]).
 //!
@@ -114,12 +116,22 @@ const SUBJECTS: [(SubjectKey, &str); 6] = [
 const ADDED_ENTRIES: &str = "$.request.context[*] ? (@.type == \"Exception\" || \
      @.type == \"Monitor\" || @.type == \"Logs\" || @.type == \"Profile\")";
 
+/// Where a run that works on a pull request keeps its number, in its `taskContext`: by whether
+/// its host is GitHub or another.
+const PULL_REQUEST_NUMBERS: [&str; 2] = [
+    "{github,pullRequestNumber}",
+    "{codeHostPullRequest,pullRequestNumber}",
+];
+
 /// The table of the runs.
 const RUN_TABLE: &str = "AIRun";
 
+/// The table of the pull requests that OneUptime AI opened.
+const PULL_REQUEST_TABLE: &str = "AIAgentTaskPullRequest";
+
 /// The tables whose rows are read through a run: who reads one may hold no role that reads the
 /// table of what the run is for, as a Viewer holds none for AI insights.
-const READ_THROUGH_RUNS: [&str; 3] = [RUN_TABLE, "AIAgentTaskPullRequest", "RunnerJob"];
+const READ_THROUGH_RUNS: [&str; 3] = [RUN_TABLE, PULL_REQUEST_TABLE, "RunnerJob"];
 
 /// The recipes that fix a Data Security issue (`DATA_SECURITY_FIX_TASK_TYPES`).
 const DATA_SECURITY_FIX_TASK_TYPES: [&str; 2] =
@@ -406,9 +418,20 @@ pub fn run_about_sql(
     Ok((!conditions.is_empty()).then(|| format!("({})", conditions.join(" AND "))))
 }
 
-/// Those conditions, each by itself: the run's own, its task's where it is a reply, and that on
-/// what was added to any turn of the task.
+/// Those conditions, each by itself: those of its task, and that on the pull request it works on.
 fn about_conditions(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Vec<String>, DbError> {
+    let mut conditions = conditions_of_task(alias, reader, binder)?;
+    conditions.extend(pull_request_condition(alias, reader, binder)?);
+    Ok(conditions)
+}
+
+/// The run's own conditions, its task's where it is a reply, and that on what was added to any
+/// turn of the task.
+fn conditions_of_task(
     alias: &str,
     reader: &AiRunReader,
     binder: &mut ParamBinder,
@@ -555,6 +578,51 @@ fn task_condition(
          {column} AND {}))",
         conditions.join(" AND ")
     )))
+}
+
+/// A run whose task works on a pull request that OneUptime AI opened is held to what that is
+/// about: the records it carries, and what the run that opened it is for. Marking the pull request
+/// as deleted changes nothing. `None` for a reader who sees all of that.
+fn pull_request_condition(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Option<String>, DbError> {
+    let turn = binder.next_alias("airturn");
+    let pull_request = binder.next_alias("airpull");
+    let opener = binder.next_alias("airrun");
+    let mut read_by: Vec<String> = carried_records_sql(&pull_request, reader, binder)?
+        .into_iter()
+        .collect();
+    let of_opener = conditions_of_task(&opener, reader, binder)?;
+    if !of_opener.is_empty() {
+        read_by.push(format!(
+            "({pull_request}.\"aiRunId\" IS NULL OR EXISTS (SELECT 1 FROM \"{RUN_TABLE}\" {opener} \
+             WHERE {opener}.\"_id\" = {pull_request}.\"aiRunId\" AND {}))",
+            of_opener.join(" AND ")
+        ));
+    }
+    if read_by.is_empty() {
+        return Ok(None);
+    }
+    // Most runs are no reply and work on no pull request: they need no search.
+    Ok(Some(format!(
+        "(({alias}.\"{TASK_KEY}\" IS NULL AND {} IS NULL) OR NOT EXISTS (SELECT 1 FROM \
+         \"{RUN_TABLE}\" {turn} INNER JOIN \"{PULL_REQUEST_TABLE}\" {pull_request} ON \
+         {pull_request}.\"codeRepositoryId\" = {turn}.\"codeRepositoryId\" AND \
+         {pull_request}.\"pullRequestNumber\" = {} WHERE {turn}.\"_id\" IN ({alias}.\"_id\", \
+         {alias}.\"{TASK_KEY}\") AND ({}) IS NOT TRUE))",
+        pull_request_number(alias),
+        pull_request_number(&turn),
+        read_by.join(" AND ")
+    )))
+}
+
+/// The number of the pull request that the run aliased `run` works on; `NULL` for none.
+fn pull_request_number(run: &str) -> String {
+    let named = PULL_REQUEST_NUMBERS.map(|path| format!("{run}.\"taskContext\" #>> '{path}'"));
+    let named = format!("COALESCE({})", named.join(", "));
+    format!("CASE WHEN {named} ~ '^[0-9]{{1,9}}$' THEN CAST({named} AS integer) END")
 }
 
 /// A record the run names in `column` (`getRecordKeyCondition`): none, or one there is that the
@@ -1148,6 +1216,29 @@ mod tests {
         ]);
         let none = sql_for(&blocked)?.unwrap_or_default();
         assert!(!none.contains("airsubject"), "{none}");
+        Ok(())
+    }
+
+    #[test]
+    fn work_on_a_pull_request_is_held_to_that_pull_request() -> Result<(), DbError> {
+        let sql_for = |props: &InteractionProps| {
+            pull_request_condition("run", &AiRunReader::of(props), &mut ParamBinder::new())
+        };
+        assert_eq!(sql_for(&member("ProjectAdmin"))?, None);
+        assert_eq!(sql_for(&InteractionProps::root())?, None);
+        let sql = sql_for(&member("ProjectMember"))?.unwrap_or_default();
+        for part in [
+            "((run.\"codeTaskId\" IS NULL AND CASE WHEN COALESCE(run.\"taskContext\" #>> \
+             '{github,pullRequestNumber}', run.\"taskContext\" #>> \
+             '{codeHostPullRequest,pullRequestNumber}') ~ '^[0-9]{1,9}$' THEN",
+            "airturn1.\"_id\" IN (run.\"_id\", run.\"codeTaskId\")",
+            "airpull2.\"codeRepositoryId\" = airturn1.\"codeRepositoryId\"",
+            "airpull2.\"carriedIncidentIds\" IS NULL",
+            "airrun3.\"_id\" = airpull2.\"aiRunId\" AND ",
+            "airrun3.\"codeTaskId\" IS NULL OR EXISTS",
+        ] {
+            assert!(sql.contains(part), "{part}: {sql}");
+        }
         Ok(())
     }
 
