@@ -328,7 +328,6 @@ async fn a_checks_value_reaches_its_alert_within_minutes() -> TestResult {
     let record = async |result: DataCheckRunResult, at: DateTime<Utc>| {
         record_check_results(
             &watched.pool,
-            &watched.service,
             &watched.writer,
             &watched.ingest_store(),
             &[result],

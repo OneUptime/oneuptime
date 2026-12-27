@@ -14,6 +14,8 @@
 //! - Every five minutes the projects whose cloud's activity log says a store changed are found,
 //!   and a job each writes what it says of a sensitive store into Security Events
 //!   ([`super::change_signals`]).
+//! - Once a project keeps no masked samples, its findings are emptied of them
+//!   ([`crate::kept_by_choice`]).
 //!
 //! While Data Security is switched off on the server its schedules queue nothing; discovery goes
 //! on until Data Observability is off too, as the stores it finds are the databases and buckets
@@ -30,15 +32,17 @@ use super::issue_alerts::{self, IssuesClosed, ISSUES_CLOSED_JOB};
 use super::jobs::{
     queue_connection_read, queue_discovery, queue_evaluation, queue_store_changes,
     queue_telemetry_scan, read_connection_read_account_ids, HeldOwnerNotice, DISCOVER_PROJECT_JOB,
-    EMAIL_OWNERS_JOB, EVALUATE_PROJECT_JOB, GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB, OWNER_NOTICE_WAIT,
-    READ_CONNECTION_JOB, READ_DUE_CONNECTIONS_JOB, RECORD_PROJECT_STORE_CHANGES_JOB,
-    RECORD_STORE_CHANGES_JOB, SCAN_PROJECT_TELEMETRY_JOB, SCAN_STORE_JOB,
+    EMAIL_OWNERS_JOB, EMPTY_MASKED_SAMPLES_JOB, EVALUATE_PROJECT_JOB, GROUP_ISSUES_JOB,
+    NOTIFY_OWNERS_JOB, OWNER_NOTICE_WAIT, READ_CONNECTION_JOB, READ_DUE_CONNECTIONS_JOB,
+    RECORD_PROJECT_STORE_CHANGES_JOB, RECORD_STORE_CHANGES_JOB, SCAN_PROJECT_TELEMETRY_JOB,
+    SCAN_STORE_JOB,
 };
 use super::opened_issues::{self, IssuesOpened, ISSUES_OPENED_JOB};
 use super::schedules::{discovery_projects, evaluation_projects};
 use super::telemetry::scanner::{scan_project_telemetry_job, telemetry_scan_projects};
 use crate::data_observability::collection::DatabaseHostGuard;
 use crate::data_observability::store_scanner::server_database_host_guard;
+use crate::kept_by_choice::empty_masked_samples;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::job_with_record::take_gathered;
@@ -95,11 +99,12 @@ const fn one_off(name: &'static str) -> JobSpec {
     }
 }
 
-/// What it does in jobs of their own that Node did as an issue opened or closed.
-pub static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 3] = [
+/// What it does in jobs of their own that Node did as an issue opened or closed, or did not do.
+pub static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 4] = [
     one_off(ISSUES_OPENED_JOB),
     one_off(ISSUES_CLOSED_JOB),
     one_off(EMAIL_OWNERS_JOB),
+    one_off(EMPTY_MASKED_SAMPLES_JOB),
 ];
 
 /// Runs [`JOBS`] and [`JOBS_NODE_DID_NOT_HAVE`].
@@ -584,6 +589,18 @@ impl DomainJobExecutor for DataSecurityExecutor {
             ISSUES_OPENED_JOB => self.execute_issues_opened(ctx).await,
             ISSUES_CLOSED_JOB => self.execute_issues_closed(ctx).await,
             EMAIL_OWNERS_JOB | NOTIFY_OWNERS_JOB => self.execute_notify_owners(ctx).await,
+            EMPTY_MASKED_SAMPLES_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let emptied = empty_masked_samples(pool, project_id)
+                    .await
+                    .map_err(|error| failed(error.to_string()))?;
+                Ok(done(
+                    usize::try_from(emptied).unwrap_or(usize::MAX),
+                    format!("Project {project_id}: {emptied} findings emptied of their samples"),
+                ))
+            }
             READ_DUE_CONNECTIONS_JOB => self.execute_read_due_connections(ctx).await,
             READ_CONNECTION_JOB => self.execute_read_connection(ctx).await,
             SCAN_DUE_STORES_JOB => {

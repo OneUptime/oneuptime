@@ -57,6 +57,8 @@ pub const GROUP_ISSUES_JOB: &str = "DataSecurity:GroupIssues";
 pub const SCAN_STORE_JOB: &str = "DataSecurity:ScanStore";
 /// Scans one project's telemetry (logs, traces, exceptions, AI calls, RUM, metrics).
 pub const SCAN_PROJECT_TELEMETRY_JOB: &str = "DataSecurity:ScanProjectTelemetry";
+/// Empties the masked samples of a project's findings, once it keeps none.
+pub const EMPTY_MASKED_SAMPLES_JOB: &str = "DataSecurity:EmptyMaskedSamples";
 
 /// How long the grouping waits after an evaluation (`GROUP_ISSUES_DELAY_IN_MS`): a connection's
 /// read evaluates the project, then its scans do again, and one look after them groups what all

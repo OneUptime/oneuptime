@@ -340,15 +340,7 @@ pub async fn hand_out_work(
             kind: kind.clone(),
         };
         if !plan.refused.is_empty() {
-            record_check_results(
-                ctx.pool,
-                ctx.service,
-                ctx.writer,
-                &store,
-                &plan.refused,
-                now,
-            )
-            .await?;
+            record_check_results(ctx.pool, ctx.writer, &store, &plan.refused, now).await?;
         }
         // `buildDatabaseAgentWork`: none when no agent could do it.
         let database_name = if raw_name.is_empty() {
@@ -485,15 +477,7 @@ pub(super) async fn record_report(
     let result = record_snapshot(&ingest, store, &mut snapshot).await?;
     // Only this store's checks are recorded, whatever the report names.
     let results = snapshot.check_results.take().unwrap_or_default();
-    record_check_results(
-        ctx.pool,
-        ctx.service,
-        ctx.writer,
-        store,
-        &results,
-        snapshot.collected_at,
-    )
-    .await?;
+    record_check_results(ctx.pool, ctx.writer, store, &results, snapshot.collected_at).await?;
     tracing::debug!(
         "Data Observability collection of store {} by {sender}: {} table(s).",
         store.id,

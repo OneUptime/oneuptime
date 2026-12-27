@@ -39,6 +39,7 @@ use crate::typed_columns::{read_typed_values, store_typed_values};
 use crate::unique_constraints::{
     is_numbers_taken_name, unique_when_required_spec, FREE_NAME_ATTEMPTS,
 };
+use crate::writes_with_record::WritesWithRecord;
 use chrono::{SecondsFormat, Utc};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -1789,6 +1790,19 @@ impl PgService {
         id: Uuid,
         data: PgRow,
     ) -> Result<bool, DbError> {
+        self.update_columns_by_id_without_hooks_with(table, id, data, Vec::new())
+            .await
+    }
+
+    /// [`Self::update_columns_by_id_without_hooks`], with what else is written in the transaction
+    /// that writes the record.
+    pub async fn update_columns_by_id_without_hooks_with(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        data: PgRow,
+        writes: Vec<Arc<dyn WritesWithRecord>>,
+    ) -> Result<bool, DbError> {
         let mut props = InteractionProps::root();
         props.ignore_hooks = true;
         let checked =
@@ -1817,7 +1831,7 @@ impl PgService {
                 list_changes: None,
                 limits: Vec::new(),
                 job: None,
-                writes: Vec::new(),
+                writes: writes.into_iter().map(|writes| (id, writes)).collect(),
                 awaited: None,
                 entries: Vec::new(),
                 props,

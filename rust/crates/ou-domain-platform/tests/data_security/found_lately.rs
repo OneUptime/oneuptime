@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// Customers, and the cards they pay with.
-const CUSTOMERS: &str = "email,card_number
+pub const CUSTOMERS: &str = "email,card_number
 ann@acme.org,4211 9533 8740 9805
 bob@acme.org,4490 4167 7552 7879
 cyd@acme.org,4830 5287 8886 4088
@@ -48,7 +48,7 @@ async fn scan(h: &Harness, store: Uuid, csv: &str, now: DateTime<Utc>) -> TestRe
 }
 
 /// A production store, and one for tests.
-async fn stores(h: &Harness) -> TestResult<[Uuid; 2]> {
+pub async fn stores(h: &Harness) -> TestResult<[Uuid; 2]> {
     let [shop, test] = [Uuid::new_v4(), Uuid::new_v4()];
     h.run(&[&format!(
         r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",

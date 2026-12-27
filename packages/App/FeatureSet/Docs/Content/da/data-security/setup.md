@@ -268,7 +268,7 @@ Det gemmer aldrig en rå værdi. Hver slags værdi maskeres, så et menneske kan
 | En dokumentmærkning | Mærkningen, som den er skrevet, f.eks. "Confidential": den siger, hvad dokumentet er |
 | Alt andet | De sidste to til fire tegn, med separatorer bevaret, f.eks. `***-**-6789` |
 
-Slå **Gem maskerede prøver** fra i projektets indstillinger for kun at gemme antal: fra den næste scanning af hvert datalager gemmer de fund, den skriver, ingen prøver.
+Slå **Gem maskerede prøver** fra i projektets indstillinger for kun at gemme antal. Så slettes prøverne i alle projektets fund, også i datalagre, der ikke længere scannes, og en scanning, der er i gang, gemmer ingen. Slår du det til igen, får et fund prøver fra den næste scanning af sit datalager.
 
 Kopier af data mellem datalagre findes ud fra fingeraftryk, ikke værdier: 128 tal på 16 bit for hver datatype, hashet med en nøgle, der tilhører projektet (se [Sådan forbliver fingeraftryk private](/docs/data-security/flows-access-residency#sådan-forbliver-fingeraftryk-private)).
 
