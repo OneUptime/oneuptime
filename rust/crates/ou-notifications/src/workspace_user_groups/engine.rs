@@ -53,7 +53,7 @@ pub use super::teams::TeamsAppCredentials;
 use super::{
     first_chars, iso_time, locale_compare, next_sync_at, read_sync_state, GroupWorkspace, Person,
     Problem, ProviderResult, SyncCache, SyncState, Target, UserGroupError, ONEUPTIME_PRODUCT_NAME,
-    WORKSPACE_USER_GROUP_SCHEDULE_TABLE, WORKSPACE_USER_GROUP_TABLE,
+    WORKSPACE_USER_GROUP_TABLE,
 };
 use crate::slack::SlackClient;
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
@@ -297,6 +297,7 @@ impl WorkspaceUserGroupSync {
     }
 
     /// The same, asking Slack's Web API where `slack` does.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_slack(mut self, slack: &SlackClient) -> Self {
         self.slack = SlackUserGroups::new(self.http.clone(), slack.api_base_url.clone());
@@ -353,6 +354,7 @@ impl WorkspaceUserGroupSync {
     }
 
     /// The Microsoft Teams app this server is configured with.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn teams_app(&self) -> &TeamsAppCredentials {
         &self.teams_app
     }
@@ -947,11 +949,6 @@ fn keep(previous: Option<&SyncState>, error: UserGroupError, now: DateTime<Utc>)
     }
 }
 
-/// The join table's name, for the hooks and the routes.
-pub const fn schedule_join_table() -> &'static str {
-    WORKSPACE_USER_GROUP_SCHEDULE_TABLE
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,13 +985,5 @@ mod tests {
         let fresh = keep(None, UserGroupError::new(Problem::NotConnected), now);
         assert!(fresh.members.is_empty() && !fresh.is_turned_off);
         assert_eq!(fresh.problem_detail, None);
-    }
-
-    #[test]
-    fn the_hooks_and_the_routes_name_the_join_table() {
-        assert_eq!(
-            schedule_join_table(),
-            "WorkspaceUserGroupOnCallDutyPolicySchedule"
-        );
     }
 }

@@ -52,6 +52,7 @@ impl Default for Waiting {
 
 impl Waiting {
     /// How long changes settle (none in tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn with_settle_time(mut self, settle: Duration) -> Self {
         self.settle = settle;
         self

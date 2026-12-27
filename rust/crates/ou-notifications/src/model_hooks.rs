@@ -666,6 +666,7 @@ impl VideoCallConnectionOAuthRevocationHooks {
     }
 
     /// Builds the hook with explicit provider credentials and endpoints (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_endpoints(
         zoom_client_id: Option<String>,
         zoom_client_secret: Option<String>,

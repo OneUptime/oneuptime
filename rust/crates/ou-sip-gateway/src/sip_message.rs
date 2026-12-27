@@ -83,11 +83,6 @@ impl SipMessage {
     }
 }
 
-/// The first value of header `name` of `msg` (`getSipHeader`).
-pub fn get_sip_header<'a>(msg: &'a SipMessage, name: &str) -> Option<&'a str> {
-    msg.header(name)
-}
-
 /// The compact header forms the parser reads as their long names.
 fn canonical_header_name(name: &str) -> &str {
     match name {

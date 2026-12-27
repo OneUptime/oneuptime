@@ -322,10 +322,12 @@ impl SipRegistrar {
         }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn call_id(&self) -> &str {
         &self.inner.call_id
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn last_cseq(&self) -> u64 {
         self.lock().cseq
     }

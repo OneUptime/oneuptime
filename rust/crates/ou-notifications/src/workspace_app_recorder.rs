@@ -104,6 +104,7 @@ impl WorkspaceAppHealthRecorder {
     }
 
     /// Forgets what this process read (`clearCache`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn clear_cache(&self) {
         *self.entries.lock() = None;
         self.connected.lock().clear();

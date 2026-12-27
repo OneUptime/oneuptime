@@ -49,8 +49,8 @@ use ou_notifications::model_hooks::{
     WORKSPACE_USER_GROUP_TABLE,
 };
 use ou_notifications::push_support::{
-    build_expo_push_client, is_valid_critical_alert_sound, load_or_create_vapid_keys_via_service,
-    CRITICAL_ALERT_SOUND_NAMES, DEFAULT_PUSH_NOTIFICATION_RELAY_URL, EXPO_DIRECT_SEND_URL,
+    build_expo_push_client, load_or_create_vapid_keys_via_service, CRITICAL_ALERT_SOUND_NAMES,
+    DEFAULT_PUSH_NOTIFICATION_RELAY_URL, EXPO_DIRECT_SEND_URL,
 };
 use ou_notifications::router::{alt_callbacks::SinchVoiceAppSecret, NotificationRouterState};
 use ou_notifications::telephony_config::{
@@ -499,8 +499,6 @@ async fn vapid_key_autogeneration_push_relay_default_and_critical_sounds() -> Te
 
     // 3. Critical alert sound allowlist
     assert_eq!(CRITICAL_ALERT_SOUND_NAMES.len(), 6);
-    assert!(is_valid_critical_alert_sound("siren"));
-    assert!(!is_valid_critical_alert_sound("invalid_beep_999"));
     Ok(())
 }
 

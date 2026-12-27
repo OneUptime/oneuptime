@@ -43,38 +43,6 @@ pub fn is_valid_discord_webhook_url(raw_url: &str) -> bool {
     host_ok && path.starts_with("webhooks/")
 }
 
-/// Sends a Discord incoming webhook message fitted to `MAX_DISCORD_MESSAGE_LENGTH` (`2,000`).
-pub async fn send_discord_webhook(
-    webhook_url: &str,
-    content: &str,
-    enforce_discord_host: bool,
-) -> Result<(), MessagingError> {
-    if enforce_discord_host && !is_valid_discord_webhook_url(webhook_url) {
-        return Err(MessagingError::Validation(
-            "Discord webhook URL must be https://discord.com/api/webhooks/... or https://discordapp.com/api/webhooks/...".to_owned(),
-        ));
-    }
-    let fitted = fit_text_to_length(content, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE);
-    let client = non_redirecting_client(Duration::from_secs(15));
-    let payload = json!({ "content": fitted });
-    let request = || client.post(webhook_url).json(&payload);
-    let answer = Tries::ONE
-        .answer(request, WEBHOOK_MAX_RESPONSE_BYTES, false)
-        .await
-        .map_err(|unanswered| not_answered("Discord", unanswered))?;
-    if !answer.status.is_success() {
-        return Err(ProviderRefusal {
-            provider: "Discord",
-            reason_fields: &["/message"],
-            secrets: &[webhook_url],
-            code: None,
-            scrub_push_tokens: false,
-        }
-        .read(&answer));
-    }
-    Ok(())
-}
-
 // ============================================================================
 // 4. Expo Push (+ Relay 410/422/200 + Receipts 300/req + Token Scrubbing)
 // ============================================================================

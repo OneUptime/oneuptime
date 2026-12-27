@@ -8,9 +8,9 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use url::Url;
 
-use crate::chat_message_markdown::{
-    render, Block, Inline, Style, ATTACHMENT_MARK, MAX_LIST_INDENT,
-};
+#[cfg(any(test, feature = "testkit"))]
+use crate::chat_message_markdown::render;
+use crate::chat_message_markdown::{Block, Inline, Style, ATTACHMENT_MARK, MAX_LIST_INDENT};
 use crate::email_words::{replace_html_markup_as, HtmlMarkupReading};
 
 /// Who wrote a message, as Microsoft Teams names them (`MicrosoftTeamsMessageAuthor`).
@@ -59,6 +59,7 @@ pub fn posted_at(message: &Value) -> Option<DateTime<Utc>> {
 
 /// A message as a note's Markdown: empty when it says nothing a note can keep. A public note
 /// is `without_attachments`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn to_markdown(message: &Value, without_attachments: bool) -> String {
     render(&read(message), without_attachments)
 }

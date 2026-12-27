@@ -91,11 +91,6 @@ const PROVIDERS: [(DeliveryProvider, &str); 33] = [
 ];
 
 impl DeliveryProvider {
-    /// Every provider, in the Node release's order.
-    pub fn all() -> impl Iterator<Item = Self> {
-        PROVIDERS.iter().map(|(provider, _)| *provider)
-    }
-
     /// As the metric says it: "sms_and_call_gateway".
     pub fn as_str(self) -> &'static str {
         PROVIDERS
@@ -165,6 +160,13 @@ impl CustomChannelIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl DeliveryProvider {
+        /// Every provider, in the Node release's order.
+        fn all() -> impl Iterator<Item = Self> {
+            PROVIDERS.iter().map(|(provider, _)| *provider)
+        }
+    }
 
     #[test]
     fn each_provider_is_named_as_node_named_it_once() {

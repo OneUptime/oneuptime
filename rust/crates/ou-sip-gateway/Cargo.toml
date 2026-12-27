@@ -8,6 +8,10 @@ description = "OneUptime's SIP voice gateway: on-call phone calls over your own 
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 # AES-128 in counter mode for SRTP (RFC 3711), built on the block cipher.
 aes.workspace = true
@@ -49,6 +53,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 # The pauses between two messages, without waiting for them.
+ou-sip-gateway = { path = ".", features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
 # A certificate authority made as the TLS tests run (no key is committed), and
 # a test run again in a child with NODE_EXTRA_CA_CERTS set.

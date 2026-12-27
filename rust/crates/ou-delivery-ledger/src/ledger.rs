@@ -158,11 +158,6 @@ pub fn install(ledger: DeliveryLedger) {
     let _ = INSTALLED.set(ledger);
 }
 
-/// The ledger this process counts in, once installed.
-pub fn installed() -> Option<&'static DeliveryLedger> {
-    INSTALLED.get()
-}
-
 /// Counts one message without waiting (`NotificationDeliveryLedger.record`):
 /// a send is never failed or slowed by its count. Nothing where no ledger is
 /// installed, or outside a Tokio runtime.

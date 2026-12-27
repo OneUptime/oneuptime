@@ -65,17 +65,6 @@ pub struct SmppEncodedMessage {
     pub segments: Vec<Vec<u8>>,
 }
 
-impl SmppEncodedMessage {
-    /// Its encoding as the SMS log names it (`GSM7`, `UCS2`).
-    pub fn encoding_name(&self) -> &'static str {
-        if self.is_gsm7 {
-            "GSM7"
-        } else {
-            "UCS2"
-        }
-    }
-}
-
 /// The septets `ch` is written as in GSM-7, or `None` when it is not in the alphabet
 /// (`encodeGsm7Char`).
 pub fn encode_gsm7_char(ch: char) -> Option<Vec<u8>> {
@@ -207,6 +196,17 @@ pub fn segment_sms_message(text: &str, reference: u8) -> SmppEncodedMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl SmppEncodedMessage {
+        /// Its encoding as the SMS log names it (`GSM7`, `UCS2`).
+        fn encoding_name(&self) -> &'static str {
+            if self.is_gsm7 {
+                "GSM7"
+            } else {
+                "UCS2"
+            }
+        }
+    }
 
     #[test]
     fn a_short_text_is_one_gsm7_message_in_its_own_septets() {

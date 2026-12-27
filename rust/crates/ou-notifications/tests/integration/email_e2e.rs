@@ -18,13 +18,13 @@ use ou_markdown::email::{EmailInlineImage, EmailOwnImage};
 use ou_notifications::aws_sign_in::AwsSignIn;
 use ou_notifications::aws_sts::AwsCredentials;
 use ou_notifications::email::{
-    build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
-    sign_aws_sigv4, sns_signing_key, verify_mailgun_event, verify_postmark_event,
-    verify_resend_event, verify_sendgrid_event, AmazonSesTransport, EmailError,
-    EmailFileAttachment, EmailMessage, HttpMailApi, InlineImageRefusal, MailTransport,
-    MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
-    SendGridTransport, SmtpAuth, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries,
-    SmtpTimeouts, SmtpTlsMode, SmtpTransport, SnsMessage,
+    build_mime_message, format_mailbox, send_even_without_images, sign_aws_sigv4, sns_signing_key,
+    verify_mailgun_event, verify_postmark_event, verify_resend_event, verify_sendgrid_event,
+    AmazonSesTransport, EmailError, EmailFileAttachment, EmailMessage, HttpMailApi,
+    InlineImageRefusal, MailTransport, MailgunTransport, MicrosoftGraphTransport,
+    PostmarkTransport, ResendTransport, SendGridTransport, SmtpAuth, SmtpOAuthConfig,
+    SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
+    SnsMessage,
 };
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -318,7 +318,7 @@ impl MailTransport for MockRefusingTransport {
 }
 
 #[tokio::test]
-async fn send_even_without_images_and_broadcast_batches() -> TestResult {
+async fn an_email_refused_for_its_images_is_sent_again_without_them() -> TestResult {
     let html_with_img = format!("<p>Alert</p><img src=\"data:image/png;base64,{TINY_PNG_B64}\">");
     let msg = sample_message(&html_with_img);
     let carried = vec![EmailOwnImage {
@@ -347,35 +347,6 @@ async fn send_even_without_images_and_broadcast_batches() -> TestResult {
         .is_err());
     assert_eq!(hard_fail.attempts.load(Ordering::SeqCst), 1);
 
-    // BroadcastEmail processes 125 recipients in 2 batches (100 + 25).
-    let ok_transport = MockRefusingTransport {
-        attempts: AtomicUsize::new(0),
-        refuse_images: false,
-        fail_hard: false,
-    };
-    let recipients: Vec<String> = (0..125).map(|i| format!("user{i}@example.com")).collect();
-    let summary = send_broadcast_email(
-        &ok_transport,
-        &sample_message("<p>Hi</p>"),
-        &recipients,
-        &[],
-    )
-    .await;
-    assert_eq!(summary.total, 125);
-    assert_eq!(summary.batches, 2);
-    assert_eq!(summary.delivered, 125);
-    assert!(summary.failures.is_empty());
-
-    // Partial/all failure recording in broadcast.
-    let summary_fail = send_broadcast_email(
-        &hard_fail,
-        &sample_message("<p>Hi</p>"),
-        &recipients[..3],
-        &[],
-    )
-    .await;
-    assert_eq!(summary_fail.delivered, 0);
-    assert_eq!(summary_fail.failures.len(), 3);
     Ok(())
 }
 

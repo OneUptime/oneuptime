@@ -371,6 +371,7 @@ impl SmsOrCallAutoRecharge {
 
     /// Holds the recharge lock `lock_timeout` before renewing it, and waits at most
     /// `acquire_timeout` for one under way.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_lock_timeouts(mut self, lock_timeout: Duration, acquire_timeout: Duration) -> Self {
         self.lock_timeout = lock_timeout;

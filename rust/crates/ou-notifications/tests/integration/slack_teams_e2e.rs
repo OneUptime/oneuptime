@@ -311,10 +311,6 @@ async fn teams_four_cloud_table_ssrf_jwks_rs256_and_card_retry_ladder() -> TestR
         MicrosoftTeamsCloud::DoD.hosts().graph_origin,
         "https://dod-graph.microsoft.us"
     );
-    assert!(MicrosoftTeamsCloud::is_graph_host("graph.microsoft.com"));
-    assert!(MicrosoftTeamsCloud::is_graph_host("graph.microsoft.us"));
-    assert!(MicrosoftTeamsCloud::is_graph_host("dod-graph.microsoft.us"));
-    assert!(!MicrosoftTeamsCloud::is_graph_host("graph.evil.com"));
 
     // 2. ServiceUrl SSRF boundary
     assert!(MicrosoftTeamsServiceUrl::is_trusted(

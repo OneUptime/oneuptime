@@ -33,7 +33,7 @@ pub use dispatch::{
     DeliveryStatus,
 };
 pub use ledger::{
-    install, installed, record, DeliveryLedger, HourCount, LedgerRead, LedgerRecord, MinuteCount,
+    install, record, DeliveryLedger, HourCount, LedgerRead, LedgerRecord, MinuteCount,
     ProjectsRead, LEDGER_KEYS_START,
 };
 pub use provider::{CustomChannelIdentity, DeliveryDestination, DeliveryProvider};

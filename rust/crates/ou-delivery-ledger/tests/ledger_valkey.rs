@@ -13,9 +13,9 @@ use ou_cache::testing::each_server_cache;
 use ou_cache::{CacheBackend, ServerCache, ValkeyCacheBackend};
 use ou_delivery_ledger::timing::{remember_run_page_start, take_run_page_start, PageStartMoment};
 use ou_delivery_ledger::{
-    count_delivery, count_not_sent, count_policy_run_not_started, install, installed,
-    DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryLedger, DeliveryOutcome,
-    DeliveryProvider, DeliveryReport, DeliveryStatus, LedgerKey, LedgerRead, LedgerRecord, HOUR_MS,
+    count_delivery, count_not_sent, count_policy_run_not_started, install, DeliveryChannel,
+    DeliveryConfig, DeliveryDispatch, DeliveryLedger, DeliveryOutcome, DeliveryProvider,
+    DeliveryReport, DeliveryStatus, LedgerKey, LedgerRead, LedgerRecord, HOUR_MS,
 };
 use ou_runtime::app_metrics::notification::PageStartKind;
 use uuid::Uuid;
@@ -288,7 +288,6 @@ async fn an_installed_ledger_is_read_and_a_page_s_start_is_taken_once() -> TestR
     let prefix = format!("ou-delivery-ledger-last-hour:{}:", Uuid::new_v4());
     let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
     install(ledger.clone());
-    assert!(installed().is_some());
 
     let now = Utc::now();
     let key = LedgerKey {

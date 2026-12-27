@@ -186,11 +186,13 @@ mod twilio_client;
 mod twiml_speech;
 mod voicemail;
 
+#[cfg(any(test, feature = "testkit"))]
+pub use alternative_providers::build_telnyx_texml;
 pub use alternative_providers::{
     build_azure_acs_recognize_payload, build_plivo_voice_xml, build_plivo_voice_xml_with_steps,
-    build_polly_ssml, build_sinch_ace_dtmf_svaml, build_telnyx_texml,
-    build_telnyx_texml_with_gather, resolve_polly_voice_id, sign_sinch_voice_request,
-    sign_sip_voice_gateway_payload, sign_vonage_jwt, strip_leading_plus, verify_plivo_v3_signature,
+    build_polly_ssml, build_sinch_ace_dtmf_svaml, build_telnyx_texml_with_gather,
+    resolve_polly_voice_id, sign_sinch_voice_request, sign_sip_voice_gateway_payload,
+    sign_vonage_jwt, strip_leading_plus, verify_plivo_v3_signature,
     verify_sip_voice_gateway_signature, AlternativeTelephonyDispatcher, ProviderDispatchResult,
     TelephonyProviderKind,
 };

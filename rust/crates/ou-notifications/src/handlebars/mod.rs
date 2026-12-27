@@ -145,6 +145,7 @@ impl<'a> JsValue<'a> {
     }
 
     /// `typeof value`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn type_of(&self) -> &'static str {
         match self {
             Self::Undefined => "undefined",

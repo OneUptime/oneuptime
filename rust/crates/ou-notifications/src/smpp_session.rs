@@ -896,6 +896,7 @@ pub async fn acquire(
 }
 
 /// How many sessions are kept bound (`getActiveSessionCount`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn active_session_count() -> usize {
     pool()
         .lock()

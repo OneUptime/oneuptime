@@ -17,10 +17,10 @@ use ou_notifications::messaging_push::{
     build_expo_message_json, build_vapid_authorization, can_transition_whatsapp_status,
     encrypt_rfc8291_aes128gcm, is_allowed_web_push_endpoint, is_valid_discord_webhook_url,
     is_valid_telegram_secret_token, parse_unified_push_subscription, scrub_expo_push_tokens,
-    scrub_telegram_bot_token, send_discord_webhook, send_signed_webhook, send_unified_push,
-    send_web_push, verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPlatform,
-    ExpoPushClient, ExpoPushTarget, PushDeliveryLevel, PushEndpointOutcome, TelegramClient,
-    UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
+    scrub_telegram_bot_token, send_signed_webhook, send_unified_push, send_web_push,
+    verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPlatform, ExpoPushClient,
+    ExpoPushTarget, PushDeliveryLevel, PushEndpointOutcome, TelegramClient, UnifiedPushDeviceKeys,
+    WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
 };
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::rules::{
@@ -380,12 +380,6 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         )
         .await?;
     assert_eq!(wa_id, "wamid.HBg123");
-
-    // Discord send (non-strict for local mock, strict rejects non-discord host)
-    send_discord_webhook(&format!("{base}/discord"), &"D".repeat(3_000), false).await?;
-    assert!(send_discord_webhook(&format!("{base}/discord"), "hi", true)
-        .await
-        .is_err());
 
     // Expo Push 120 tokens -> 2 chunks (100 + 20) & receipts 350 IDs -> 2 chunks (300 + 50)
     let expo = ExpoPushClient::new(

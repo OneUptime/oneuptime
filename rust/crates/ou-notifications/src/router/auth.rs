@@ -5,9 +5,7 @@
 
 use axum::http::HeaderMap;
 use axum::response::Response;
-use ou_base_api::{
-    resolve_user_middleware, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy,
-};
+use ou_base_api::{resolve_user_middleware, AuthRefusal, AuthRequestInput, RefusedBy};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{
     DbError, InteractionProps, UserPermission, UserTenantAccessPermission, UserType,
@@ -23,7 +21,7 @@ use uuid::Uuid;
 
 use super::admin_email::{
     master_admin_answer, RequestSession, ACCESS_TOKEN_REQUIRED_MESSAGE,
-    INVALID_ACCESS_TOKEN_MESSAGE, MASTER_ADMIN_ONLY_MESSAGE, USER_BLOCKED_MESSAGE,
+    INVALID_ACCESS_TOKEN_MESSAGE, USER_BLOCKED_MESSAGE,
 };
 use super::answers;
 use super::NotificationRouterState;
@@ -592,23 +590,6 @@ pub const PROJECT_CALL_SMS_CONFIG_READ_PERMISSIONS: &[&str] = &[
     "ReadProjectCallSMSConfig",
 ];
 
-/// Helper to read `MASTER_ADMIN_ONLY_MESSAGE` in tests and error assertions.
-pub fn master_admin_only_message() -> &'static str {
-    MASTER_ADMIN_ONLY_MESSAGE
-}
-
-/// Builds an [`AuthResolver`]-backed session check helper cleanly when needed.
-pub fn has_auth_resolver(state: &NotificationRouterState) -> bool {
-    state.auth_resolver.is_some()
-}
-
-/// Verifies the resolver is wired (explicit re-export helper for tests).
-pub fn as_auth_resolver(
-    resolver: std::sync::Arc<dyn AuthResolver>,
-) -> std::sync::Arc<dyn AuthResolver> {
-    resolver
-}
-
 #[cfg(test)]
 mod auth_unit_tests {
     use super::*;
@@ -616,6 +597,7 @@ mod auth_unit_tests {
     use async_trait::async_trait;
     use axum::http::{HeaderValue, StatusCode};
     use http_body_util::BodyExt;
+    use ou_base_api::AuthResolver;
     use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
     use ou_db_pg::UserGlobalAccessPermission;
     use uuid::Uuid;
@@ -742,12 +724,10 @@ mod auth_unit_tests {
             &["ProjectAdmin"]
         ));
 
-        assert_eq!(master_admin_only_message(), MASTER_ADMIN_ONLY_MESSAGE);
         let mut state = NotificationRouterState::default();
-        assert!(!has_auth_resolver(&state));
-        let resolver = as_auth_resolver(Arc::new(InMemoryAuthResolver::new("auth-unit-secret")));
+        let resolver: Arc<dyn AuthResolver> =
+            Arc::new(InMemoryAuthResolver::new("auth-unit-secret"));
         state.auth_resolver = Some(Arc::clone(&resolver));
-        assert!(has_auth_resolver(&state));
 
         // Cover `require_master_admin` with `auth_resolver` present and no access token header.
         let ma_state = NotificationRouterState {

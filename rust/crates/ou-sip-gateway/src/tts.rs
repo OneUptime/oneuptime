@@ -275,10 +275,6 @@ impl TtsEngine {
         }
     }
 
-    pub fn preference(&self) -> TtsPreference {
-        self.engine_preference
-    }
-
     /// Which backend speaks, the voices there are, and what is wrong (`inspect`).
     pub fn inspect(&self) -> TtsVoicesInfo {
         let (valid_models, orphaned_models) = scan_piper_onnx_models(&self.piper_voices_dir);
@@ -637,6 +633,12 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    impl TtsEngine {
+        fn preference(&self) -> TtsPreference {
+            self.engine_preference
+        }
+    }
 
     #[test]
     fn languages_espeak_is_asked_for_are_safe() {

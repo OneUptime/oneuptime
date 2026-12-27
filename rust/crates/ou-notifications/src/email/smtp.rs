@@ -11,14 +11,16 @@ use ou_runtime::job_places::WaitsOutside;
 /// as Node gives a sender to an HTTP mail API (`formatMailbox`): a name of
 /// atoms and spaces as it is, any other in quotes. A name in any script goes
 /// as it is: Postmark and Resend take it in their JSON's UTF-8.
+#[cfg(any(test, feature = "testkit"))]
 pub fn format_mailbox(email: &str, name: Option<&str>) -> String {
-    api_mailbox(email, name, false)
+    crate::email_providers::api_mailbox(email, name, false)
 }
 
 /// The MIME message of `msg` as Node composes it for Mailgun's `messages.mime`
 /// (`MimeMessage.compose`, nodemailer's `MailComposer`): the sender's name and the
 /// subject on one line, the text written from the HTML unless it is given, those
 /// copied and where a reply goes as Node reads them.
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_mime_message(msg: &EmailMessage) -> String {
     compose_for_api(msg, Utc::now(), &MimeIds::random()).message
 }

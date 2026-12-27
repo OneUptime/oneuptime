@@ -118,31 +118,6 @@ pub(super) fn read_next_cursor(body: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Sanitizes a channel name for Slack (lowercase alphanumeric, `-`, `_`, <= 80 chars).
-pub fn sanitize_slack_channel_name(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(80));
-    let mut last_dash = false;
-    for ch in raw.chars() {
-        if out.len() >= 80 {
-            break;
-        }
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || lower == '_' {
-            out.push(lower);
-            last_dash = false;
-        } else if !last_dash && !out.is_empty() {
-            out.push('-');
-            last_dash = true;
-        }
-    }
-    let trimmed = out.trim_matches('-').to_owned();
-    if trimmed.is_empty() {
-        "oneuptime-channel".to_owned()
-    } else {
-        trimmed
-    }
-}
-
 /// Result of attempting to upload one inline image to Slack.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackUploadOutcome {
@@ -827,102 +802,6 @@ impl SlackClient {
         Ok(())
     }
 
-    /// Creates a Slack channel via `conversations.create`.
-    pub async fn conversations_create(
-        &self,
-        auth_token: &str,
-        name: &str,
-        is_private: bool,
-    ) -> Result<SlackChannelInfo, SlackError> {
-        let clean = sanitize_slack_channel_name(name);
-        let body = self
-            .post_json_api(
-                "conversations.create",
-                auth_token,
-                &json!({ "name": clean, "is_private": is_private }),
-            )
-            .await?;
-        let ch = body.get("channel").unwrap_or(&Value::Null);
-        let id = ch
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        if id.is_empty() {
-            return Err(SlackError::Api {
-                code: "missing_channel_id".to_owned(),
-                message: "Slack conversations.create returned no channel id".to_owned(),
-            });
-        }
-        let returned_name = ch
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&clean)
-            .to_owned();
-        Ok(SlackChannelInfo {
-            id,
-            name: returned_name,
-            is_private,
-        })
-    }
-
-    /// Invites Slack users to a channel via `conversations.invite`, ignoring `already_in_channel`
-    /// and returning the Slack user IDs that could not be invited.
-    pub async fn conversations_invite(
-        &self,
-        auth_token: &str,
-        channel: &str,
-        user_ids: &[String],
-    ) -> Result<Vec<String>, SlackError> {
-        let mut failed = Vec::new();
-        let clean: Vec<&str> = user_ids
-            .iter()
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        if clean.is_empty() {
-            return Ok(failed);
-        }
-        let joined = clean.join(",");
-        match self
-            .post_json_api(
-                "conversations.invite",
-                auth_token,
-                &json!({ "channel": channel, "users": joined }),
-            )
-            .await
-        {
-            Ok(_) => Ok(failed),
-            Err(SlackError::Api { ref code, .. }) if code == "already_in_channel" => Ok(failed),
-            Err(_) if clean.len() > 1 => {
-                // Retry one-by-one so one invalid/restricted user doesn't block everyone else.
-                for uid in clean {
-                    match self
-                        .post_json_api(
-                            "conversations.invite",
-                            auth_token,
-                            &json!({ "channel": channel, "users": uid }),
-                        )
-                        .await
-                    {
-                        Ok(_) => {}
-                        Err(SlackError::Api { ref code, .. }) if code == "already_in_channel" => {}
-                        Err(_) => failed.push(uid.to_owned()),
-                    }
-                }
-                Ok(failed)
-            }
-            Err(_) => {
-                for uid in clean {
-                    failed.push(uid.to_owned());
-                }
-                Ok(failed)
-            }
-        }
-    }
-
     /// Archives a Slack channel via `conversations.archive` (tolerates `already_archived`).
     pub async fn conversations_archive(
         &self,
@@ -943,24 +822,6 @@ impl SlackClient {
         }
     }
 
-    /// Sets a Slack channel's topic via `conversations.setTopic` (truncated to Slack's 250-char cap).
-    pub async fn conversations_set_topic(
-        &self,
-        auth_token: &str,
-        channel: &str,
-        topic: &str,
-    ) -> Result<(), SlackError> {
-        let fitted = fit_text_to_length(topic, 250, TRUNCATED_NAME_NOTE);
-        let _ = self
-            .post_json_api(
-                "conversations.setTopic",
-                auth_token,
-                &json!({ "channel": channel, "topic": fitted }),
-            )
-            .await?;
-        Ok(())
-    }
-
     /// Joins a public Slack channel via `conversations.join`.
     pub async fn conversations_join(
         &self,
@@ -978,6 +839,7 @@ impl SlackClient {
     }
 
     /// Lists Slack channels via `conversations.list` (single page).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn conversations_list(
         &self,
         auth_token: &str,
@@ -1370,74 +1232,6 @@ impl SlackClient {
             .await
     }
 
-    /// Updates the membership of a Slack user group via `usergroups.users.update`.
-    pub async fn usergroups_users_update(
-        &self,
-        auth_token: &str,
-        usergroup_id: &str,
-        user_ids: &[String],
-    ) -> Result<Value, SlackError> {
-        let joined = user_ids.join(",");
-        self.post_json_api(
-            "usergroups.users.update",
-            auth_token,
-            &json!({ "usergroup": usergroup_id, "users": joined }),
-        )
-        .await
-    }
-
-    /// Enables a Slack user group via `usergroups.enable`.
-    pub async fn usergroups_enable(
-        &self,
-        auth_token: &str,
-        usergroup_id: &str,
-    ) -> Result<Value, SlackError> {
-        self.post_json_api(
-            "usergroups.enable",
-            auth_token,
-            &json!({ "usergroup": usergroup_id }),
-        )
-        .await
-    }
-
-    /// Disables a Slack user group via `usergroups.disable`.
-    pub async fn usergroups_disable(
-        &self,
-        auth_token: &str,
-        usergroup_id: &str,
-    ) -> Result<Value, SlackError> {
-        self.post_json_api(
-            "usergroups.disable",
-            auth_token,
-            &json!({ "usergroup": usergroup_id }),
-        )
-        .await
-    }
-
-    /// Looks up a Slack user ID by email via `users.lookupByEmail`.
-    pub async fn users_lookup_by_email(
-        &self,
-        auth_token: &str,
-        email: &str,
-    ) -> Result<Option<String>, SlackError> {
-        let url = format!(
-            "{}/users.lookupByEmail",
-            self.api_base_url.trim_end_matches('/')
-        );
-        let form = vec![("email", email.trim().to_owned())];
-        match self.post_form_api(&url, auth_token, &form).await {
-            Ok(body) => Ok(body
-                .pointer("/user/id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)),
-            Err(code) if code == "users_not_found" => Ok(None),
-            Err(code) => Err(SlackError::Api {
-                code: code.clone(),
-                message: code,
-            }),
-        }
-    }
-
     /// The name Slack gave member `user_id`, via `users.info`
     /// (`SlackUtil.getUsernameFromUserId`).
     pub async fn users_info_name(
@@ -1575,7 +1369,6 @@ mod slack_client_unit_tests {
     #[tokio::test]
     async fn slack_client_edge_cases_thread_fallback_errors_and_response_url(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(sanitize_slack_channel_name("!!!"), "oneuptime-channel");
         let msg = slack_channel_message(&json!({
             "ts": "1700.1",
             "user": "U1",
@@ -1669,18 +1462,8 @@ mod slack_client_unit_tests {
             .await?;
         assert_eq!(thread_posted, "1700.1");
 
-        // conversations_invite empty & error returning all users in failed
-        assert!(client
-            .conversations_invite("xoxb", "C1", &[])
-            .await?
-            .is_empty());
-        let failed = client
-            .conversations_invite("xoxb", "C1", &["U1".to_owned(), "U2".to_owned()])
-            .await?;
-        assert_eq!(failed, vec!["U1", "U2"]);
-
         // Error paths on channel_messages (with oldest), conversations_replies, message_at,
-        // conversations_history_raw, set_topic, archive, users_info_name, users_lookup_by_email
+        // conversations_history_raw, archive, users_info_name
         assert!(client
             .channel_messages("xoxb", "C1", 5, Some(chrono::Utc::now()))
             .await
@@ -1694,16 +1477,8 @@ mod slack_client_unit_tests {
             .conversations_history_raw("xoxb", "C1", 5)
             .await
             .is_err());
-        assert!(client
-            .conversations_set_topic("xoxb", "C1", "topic")
-            .await
-            .is_err());
         assert!(client.conversations_archive("xoxb", "C1").await.is_err());
         assert!(client.users_info_name("xoxb", "U1").await.is_err());
-        assert!(client
-            .users_lookup_by_email("xoxb", "a@b.test")
-            .await
-            .is_err());
 
         // post_response_url: invalid URL, non-slack host (when enforce=true), HTTP 502, transport error
         let strict = SlackClient::new("https://slack.com/api", true);

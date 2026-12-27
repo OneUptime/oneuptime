@@ -21,6 +21,7 @@ pub struct UnifiedPushSubscription {
 }
 
 /// Generated UnifiedPush device P-256 ECDH keypair + 16-byte auth secret.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug)]
 pub struct UnifiedPushDeviceKeys {
     /// Private ECDH key held by the user agent.
@@ -35,6 +36,7 @@ pub struct UnifiedPushDeviceKeys {
     pub auth: String,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl UnifiedPushDeviceKeys {
     /// Generates a fresh P-256 ECDH keypair and 16-byte auth secret via `aws-lc-rs`.
     pub fn generate() -> Result<Self, MessagingError> {

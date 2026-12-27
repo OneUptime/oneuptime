@@ -710,25 +710,6 @@ pub(super) fn build_message_card_from_fitted_parts(
     Value::Object(payload)
 }
 
-/// Builds a legacy Teams Incoming Webhook `MessageCard` directly from a single
-/// Markdown document (first non-fence line becomes `title`, pipe tables become HTML
-/// tables, `**Label:** value` lines become section `facts`, and `[text](url)` links
-/// become `potentialAction` `OpenUri` buttons), fitted strictly within
-/// `MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES` (`24 KiB`, `max(utf16, utf8)`),
-/// matching Node's `MicrosoftTeamsUtil.buildMessageCardFromMarkdown`.
-pub fn build_incoming_webhook_message_card_from_markdown(markdown: &str) -> Value {
-    let text_no_data = ChatInlineImages::to_text(&with_addresses_in_place(markdown));
-    let fitted_text = MicrosoftTeamsMessageSize::fit_markdown_text(
-        &text_no_data,
-        |candidate| {
-            let card = build_message_card_from_fitted_parts(None, candidate);
-            MicrosoftTeamsMessageSize::get_incoming_webhook_json_size_in_bytes(&card)
-        },
-        MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES,
-    );
-    build_message_card_from_fitted_parts(None, &fitted_text)
-}
-
 /// Builds a legacy Teams Incoming Webhook `MessageCard` with `sections`, `facts`,
 /// `potentialAction` buttons, and Markdown-table HTML conversion, fitted strictly within
 /// `MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES` (`24 KiB`, `max(utf16, utf8)`).

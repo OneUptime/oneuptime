@@ -23,10 +23,9 @@ use ou_notifications::email::{
     MicrosoftGraphTransport, PostmarkTransport, ResendTransport, SendGridTransport,
 };
 use ou_notifications::messaging_push::{
-    encrypt_rfc8291_aes128gcm, parse_unified_push_subscription, send_discord_webhook,
-    send_unified_push, send_web_push, ExpoPlatform, ExpoPushClient, ExpoPushTarget,
-    PushDeliveryLevel, TelegramClient, UnifiedPushDeviceKeys, UnifiedPushSubscription,
-    WhatsAppClient,
+    encrypt_rfc8291_aes128gcm, parse_unified_push_subscription, send_unified_push, send_web_push,
+    ExpoPlatform, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel, TelegramClient,
+    UnifiedPushDeviceKeys, UnifiedPushSubscription, WhatsAppClient,
 };
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::rules::{
@@ -328,15 +327,6 @@ async fn messaging_push_error_and_validation_branches() -> TestResult {
             &["name".to_owned()],
             &HashMap::from([("name".to_owned(), "Ops".to_owned())]),
         )
-        .await
-        .is_err());
-
-    assert!(
-        send_discord_webhook(&format!("{base}/discord"), "hi", false)
-            .await
-            .is_err()
-    );
-    assert!(send_discord_webhook("https://evil.example/wh", "hi", true)
         .await
         .is_err());
 

@@ -469,6 +469,7 @@ impl WorkspaceAskToConnect {
     }
 
     /// Shorter waits, for tests.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_waits(mut self, pause: Duration, slack_busy_wait: Duration) -> Self {
         self.pause = pause;
         self.slack_busy_wait = slack_busy_wait;

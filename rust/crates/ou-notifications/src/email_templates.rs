@@ -274,6 +274,7 @@ impl Partials for EmailPartials {
 }
 
 /// Whether Node has an email template of this file name.
+#[cfg(any(test, feature = "testkit"))]
 pub fn is_email_template(name: &str) -> bool {
     COMPILED.templates.contains_key(name)
 }

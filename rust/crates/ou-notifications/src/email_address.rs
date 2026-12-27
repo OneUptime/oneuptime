@@ -5,9 +5,6 @@
 use crate::handlebars::is_js_space;
 use ou_db_pg::typed_values::refused_value;
 
-/// The longest address Node takes (`MAX_EMAIL_ADDRESS_LENGTH`).
-pub const MAX_EMAIL_ADDRESS_LENGTH: usize = ou_config::js::MAX_EMAIL_ADDRESS_LENGTH;
-
 /// Whether `value` is one address as Node's `Email.isValid` reads it (`ou_config::js::is_valid_email_strict`).
 pub fn is_valid_email_address(value: &str) -> bool {
     ou_config::js::is_valid_email_strict(value)

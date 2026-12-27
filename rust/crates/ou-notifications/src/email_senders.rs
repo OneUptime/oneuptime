@@ -10,16 +10,6 @@ use crate::email_service::{EmailSendError, EmailSendOptions, MailService, Outgoi
 use crate::email_templates::EmailEnvelope;
 use crate::subscriber_messages::subscriber_email_footer;
 
-/// Parameters for sending a private user invitation email (`PrivateUserInvitation.hbs`).
-#[derive(Debug, Clone)]
-pub struct PrivateUserInvitationEmail<'a> {
-    pub to_email: &'a str,
-    pub resource_name: &'a str,
-    pub resource_type: &'a str,
-    pub invitation_link: &'a str,
-    pub home_url: &'a str,
-}
-
 /// Parameters for status page subscriber emails (`ConfirmStatusPageSubscription.hbs`,
 /// `SubscribedToStatusPage.hbs`, `ManageExistingStatusPageSubscriberSubscription.hbs`).
 #[derive(Debug, Clone)]
@@ -54,48 +44,6 @@ pub fn subscription_email_subject(
 ) -> String {
     ServerTranslator::for_reader(language)
         .translate_template(subject, &[("statusPageName", status_page_name)])
-}
-
-/// Sends `PrivateUserInvitation.hbs` when a private dashboard/status-page/form user is invited.
-pub async fn send_private_user_invitation(
-    mail: &MailService,
-    params: &PrivateUserInvitationEmail<'_>,
-    options: &EmailSendOptions,
-) -> Result<(), EmailSendError> {
-    let mut vars = Map::new();
-    vars.insert(
-        "resourceName".to_owned(),
-        Value::String(params.resource_name.to_owned()),
-    );
-    vars.insert(
-        "resourceType".to_owned(),
-        Value::String(params.resource_type.to_owned()),
-    );
-    vars.insert(
-        "invitationUrl".to_owned(),
-        Value::String(params.invitation_link.to_owned()),
-    );
-    vars.insert(
-        "tokenVerifyUrl".to_owned(),
-        Value::String(params.invitation_link.to_owned()),
-    );
-    vars.insert(
-        "homeUrl".to_owned(),
-        Value::String(params.home_url.to_owned()),
-    );
-    let subject = format!("You have been invited to {}", params.resource_name);
-    let email = OutgoingEmail {
-        to_email: to_email(params.to_email).map_err(EmailSendError::BadData)?,
-        envelope: EmailEnvelope {
-            subject,
-            is_subject_literal: true,
-            template_type: Some("PrivateUserInvitation.hbs".to_owned()),
-            vars,
-            ..EmailEnvelope::default()
-        },
-        ..OutgoingEmail::default()
-    };
-    mail.send(&email, options).await
 }
 
 /// Sends `ConfirmStatusPageSubscription.hbs` for double opt-in subscriber confirmation.

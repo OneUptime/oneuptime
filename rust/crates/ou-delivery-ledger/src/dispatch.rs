@@ -139,6 +139,7 @@ impl DeliveryDispatch {
     }
 
     /// Whose settings it goes out on, once known (`setProvider`'s config).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_config(&mut self, config: DeliveryConfig) {
         self.config = config;
     }
@@ -163,19 +164,9 @@ impl DeliveryDispatch {
         }
     }
 
-    /// Why it failed, as said so far.
-    pub fn failure_reason(&self) -> Option<&str> {
-        self.failure_reason.as_deref()
-    }
-
     /// The provider took it (`markSucceeded`).
     pub fn mark_sent(&mut self) {
         self.outcome = Some(DeliveryOutcome::Sent);
-    }
-
-    /// The provider refused it, or was not reached (`markFailed`).
-    pub fn mark_failed(&mut self) {
-        self.outcome = Some(DeliveryOutcome::Failed);
     }
 
     /// Deliberately not sent: the project's settings, balance or block, or the
@@ -188,11 +179,6 @@ impl DeliveryDispatch {
     /// The outcome marked so far.
     pub fn outcome(&self) -> Option<DeliveryOutcome> {
         self.outcome
-    }
-
-    /// Whether it was counted already.
-    pub fn is_ended(&self) -> bool {
-        self.is_ended
     }
 
     /// Counts the send, once: the outcome marked, else `outcome_if_not_marked`,
@@ -530,6 +516,18 @@ pub fn count_policy_run_not_started(project_id: Option<String>) {
 mod tests {
     use super::*;
 
+    impl DeliveryDispatch {
+        /// Why it failed, as said so far.
+        fn failure_reason(&self) -> Option<&str> {
+            self.failure_reason.as_deref()
+        }
+
+        /// Whether it was counted already.
+        fn is_ended(&self) -> bool {
+            self.is_ended
+        }
+    }
+
     #[test]
     fn the_outcome_marked_wins_and_a_dispatch_ends_once() {
         let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Sms)
@@ -749,8 +747,6 @@ mod tests {
         dispatch.set_config(DeliveryConfig::Project);
         dispatch.set_on_project_settings(false);
         dispatch.set_on_project_settings(true);
-        dispatch.mark_failed();
-        assert_eq!(dispatch.outcome(), Some(DeliveryOutcome::Failed));
         dispatch.end_untimed(DeliveryOutcome::Sent);
         assert!(dispatch.is_ended());
 

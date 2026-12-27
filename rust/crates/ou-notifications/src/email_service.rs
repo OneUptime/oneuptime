@@ -47,7 +47,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::aws_sign_in::AwsSignIn;
-use crate::aws_sts::{AwsStsClient, AMAZON_SES_ROLE_NO_SERVER_IDENTITY};
+use crate::aws_sts::AwsStsClient;
 use crate::blocked_projects::{refusal, BlockedProjectCache};
 use crate::credentials_checks::{CredentialsCheckOutcome, SERVER_CREDENTIALS_CHECK_TIMEOUT};
 use crate::email::{
@@ -168,10 +168,6 @@ pub const AMAZON_SES_IAM_ROLE_REGION_MESSAGE: &str =
 /// setting is blank (`AMAZON_SES_ROLE_CONFIG_INCOMPLETE`).
 pub const AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE: &str =
     "Amazon SES needs a Role ARN and a Region to sign in with an IAM role.";
-
-/// What an Amazon SES config that signs in with a project's IAM role is refused with when the
-/// server has no AWS credentials of its own to assume the role with (`AMAZON_SES_ROLE_SIGN_IN_WORDS.noServerIdentity`).
-pub const AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE: &str = AMAZON_SES_ROLE_NO_SERVER_IDENTITY;
 
 /// An email to send: Node's `EmailMessage` (`Common/Types/Email/EmailMessage.ts`).
 #[derive(Debug, Clone, Default, PartialEq)]

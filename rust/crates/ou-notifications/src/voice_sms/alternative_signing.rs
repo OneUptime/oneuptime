@@ -282,6 +282,7 @@ fn build_telnyx_say_tag(text: &str, voice: Option<&str>, language: Option<&str>)
 }
 
 /// Builds Telnyx TeXML (`<Response><Say ...>...</Say><Hangup/></Response>`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_telnyx_texml(message: &str, voice: Option<&str>, language: Option<&str>) -> String {
     build_telnyx_texml_with_gather(message, voice, language, None)
 }

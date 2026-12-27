@@ -151,28 +151,30 @@ pub mod workspace_summary_setup;
 pub mod workspace_user_groups;
 
 pub use account_mailer::NotificationAccountMailer;
+#[cfg(any(test, feature = "testkit"))]
+pub use email::{build_mime_message, format_mailbox};
 pub use email::{
-    build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
-    send_even_without_images_linking, sign_aws_sigv4, sign_aws_sigv4_with_headers,
-    verify_mailgun_event, verify_postmark_event, verify_resend_event, verify_sendgrid_event,
-    AmazonSesTransport, BroadcastEmailSummary, EmailError, EmailEventVerification,
+    send_even_without_images, send_even_without_images_linking, sign_aws_sigv4,
+    sign_aws_sigv4_with_headers, verify_mailgun_event, verify_postmark_event, verify_resend_event,
+    verify_sendgrid_event, AmazonSesTransport, EmailError, EmailEventVerification,
     EmailFileAttachment, EmailMessage, EmailSendResult, HttpMailApi, InlineImageRefusal,
     MailTransport, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
     SendGridTransport, SmtpAuth, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries,
     SmtpTlsMode, SmtpTransport,
 };
 pub use installation_brand::{installation_brand, set_installation_brand, InstallationBrand};
+#[cfg(any(test, feature = "testkit"))]
+pub use messaging_push::UnifiedPushDeviceKeys;
 pub use messaging_push::{
     build_expo_message_json, build_vapid_authorization, can_transition_whatsapp_status,
     encrypt_rfc8291_aes128gcm, is_allowed_web_push_endpoint, is_valid_discord_webhook_url,
     is_valid_telegram_secret_token, parse_unified_push_subscription, scrub_expo_push_tokens,
-    scrub_telegram_bot_token, send_discord_webhook, send_signed_webhook, send_unified_push,
-    send_web_push, verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPlatform,
-    ExpoPushClient, ExpoPushReceipt, ExpoPushTarget, ExpoPushTicket, MessagingError,
-    PushDeliveryLevel, PushEndpointOutcome, SignedWebhookDelivery, TelegramClient, TelegramMessage,
-    UnifiedPushDeviceKeys, UnifiedPushSubscription, WhatsAppClient, WhatsAppDeliveryStatus,
-    WhatsAppSendOnItsWay, WhatsAppSending, WhatsAppSendsOnTheirWay,
-    WHATSAPP_AUTHENTICATION_TEMPLATES,
+    scrub_telegram_bot_token, send_signed_webhook, send_unified_push, send_web_push,
+    verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPlatform, ExpoPushClient,
+    ExpoPushReceipt, ExpoPushTarget, ExpoPushTicket, MessagingError, PushDeliveryLevel,
+    PushEndpointOutcome, SignedWebhookDelivery, TelegramClient, TelegramMessage,
+    UnifiedPushSubscription, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSendOnItsWay,
+    WhatsAppSending, WhatsAppSendsOnTheirWay, WHATSAPP_AUTHENTICATION_TEMPLATES,
 };
 pub use no_answer::WhyNoAnswer;
 pub use ou_auth::user_notification_rule_defaults;
@@ -183,6 +185,8 @@ pub use router::{
     AltProviderCallbackSecrets, AuthResolverSessions, NotificationRouterState, RequestSession,
     RequestSessions, SinchVoiceAppSecret, WorkspaceAuthTokenRecord,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use rules::OnCallRuleClaimSettlement;
 pub use rules::{
     choose_fallback_methods, does_condition_value_match, evaluate_merged_page_standing,
     find_cover_page, get_due_repeat_number, get_due_rule_execution, get_first_owed_rule_execution,
@@ -194,29 +198,29 @@ pub use rules::{
     validate_membership_and_method_owner, validate_repeat_for_channel, ConditionType,
     ConditionValue, FallbackChannelPolicy, NotificationChannel, OnCallMergedPageReading,
     OnCallMergedPageStanding, OnCallPageCover, OnCallPageCoverKind, OnCallPageCoverName,
-    OnCallRuleClaimInFlight, OnCallRuleClaimSettlement, OnCallRuleClaimStore, OnCallRunDescriptor,
-    PlannedUserDelivery, PolicyRunStatus, PushNotificationLevel, RuleError,
-    UserNotificationEventType, UserNotificationMethod, UserNotificationRule,
-    UserNotificationRuleEngine, UserNotificationTickInput, UserOnCallPageRecord,
-    UserOnCallPageStatus, UserRuleEvaluationPolicy, WorkspacePlatform,
+    OnCallRuleClaimInFlight, OnCallRuleClaimStore, OnCallRunDescriptor, PlannedUserDelivery,
+    PolicyRunStatus, PushNotificationLevel, RuleError, UserNotificationEventType,
+    UserNotificationMethod, UserNotificationRule, UserNotificationRuleEngine,
+    UserNotificationTickInput, UserOnCallPageRecord, UserOnCallPageStatus,
+    UserRuleEvaluationPolicy, WorkspacePlatform,
 };
 pub use slack::{
     build_slack_blocks, is_valid_slack_incoming_webhook_url, is_valid_slack_upload_url,
-    markdown_to_slack_mrkdwn, sanitize_slack_channel_name, slack_image_block, BuiltSlackBlocks,
-    SlackBlockInput, SlackButton, SlackChannelInfo, SlackClient, SlackError, SlackPostResult,
-    SlackUploadOutcome,
+    markdown_to_slack_mrkdwn, slack_image_block, BuiltSlackBlocks, SlackBlockInput, SlackButton,
+    SlackChannelInfo, SlackClient, SlackError, SlackPostResult, SlackUploadOutcome,
 };
 pub use teams::{
     build_adaptive_card_v15, build_incoming_webhook_message_card,
-    build_incoming_webhook_message_card_from_markdown, is_valid_teams_incoming_webhook_url,
-    validate_graph_next_link, BotFrameworkTokenVerifier, BotJwkKey, MicrosoftTeamsClient,
-    MicrosoftTeamsCloud, MicrosoftTeamsCloudHosts, MicrosoftTeamsServiceUrl, TeamsActivityResult,
-    TeamsCardButton, TeamsError, VerifiedBotClaims,
+    is_valid_teams_incoming_webhook_url, validate_graph_next_link, BotFrameworkTokenVerifier,
+    BotJwkKey, MicrosoftTeamsClient, MicrosoftTeamsCloud, MicrosoftTeamsCloudHosts,
+    MicrosoftTeamsServiceUrl, TeamsActivityResult, TeamsCardButton, TeamsError, VerifiedBotClaims,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use voice_sms::build_telnyx_texml;
 pub use voice_sms::{
     build_azure_acs_recognize_payload, build_call_and_sms_gateway_payload,
     build_first_spoken_twiml, build_plivo_voice_xml, build_plivo_voice_xml_with_steps,
-    build_polly_ssml, build_sinch_ace_dtmf_svaml, build_speech_attempts, build_telnyx_texml,
+    build_polly_ssml, build_sinch_ace_dtmf_svaml, build_speech_attempts,
     build_telnyx_texml_with_gather, build_twiml_for_call, build_twiml_for_call_with_speech,
     compute_twilio_signature, get_call_voice, get_call_voice_for_language,
     get_record_number_speech, get_speech_parts, get_spoken_call_voice, is_ssml_voice,
