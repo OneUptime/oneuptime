@@ -451,6 +451,11 @@ function fakeGitHub({ releases, commits, pullRequestsOf }) {
         return respond(200, releases);
       }
 
+      // No pull request was squashed into `release`: ReleaseHistory.test.js has those.
+      if (url.includes("/commits?")) {
+        return respond(200, []);
+      }
+
       if (url.includes("/compare/")) {
         const page = Number(new URL(url).searchParams.get("page"));
 

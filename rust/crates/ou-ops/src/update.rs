@@ -21,6 +21,7 @@ use crate::compose::{compose, words};
 use crate::console::{listed, Console, OK, STOP, WARN};
 use crate::doctor::services::compose_check_of;
 use crate::doctor::{self, DoctorArgs};
+use crate::fetch_release::{fetch_upstream, git, number_of, release_tag_of};
 use crate::files::{not_written_reason_of, rewrite_config, unreadable_finding_of};
 use crate::init::ready_to_start;
 use crate::install::{Context, Install};
@@ -41,7 +42,7 @@ use crate::update_parity::{
 use crate::{CONFIG_FILE, CONFIG_TEMPLATE};
 
 const UPGRADING_DOCS_URL: &str = "https://oneuptime.com/docs/installation/upgrading";
-const ENTERPRISE_TAG_PREFIX: &str = "enterprise-";
+pub(crate) const ENTERPRISE_TAG_PREFIX: &str = "enterprise-";
 
 /// Settings renamed in `config.example.env`: `(new_name, old_name)`.
 pub(crate) const RENAMED_FROM: [(&str, &str); 9] = [
@@ -358,41 +359,6 @@ pub fn read_previous_version(folder: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub(crate) fn git(runner: &dyn Runner, folder: &Path, args: &[&str]) -> crate::runner::Finished {
-    runner.run(&Command::new("git", args.iter().copied()).cwd(folder.to_path_buf()))
-}
-
-/// The tag of the release `version`, looked for before anything changes, once
-/// git has fetched the tags. `None`, once it has said so, when there is none.
-pub(crate) fn release_tag_of(
-    runner: &dyn Runner,
-    folder: &Path,
-    version: &str,
-    console: &mut Console<'_>,
-) -> Option<String> {
-    if !git(runner, folder, &["fetch", "--tags"]).succeeded() {
-        console.say(&format!("  {WARN} git fetch --tags failed, so only the releases this checkout already has can be picked."));
-    }
-    let bare = version
-        .trim_start_matches(ENTERPRISE_TAG_PREFIX)
-        .trim_start_matches('v');
-    let tag = [bare.to_string(), format!("v{bare}")]
-        .into_iter()
-        .find(|tag| {
-            let commit = format!("refs/tags/{tag}^{{commit}}");
-            git(
-                runner,
-                folder,
-                &["rev-parse", "--verify", "--quiet", &commit],
-            )
-            .succeeded()
-        });
-    if tag.is_none() {
-        console.say(&format!("  {STOP} This checkout has no release {bare} (git tag --list lists the ones it has), so nothing was changed."));
-    }
-    tag
-}
-
 fn load_bundle_images(
     runner: &dyn Runner,
     folder: &Path,
@@ -452,6 +418,8 @@ fn load_bundle_images(
 struct UpdateTarget {
     version: String,
     git_ref: Option<String>,
+    /// Whether the checkout moves there by a reset ([`fetch_upstream`]).
+    by_reset: bool,
     is_bundle: bool,
 }
 
@@ -464,11 +432,12 @@ fn resolve_update_target(
     console: &mut Console<'_>,
 ) -> Option<UpdateTarget> {
     let mut target_git_ref: Option<String> = None;
+    let mut by_reset = false;
     let target_version = if let Some(explicit) = target_override {
         if is_git && bundle.is_none() {
             target_git_ref = Some(release_tag_of(runner, &install.folder, explicit, console)?);
         }
-        explicit.to_string()
+        number_of(explicit).to_string()
     } else if let Some(bundle_dir) = bundle {
         fs::read_to_string(bundle_dir.join("version.txt"))
             .ok()
@@ -476,13 +445,15 @@ fn resolve_update_target(
             .filter(|s| !s.is_empty())
             .unwrap_or_default()
     } else if is_git {
-        let fetched = git(runner, &install.folder, &["fetch", "--tags", "--prune"]);
-        if !fetched.succeeded() {
-            console.say(&format!(
-                "  {STOP} Could not fetch updates from git: {}. Nothing was changed.",
-                fetched.stderr.trim()
-            ));
-            return None;
+        match fetch_upstream(runner, &install.folder) {
+            Ok(moves_by_reset) => by_reset = moves_by_reset,
+            Err(failed) => {
+                console.say(&format!(
+                    "  {STOP} Could not fetch updates from git: {}. Nothing was changed.",
+                    failed.stderr.trim()
+                ));
+                return None;
+            }
         }
         target_git_ref = Some("@{u}".to_string());
         let upstream_pkg = git(runner, &install.folder, &["show", "@{u}:package.json"]);
@@ -498,6 +469,7 @@ fn resolve_update_target(
     Some(UpdateTarget {
         version: target_version,
         git_ref: target_git_ref,
+        by_reset,
         is_bundle: bundle.is_some(),
     })
 }
@@ -693,6 +665,7 @@ fn advance_git_checkout(
     install: &Install,
     runner: &dyn Runner,
     tag: Option<&str>,
+    by_reset: bool,
     console: &mut Console<'_>,
 ) -> bool {
     let dirty = git(
@@ -717,11 +690,16 @@ fn advance_git_checkout(
             return false;
         }
     } else {
-        let merged = git(runner, &install.folder, &["merge", "--ff-only", "@{u}"]);
-        if !merged.succeeded() {
+        let (command, args): (&str, &[&str]) = if by_reset {
+            ("git reset --keep", &["reset", "--keep", "--quiet", "@{u}"])
+        } else {
+            ("git merge --ff-only", &["merge", "--ff-only", "@{u}"])
+        };
+        let moved = git(runner, &install.folder, args);
+        if !moved.succeeded() {
             console.say(&format!(
-                "  {STOP} git merge --ff-only failed: {}. Nothing was pulled or restarted.",
-                merged.stderr.trim()
+                "  {STOP} {command} failed: {}. Nothing was pulled or restarted.",
+                moved.stderr.trim()
             ));
             return false;
         }
@@ -1083,6 +1061,7 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
             &install,
             context.runner,
             target_override.as_ref().and(target.git_ref.as_deref()),
+            target.by_reset,
             console,
         )
     {

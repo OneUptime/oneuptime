@@ -1399,6 +1399,10 @@ describe("what the nightly run does with the issues", () => {
             },
           });
         }
+        // No pull request was squashed into `release`: ReleaseHistory.test.js has those.
+        if (args[1].includes("/commits?")) {
+          return "[]\n";
+        }
         return `${status}\n`;
       };
       return { gh, calls };
@@ -1415,7 +1419,7 @@ describe("what the nightly run does with the issues", () => {
         calls,
         compared: calls
           .filter((args) => {
-            return args[1] !== "graphql";
+            return args[1].includes("/compare/");
           })
           .map((args) => {
             return args[1];
@@ -1468,6 +1472,8 @@ describe("what the nightly run does with the issues", () => {
           "--jq",
           ".status",
         ],
+        // Then what was squashed into the release.
+        ["api", "repos/OneUptime/oneuptime/commits?sha=17.0.0&per_page=100"],
       ]);
     });
 

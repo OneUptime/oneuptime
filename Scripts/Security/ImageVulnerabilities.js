@@ -76,6 +76,11 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { LOCKFILE, bundledOpenSsl } = require("./AddBundledOpenSsl");
+const {
+  comparePath,
+  isBehind,
+  findReleaseHeads,
+} = require("../Release/ReleaseHistory");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const DEFAULT_REPOSITORY = "OneUptime/oneuptime";
@@ -1747,7 +1752,8 @@ function closingCommit(gh, { repository, issue }) {
  * it has, false when it has not, null when that cannot be told (no fix to
  * find, or GitHub did not answer). The compare API says "ahead" or
  * "identical" when the release has the commit, and "behind" or "diverged"
- * when it does not.
+ * when it does not. A release whose pull request was squashed has what is
+ * behind that pull request too (ReleaseHistory.js).
  */
 function closingCommitShipped(gh, { repository, release, issue }) {
   try {
@@ -1755,21 +1761,28 @@ function closingCommitShipped(gh, { repository, release, issue }) {
     if (!commit || !/^[0-9a-f]{40}$/.test(commit)) {
       return null;
     }
-    const status = String(
-      gh([
-        "api",
-        `repos/${repository}/compare/${commit}...${release}`,
-        "--jq",
-        ".status",
-      ]) || "",
-    ).trim();
-    if (status === "ahead" || status === "identical") {
-      return true;
-    }
-    if (status === "behind" || status === "diverged") {
-      return false;
-    }
-    return null;
+    const isIn = (head) => {
+      const status = String(
+        gh([
+          "api",
+          comparePath(repository, commit, head).slice(1),
+          "--jq",
+          ".status",
+        ]) || "",
+      ).trim();
+      if (!["ahead", "identical", "behind", "diverged"].includes(status)) {
+        throw new Error(`GitHub compared ${commit} with ${head}: "${status}"`);
+      }
+      return isBehind(status);
+    };
+    return (
+      isIn(release) ||
+      findReleaseHeads(repository, release, (apiPath) => {
+        return JSON.parse(gh(["api", apiPath.slice(1)]));
+      })
+        .slice(1)
+        .some(isIn)
+    );
   } catch {
     return null;
   }

@@ -55,7 +55,12 @@ const {
   formatLedger,
 } = require("../../Scripts/Install/BreakingChanges");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
-const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
+const {
+  OLD_IMAGES_CALLS,
+  scratchInstall,
+  npmEnvironment,
+  fakeDocker,
+} = require("./Utils/NpmUpdateInstall");
 const { USERS, othersConfig, fullDisk } = require("./Utils/ConfigFileSystems");
 
 // root reads every file: only another user can see a file it may not read.
@@ -333,6 +338,7 @@ describe("finding where the checkout goes, without moving it", () => {
       "rev-parse --is-inside-work-tree",
       "symbolic-ref --quiet --short HEAD",
       "rev-parse --abbrev-ref --symbolic-full-name @{u}",
+      "rev-parse --is-shallow-repository",
       "fetch",
       "rev-parse HEAD",
       "rev-parse @{u}",
@@ -340,7 +346,7 @@ describe("finding where the checkout goes, without moving it", () => {
       `merge-base --is-ancestor HEAD ${LATEST}`,
       `show ${LATEST}:package.json`,
     ]);
-    expect(git.calls[3].inherit).toBe(true);
+    expect(git.calls[4]).toEqual({ command: "fetch", inherit: true });
     expect(out.lines).toEqual([]);
   });
 
@@ -576,7 +582,7 @@ describe("ONEUPTIME_UPDATE_TO: a release of one's choosing", () => {
         target: "17.3.0",
         move: commit,
       });
-      expect(git.calls[1]).toEqual({ command: "fetch --tags", inherit: true });
+      expect(git.calls[2]).toEqual({ command: "fetch --tags", inherit: true });
       expect(git.commands()).toContain(
         `cat-file -e ${commit}:Scripts/Install/WithConfig.sh`,
       );
@@ -2230,7 +2236,8 @@ describe("the release channel APP_TAG names (#12895)", () => {
   });
 
   test("a clone of one commit on the stable branch, at its own release: a newer release moves it, though git cannot see the history in between", () => {
-    const rules = (tagCommit) => {
+    // What a commit made here has not: a release's tag.
+    const rules = (tags) => {
       return [
         ["symbolic-ref", answer("stable\n")],
         ["rev-parse --abbrev-ref", answer("origin/stable\n")],
@@ -2239,14 +2246,13 @@ describe("the release channel APP_TAG names (#12895)", () => {
         [`merge-base --is-ancestor ${LATEST} HEAD`, failure()],
         [`merge-base --is-ancestor HEAD ${LATEST}`, failure()],
         ["rev-parse --is-shallow-repository", answer("true\n")],
-        [
-          "rev-parse --verify --quiet refs/tags/18.2.1^{commit}",
-          answer(`${tagCommit}\n`),
-        ],
+        ["merge-base --is-ancestor HEAD @{u}", failure()],
+        ["rev-parse --verify --quiet HEAD^", answer(`${"e".repeat(40)}\n`)],
+        ["tag --points-at HEAD", answer(tags)],
         [`show ${LATEST}:package.json`, answer('{"version":"18.4.0"}')],
       ];
     };
-    const git = gitScript(rules(HEAD));
+    const git = gitScript(rules("18.2.1\n"));
     const out = logger();
     const plan = planCheckout({
       cwd: "/x",
@@ -2273,12 +2279,13 @@ describe("the release channel APP_TAG names (#12895)", () => {
       moveCheckout(plan, { cwd: "/x", log: out.log, runGit: moving.runGit }),
     ).toBe(true);
     expect(moving.calls).toEqual([
+      { command: "update-index -q --refresh", inherit: false },
       { command: `reset --keep --quiet ${LATEST}`, inherit: true },
     ]);
     expect(out.lines).toEqual(["  ✓ Pulled the latest stable."]);
 
     // A commit made here is no release's: the update stops, as it did.
-    const own = gitScript(rules("d".repeat(40)));
+    const own = gitScript(rules("my-own-tag\n"));
     const stopped = logger();
 
     expect(
@@ -3790,75 +3797,6 @@ describe("defaults a release changed on purpose (#12836)", () => {
   });
 });
 
-// The install steps, a package.json and stubs on PATH, in a folder of its own.
-function scratchInstall(directory, scripts) {
-  fs.cpSync(INSTALL_DIR, path.join(directory, "Scripts", "Install"), {
-    recursive: true,
-  });
-  // And what they require from outside it, as a release's files hold it.
-  copyModulesOutsideInstall(directory);
-  fs.writeFileSync(
-    path.join(directory, "package.json"),
-    JSON.stringify({
-      name: "npm-update-wiring",
-      version: "1.0.0",
-      private: true,
-      scripts: scripts,
-    }),
-  );
-}
-
-// The environment npm runs in, with the stubs in `bin` first on PATH.
-function npmEnvironment(bin, extra) {
-  const env = {};
-
-  for (const [key, value] of Object.entries(gitEnvironment())) {
-    if (!key.toLowerCase().startsWith("npm_")) {
-      env[key] = value;
-    }
-  }
-
-  env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
-  env.npm_config_update_notifier = "false";
-
-  return Object.assign(env, extra || {});
-}
-
-/*
- * What npm run update's last step asks Docker, with no image of an earlier
- * release to remove (OldImages.js, #12845): the images the compose files
- * name, the ones the containers use, and OneUptime's own.
- */
-const OLD_IMAGES_CALLS = [
-  "docker compose config --format json",
-  "docker ps --all --quiet --no-trunc",
-  "docker image ls --no-trunc --filter reference=oneuptime/* --format {{.ID}}",
-];
-
-/*
- * A docker that records its calls in $ONEUPTIME_TEST_CALLS, and runs an app
- * container of release $ONEUPTIME_TEST_RUNNING.
- */
-function fakeDocker(bin) {
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(
-    path.join(bin, "docker"),
-    [
-      "#!/bin/sh",
-      'echo "docker $*" >> "$ONEUPTIME_TEST_CALLS"',
-      'case "$*" in',
-      '  "compose ps --all --quiet app") echo 0123456789ab ;;',
-      `  "inspect 0123456789ab") echo '[{"State":{"Running":true},"Config":{"Env":["APP_VERSION='"$ONEUPTIME_TEST_RUNNING"'"],"Labels":{}}}]' ;;`,
-      '  "compose run "*) echo oneuptime-database:created ;;',
-      `  "compose config --format json") echo '{"services":{}}' ;;`,
-      "esac",
-      "exit 0",
-      "",
-    ].join("\n"),
-    { mode: 0o755 },
-  );
-}
-
 describe("npm run update", () => {
   test("pulls, merges and starts, as the user who runs it: no sudo, no developer setup", () => {
     const update = ROOT_PACKAGE.scripts.update;
@@ -3953,12 +3891,13 @@ describe("npm run update", () => {
         status: 0,
         output: expect.any(String),
       });
-      expect(recorded.slice(0, 14)).toEqual([
+      expect(recorded.slice(0, 15)).toEqual([
         "docker compose ps --all --quiet app",
         "docker inspect 0123456789ab",
         "git rev-parse --is-inside-work-tree",
         "git symbolic-ref --quiet --short HEAD",
         "git rev-parse --abbrev-ref --symbolic-full-name @{u}",
+        "git rev-parse --is-shallow-repository",
         "git fetch",
         "git rev-parse HEAD",
         "git rev-parse @{u}",
@@ -4478,7 +4417,7 @@ describe("a fetch that cannot reach GitHub (#12978)", () => {
       "  ✗ git fetch could not reach GitHub (github.com), so nothing was updated or restarted: this server has no route to it, or not now. To update a server without internet access, bring the release across in a bundle: on a machine that reaches GitHub and Docker Hub, run bash air-gap.sh save --compose --version <version>, carry the folder it writes here, then run ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update. https://oneuptime.com/docs/installation/air-gapped#docker-compose",
     ]);
     // git's own words still reach the terminal, once git is done.
-    expect(git.calls[3]).toEqual({ command: "fetch", inherit: true });
+    expect(git.calls[4]).toEqual({ command: "fetch", inherit: true });
     expect(git.commands()).not.toContain("rev-parse HEAD");
   });
 

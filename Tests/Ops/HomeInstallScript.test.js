@@ -594,7 +594,11 @@ describe("run again on an earlier install", () => {
     const result = run({ existing: "clone", answers: "203.0.113.5\n" });
 
     expect(result.status).toBe(0);
-    expect(callsOf(result, "git")).toEqual(["git -C oneuptime pull --ff-only"]);
+    // How it moves a clone of one commit: UpdateFetch.test.js.
+    expect(callsOf(result, "git")).toEqual([
+      "git -C oneuptime rev-parse --abbrev-ref --symbolic-full-name @{u}",
+      "git -C oneuptime pull --ff-only",
+    ]);
     expect(result.output).not.toContain("Which address");
     expect(hostIn(result.config)).toBe("HOST=oneuptime.example.com");
     expect(callsOf(result, "npm")).toEqual([

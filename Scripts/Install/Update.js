@@ -50,6 +50,16 @@ const { askTheApp } = require("./DoctorInContainers");
 const PreUpgradeBackup = require("./PreUpgradeBackup");
 const { releaseMigrationsOf, pendingCountOf } = require("./ReleaseMigrations");
 const {
+  runGitCommand,
+  succeeded,
+  gitText,
+  isShallowClone,
+  hasOwnCommits,
+  branchFetch,
+  remoteOf,
+  fetchReleases,
+} = require("./FetchRelease");
+const {
   AIR_GAPPED_COMPOSE_URL,
   SAVE_COMMAND,
   bundleCommandOf,
@@ -80,7 +90,9 @@ const {
  *      follows (release, as the Docker Compose guide clones it). A checkout
  *      at a fixed commit - a release tag an operator pinned - stays where it
  *      is, and says so. ONEUPTIME_UPDATE_TO=<version> picks a release
- *      instead: its tag.
+ *      instead: its tag. A clone of one commit, as the guide makes it,
+ *      fetches the commit it moves to and nothing behind it
+ *      (FetchRelease.js, #20761).
  *
  *      APP_TAG names the release channel too (#12895): release (and
  *      enterprise-release) follows the release branch, stable (and
@@ -628,33 +640,6 @@ const describeUpgradeSteps = (steps, isCheckout, command) => {
   return lines;
 };
 
-/*
- * `inherit`: git's output on the terminal. `keepErrors` too: what git writes
- * to stderr is read as well, to tell a network that failed from anything
- * else (#12978), and written to the terminal once git is done.
- */
-const runGitCommand = (args, options) => {
-  if (options.inherit && options.keepErrors) {
-    const result = spawnSync("git", args, {
-      cwd: options.cwd,
-      encoding: "utf8",
-      stdio: ["inherit", "inherit", "pipe"],
-    });
-
-    if (result.stderr) {
-      process.stderr.write(result.stderr);
-    }
-
-    return result;
-  }
-
-  return spawnSync("git", args, {
-    cwd: options.cwd,
-    encoding: "utf8",
-    stdio: options.inherit ? "inherit" : ["ignore", "pipe", "pipe"],
-  });
-};
-
 const runBackupCommand = (options) => {
   return spawnSync("bash", ["backup.sh"], {
     cwd: options.cwd,
@@ -695,17 +680,6 @@ const readLineFromStdin = (promptText) => {
   return line;
 };
 
-const succeeded = (result) => {
-  return Boolean(result) && !result.error && result.status === 0;
-};
-
-// What a git command printed, trimmed, or null when it failed.
-const gitText = (runGit, cwd, args) => {
-  const result = runGit(args, { cwd: cwd });
-
-  return succeeded(result) ? String(result.stdout || "").trim() : null;
-};
-
 // The newest release of a major version this checkout has a tag for, or null.
 const newestReleaseOf = (runGit, cwd, major) => {
   const releases = String(
@@ -741,23 +715,13 @@ const versionAt = (runGit, cwd, commit) => {
  * it could not be reached. null when git cannot say.
  */
 const remoteHostAt = (runGit, cwd, remote) => {
-  let name = remote;
-
-  if (!name) {
-    const branch = gitText(runGit, cwd, [
-      "symbolic-ref",
-      "--quiet",
-      "--short",
-      "HEAD",
-    ]);
-
-    name =
-      (branch &&
-        gitText(runGit, cwd, ["config", "--get", `branch.${branch}.remote`])) ||
-      "origin";
-  }
-
-  return remoteHostOf(gitText(runGit, cwd, ["remote", "get-url", name]));
+  return remoteHostOf(
+    gitText(runGit, cwd, [
+      "remote",
+      "get-url",
+      remote || remoteOf(runGit, cwd),
+    ]),
+  );
 };
 
 // Whether a release's npm run update reads ONEUPTIME_UPDATE_TO.
@@ -776,8 +740,8 @@ const handEditedFilesMessage = (what, command) => {
 
 /*
  * ONEUPTIME_UPDATE_TO's release: a version (18.3.0, v18.3.0,
- * enterprise-18.3.0) or a major version (18) for its newest release, after
- * `git fetch --tags`. { kind: "release", tag, target, move } or
+ * enterprise-18.3.0) or a major version (18) for its newest release, once
+ * git has it (fetchReleases). { kind: "release", tag, target, move } or
  * { stopped: true }.
  */
 const planRelease = (options) => {
@@ -799,11 +763,11 @@ const planRelease = (options) => {
     return { stopped: true };
   }
 
-  const fetched = runGit(["fetch", "--tags"], {
-    cwd: cwd,
-    inherit: true,
-    keepErrors: true,
-  });
+  const {
+    command: gitCommand,
+    result: fetched,
+    isShallow,
+  } = fetchReleases(runGit, cwd, [wanted]);
   const unreachable =
     !succeeded(fetched) && isNetworkFailure(fetched && fetched.stderr);
 
@@ -813,8 +777,8 @@ const planRelease = (options) => {
     log(
       warn(
         unreachable
-          ? `git fetch --tags could not reach ${placeOf(host)}, so only the releases this checkout already has can be picked.`
-          : "git fetch --tags failed, so only the releases this checkout already has can be picked.",
+          ? `${gitCommand} could not reach ${placeOf(host)}, so only the releases this checkout already has can be picked.`
+          : `${gitCommand} failed, so only the releases this checkout already has can be picked.`,
       ),
     );
   }
@@ -830,11 +794,25 @@ const planRelease = (options) => {
     : null;
 
   if (!commit) {
+    // A clone of one commit has only the tags it has taken: the list is the remote's.
+    const whose =
+      isShallow && succeeded(fetched)
+        ? {
+            name: "OneUptime",
+            list: `git ls-remote --tags ${remoteOf(runGit, cwd)}`,
+            major: "version",
+          }
+        : {
+            name: "This checkout",
+            list: "git tag --list",
+            major: "OneUptime",
+          };
+
     log(
       stop(
         isMajor
-          ? `This checkout has no release of OneUptime ${wanted} (git tag --list '${wanted}.*' lists them), so nothing was updated or restarted.`
-          : `This checkout has no release ${wanted} (git tag --list lists the ones it has), so nothing was updated or restarted.`,
+          ? `${whose.name} has no release of ${whose.major} ${wanted} (${whose.list} '${wanted}.*' lists them), so nothing was updated or restarted.`
+          : `${whose.name} has no release ${wanted} (${whose.list} lists the ones it has), so nothing was updated or restarted.`,
       ),
     );
 
@@ -889,12 +867,11 @@ const fetchesBranch = (refspecs, remote, branch) => {
 /*
  * The plan that moves a checkout from one channel's branch to another's
  * (#12895), found without moving it: the channel's branch fetched, and the
- * version at its tip. A shallow clone takes only its tip: all of its
- * history would be most of OneUptime's. A clone of one branch (the Docker
- * Compose guide's) fetches only that one, so once the fetch has found the
- * branch, the remote is told to fetch it too. Only then: a branch the
- * remote does not have, as stable before its first release, would fail
- * every git fetch after it, on any channel.
+ * version at its tip. A clone of one branch (the Docker Compose guide's)
+ * fetches only that one, so once the fetch has found the branch, the remote
+ * is told to fetch it too. Only then: a branch the remote does not have, as
+ * stable before its first release, would fail every git fetch after it, on
+ * any channel.
  */
 const planChannelSwitch = (options) => {
   const runGit = options.runGit;
@@ -902,15 +879,12 @@ const planChannelSwitch = (options) => {
   const cwd = options.cwd;
   const command = options.command || UPDATE_COMMAND;
   const tracked = `${options.remote}/${options.branch}`;
-  const isShallow =
-    gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) === "true";
   const fetched = runGit(
-    [
-      "fetch",
-      ...(isShallow ? ["--depth=1"] : []),
-      options.remote,
-      `+refs/heads/${options.branch}:refs/remotes/${tracked}`,
-    ],
+    branchFetch({
+      isShallow: isShallowClone(runGit, cwd),
+      remote: options.remote,
+      branch: options.branch,
+    }),
     { cwd: cwd, inherit: true, keepErrors: true },
   );
 
@@ -1186,11 +1160,20 @@ const planCheckout = (options) => {
     });
   }
 
-  const fetched = runGit(["fetch"], {
-    cwd: cwd,
-    inherit: true,
-    keepErrors: true,
-  });
+  const [remote, ...branchParts] = upstream.split("/");
+  const isShallow = isShallowClone(runGit, cwd);
+  // Asked before the fetch: a clone of one commit has no history to tell it by afterwards.
+  const isAhead = isShallow && hasOwnCommits(runGit, cwd);
+  const fetched = runGit(
+    isShallow
+      ? branchFetch({
+          isShallow: isShallow,
+          remote: remote,
+          branch: branchParts.join("/"),
+        })
+      : ["fetch"],
+    { cwd: cwd, inherit: true, keepErrors: true },
+  );
 
   if (!succeeded(fetched)) {
     // No way to the remote: the network, not this folder's files (#12978).
@@ -1198,7 +1181,7 @@ const planCheckout = (options) => {
       isNetworkFailure(fetched && fetched.stderr)
         ? unreachableMessage({
             what: "git fetch",
-            host: remoteHostAt(runGit, cwd, upstream.split("/")[0]),
+            host: remoteHostAt(runGit, cwd, remote),
             command: command,
           })
         : stop(
@@ -1238,34 +1221,27 @@ const planCheckout = (options) => {
   ) {
     /*
      * Or a clone of one commit (the Docker Compose guide's), which holds no
-     * history between that commit and what it moved to: on the stable
-     * branch, a release at or past the commit the clone began at (#12895).
-     * At its own release's tag - nothing committed here since - a newer
-     * release moves the checkout as a pull would have, keeping what was
-     * changed in it by hand.
+     * history between the commit it is at and the one it fetched
+     * (FetchRelease.js, #20761). With nothing committed here it moves as a
+     * pull would have moved it, keeping what was changed in it by hand. A
+     * branch that is at an older release now has nothing to pull.
      */
-    const ownRelease = parseVersion(localVersion);
+    if (isShallow && !isAhead) {
+      const target = versionAt(runGit, cwd, latest);
 
-    if (
-      ownRelease &&
-      gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) ===
-        "true" &&
-      gitText(runGit, cwd, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        `refs/tags/${ownRelease}^{commit}`,
-      ]) === head
-    ) {
-      const shallowTarget = versionAt(runGit, cwd, latest);
-
-      if (shallowTarget && compareVersions(shallowTarget, ownRelease) > 0) {
-        plan.target = shallowTarget;
-        plan.move = latest;
-        plan.byReset = true;
-
+      if (
+        parseVersion(target) &&
+        parseVersion(localVersion) &&
+        compareVersions(target, localVersion) < 0
+      ) {
         return plan;
       }
+
+      plan.target = target;
+      plan.move = latest;
+      plan.byReset = true;
+
+      return plan;
     }
 
     log(
@@ -1331,6 +1307,11 @@ const moveCheckout = (plan, options) => {
     if (!plan.move) {
       log(ok(`This checkout already has the latest ${plan.branch}.`));
       return true;
+    }
+
+    if (plan.byReset) {
+      // git reset --keep takes a file for changed that was only copied or touched, until git looks at it.
+      runGit(["update-index", "-q", "--refresh"], { cwd: cwd });
     }
 
     if (
@@ -2281,6 +2262,11 @@ const run = async (options) => {
   );
 
   if (jump.blocked) {
+    // The releases its steps check out, which a clone of one commit does not have yet.
+    if (!bundle && isShallowClone(runGit, cwd)) {
+      fetchReleases(runGit, cwd, jump.skipped.map(String));
+    }
+
     const floating = parseMajorVersion(appTag) === null;
     const steps = upgradeSteps({
       currentMajor: jump.currentMajor,
