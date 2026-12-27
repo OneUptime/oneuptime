@@ -48,7 +48,6 @@ const SCRIPT: string = String.raw`
       contents: [
         'export { default as OpenStackCommandPolicy, parseOpenStackCommand } from "./Utils/AiRemediation/Resource/OpenStackCommandPolicy";',
         'export { default as ResourceCommandPolicy } from "./Utils/AiRemediation/Resource/ResourceCommandPolicy";',
-        'export { getResourceOutputRedactionHooks, redactResourceCommandOutput } from "./Utils/AiRemediation/Resource/ResourceOutputRedactor";',
         'export { readOpenStackChangeReach, renderOpenStackChangeReach, buildOpenStackChangeReach } from "./Utils/AiRemediation/Resource/OpenStackChangeReach";',
       ].join("\n"),
       resolveDir: process.cwd(),
@@ -111,10 +110,7 @@ const SCRIPT: string = String.raw`
     "braces": "{",
   };
 
-  const openStackHook = lib.getResourceOutputRedactionHooks("openstack")[0];
-  const hook = (text) => openStackHook({ resourceType: "OpenStackCloud", program: "openstack", text });
-
-  // Where a long text can arrive: a word of a command, or an answer from a cloud.
+  // Where a long text can arrive: a word of a command.
   const POLICY = (text) => lib.OpenStackCommandPolicy.evaluateArgv(["openstack", text]);
   const WORKERS = {
     "the policy, a command word": POLICY,
@@ -129,25 +125,11 @@ const SCRIPT: string = String.raw`
     "what a change touches, rendered": (text) => lib.renderOpenStackChangeReach(lib.buildOpenStackChangeReach({ route: "server start", kind: "changes", instances: [{ id: "x", name: text, projectId: null, projectName: text, host: null, status: null }], projectNames: new Map(), hosts: [], leftBehind: [], isComplete: true, problems: [text], wouldBeRefused: text })),
     "the dispatcher, an argv": (text) => lib.ResourceCommandPolicy.evaluateArgv({ resourceType: "OpenStackCloud", argv: ["openstack", text] }),
     "the dispatcher, a line": (text) => lib.ResourceCommandPolicy.evaluateCommand({ resourceType: "OpenStackCloud", command: "openstack " + text }),
-    "OpenStack's redaction": hook,
   };
-
-  // The same redaction, of what a cloud wraps a long text in: made before the clock starts.
-  const WRAPPED = {
-    "OpenStack's redaction, in a value": (text) => JSON.stringify({ "OS-EXT-SRV-ATTR:user_data": text, name: text }),
-    "OpenStack's redaction, a key: value line": (text) => "OS-EXT-SRV-ATTR:user_data: " + text,
-  };
-
-  // OpenStack's rules on the generic ones, end to end: the shapes OpenStack adds.
-  const REDACTOR = (text) => lib.redactResourceCommandOutput({ resourceType: "OpenStackCloud", program: "openstack", text });
-  const REDACTOR_SHAPES = ["user data pairs", "unclosed user data", "fernet starts", "table rows", "direct urls"];
 
   const SHORT = 1024 * 1024;
   const LONG = 4 * 1024 * 1024;
   const HUGE = 16 * 1024 * 1024;
-  // The generic redactor has its own tests of length, and takes longer than these have.
-  const REDACTOR_SHORT = 256 * 1024;
-  const REDACTOR_LONG = 1024 * 1024;
 
   const timed = (work, text) => {
     let fastest = Infinity;
@@ -193,23 +175,13 @@ const SCRIPT: string = String.raw`
     for (const [worker, work] of Object.entries(WORKERS)) {
       place(shape, worker, work, asIs, SHORT, LONG);
     }
-    for (const [worker, wrap] of Object.entries(WRAPPED)) {
-      place(shape, worker, hook, wrap, SHORT, LONG);
-    }
-  }
-
-  for (const shape of REDACTOR_SHAPES) {
-    place(shape, "the whole redactor", REDACTOR, asIs, REDACTOR_SHORT, REDACTOR_LONG);
   }
 
   // Sixteen megabytes, as a stuck process would see them: nothing throws.
   for (const shape of ["letters", "user data pairs", "unclosed user data", "fernet starts", "quotes", "newlines"]) {
     const huge = repeatTo(SHAPES[shape], HUGE);
 
-    for (const [worker, work] of [
-      ...Object.entries(WORKERS),
-      ...Object.entries(WRAPPED).map(([worker, wrap]) => [worker, (text) => hook(wrap(text))]),
-    ]) {
+    for (const [worker, work] of Object.entries(WORKERS)) {
       ran++;
       try {
         work(huge);
@@ -226,11 +198,6 @@ const SCRIPT: string = String.raw`
   results.sort((a, b) => b.long / Math.max(b.short, 1) - a.long / Math.max(a.short, 1));
 
   const refused = POLICY("a".repeat(HUGE));
-  const masked = lib.redactResourceCommandOutput({
-    resourceType: "OpenStackCloud",
-    program: "openstack",
-    text: JSON.stringify({ user_data: "hunter2".repeat(128 * 1024) }),
-  });
 
   process.stdout.write(
     JSON.stringify({
@@ -240,7 +207,6 @@ const SCRIPT: string = String.raw`
       noted: {
         "a huge word is refused": refused.tier === "Denied",
         "and its reason stays short": refused.reason.length < 500,
-        "a huge value of user data is masked": !masked.includes("hunter2"),
       },
     }),
   );
@@ -301,7 +267,6 @@ describe("the OpenStack policy and redactor, unoptimized, on long hostile input"
     expect(report.noted).toEqual({
       "a huge word is refused": true,
       "and its reason stays short": true,
-      "a huge value of user data is masked": true,
     });
   });
 });

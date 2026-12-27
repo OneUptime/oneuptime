@@ -1,7 +1,6 @@
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import { RUNBOOK_RULE_CRITERIA_FIELDS } from "Common/Types/Runbook/RunbookRuleCriteria";
 
 /*
  * Runbook rules match on what the other rules of their product match on -
@@ -17,6 +16,27 @@ const RUNBOOK_DOCS: string = path.join(
   REPO_ROOT,
   "App/FeatureSet/Docs/Content/en/runbooks",
 );
+const RUST_RUNBOOK_RULE_HOOK: string = path.join(
+  REPO_ROOT,
+  "../rust/crates/ou-model-hooks/src/runbook_rule.rs",
+);
+
+const QUOTED_IDENTIFIER: RegExp = /"([A-Za-z0-9_]+)"/g;
+
+function readRustRunbookCriteriaFields(): Array<string> {
+  const source: string = fs.readFileSync(RUST_RUNBOOK_RULE_HOOK, "utf8");
+  const block: string =
+    source.split("const CRITERIA:")[1]?.split("];")[0] || "";
+
+  return Array.from(block.matchAll(QUOTED_IDENTIFIER)).map(
+    (match: RegExpMatchArray): string => {
+      return match[1]!;
+    },
+  );
+}
+
+const RUNBOOK_RULE_CRITERIA_FIELDS: ReadonlyArray<string> =
+  readRustRunbookCriteriaFields();
 
 const RULES_PAGE: string = fs.readFileSync(
   path.join(RUNBOOK_DOCS, "rules.md"),

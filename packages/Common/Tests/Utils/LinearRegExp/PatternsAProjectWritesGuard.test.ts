@@ -130,27 +130,9 @@ const LISTED: ReadonlyArray<ListedFile> = [
     builtFrom: "the HTTP method names WEBHOOK_TRIGGER_HTTP_METHODS lists",
   },
   {
-    file: "packages/Common/Utils/AI/MeaningMatch.ts",
-    count: 1,
-    builtFrom:
-      "the concept patterns MEANING_CONCEPTS lists, each a pattern literal, made global to count its matches",
-  },
-  {
-    file: "packages/Common/Utils/AiRemediation/KubectlOutputRedactor.ts",
-    count: 7,
-    builtFrom:
-      "the file's JSON string forms, quote marks, tool names and flag letters",
-  },
-  {
     file: "packages/Common/Utils/AiRemediation/Resource/ProxmoxCommandPolicy.ts",
     count: 1,
     builtFrom: "the reads GUEST_AGENT_READS lists",
-  },
-  {
-    file: "packages/Common/Utils/AiRemediation/Resource/ResourceOutputRedactor.ts",
-    count: 7,
-    builtFrom:
-      "the file's JSON string forms, quote marks, tool names and flag letters",
   },
   {
     file: "packages/Common/Utils/AiRemediation/Resource/XcpNgCommandPolicy.ts",
@@ -347,8 +329,6 @@ const RUNS_PATTERNS_A_PROJECT_WRITES: ReadonlyArray<string> = [
   "packages/Common/Types/Telemetry/ScrubRule.ts",
   "packages/Common/Utils/Grok/Grok.ts",
   "packages/Common/Utils/PromQL/PromQLRegex.ts",
-  // The pattern of a Runbook's or a Workflow's AI step's output schema (#13296).
-  "packages/Common/Utils/AI/StructuredOutput.ts",
 ];
 
 // The string methods that read their argument as a pattern.
