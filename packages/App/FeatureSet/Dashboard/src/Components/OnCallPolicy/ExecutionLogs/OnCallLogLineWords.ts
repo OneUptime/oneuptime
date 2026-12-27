@@ -173,6 +173,7 @@ export const RUN_LINE_SENTENCES: Readonly<{
   wentThroughEveryRule: string;
   everybodyEscalated: string;
   nobodyNotified: string;
+  nobodyReached: string;
   policyArchivedNotRun: string;
   policyArchivedStopped: string;
   policyHasNoRules: string;
@@ -183,6 +184,9 @@ export const RUN_LINE_SENTENCES: Readonly<{
   ),
   nobodyNotified: translationKey(
     "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.",
+  ),
+  nobodyReached: translationKey(
+    "Execution completed, but no one was notified: nobody this policy pages could be reached. Each person's line says why.",
   ),
   policyArchivedNotRun: translationKey(
     "Not executed: this on-call policy is archived, so it paged no one. Unarchive it to use it again.",
@@ -1185,6 +1189,8 @@ export function getOnCallPolicyRunLineSentence(
       );
     case OnCallPolicyRunLineCode.NobodyNotified:
       return translator.translateTemplate(RUN_LINE_SENTENCES.nobodyNotified);
+    case OnCallPolicyRunLineCode.NobodyReached:
+      return translator.translateTemplate(RUN_LINE_SENTENCES.nobodyReached);
     case OnCallPolicyRunLineCode.PolicyArchivedNotRun:
       return translator.translateTemplate(
         RUN_LINE_SENTENCES.policyArchivedNotRun,

@@ -17135,6 +17135,7 @@
   "Execution completed because this page names no incident, alert or episode.": "निष्पादन पूरा हुआ क्योंकि यह पेज किसी घटना, अलर्ट या एपिसोड का नाम नहीं लेता।",
   "Execution completed because this page was acknowledged.": "निष्पादन पूरा हुआ क्योंकि इस पेज को स्वीकार किया गया।",
   "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.": "निष्पादन पूरा हुआ, लेकिन किसी को सूचित नहीं किया गया: इस नीति के किसी भी एस्केलेशन नियम में पेज करने के लिए कोई नहीं था। इस नीति के मालिकों को इसके एस्केलेशन नियमों में प्रतिक्रियाकर्ता जोड़ने चाहिए, या जाँचना चाहिए कि इसके शेड्यूल में कौन ऑन-कॉल है।",
+  "Execution completed, but no one was notified: nobody this policy pages could be reached. Each person's line says why.": "निष्पादन पूरा हुआ, लेकिन किसी को सूचित नहीं किया गया: यह नीति जिन लोगों को पेज करती है, उनमें से किसी तक नहीं पहुँचा जा सका। हर व्यक्ति की पंक्ति बताती है कि क्यों।",
   "Execution completed.": "निष्पादन पूरा हुआ।",
   "Execution completed: everybody it paged escalated it.": "निष्पादन पूरा हुआ: जिन्हें भी पेज किया गया, उन सबने इसे एस्केलेट किया।",
   "Execution started.": "निष्पादन शुरू हुआ।",

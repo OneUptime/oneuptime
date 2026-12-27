@@ -17135,6 +17135,7 @@
   "Execution completed because this page names no incident, alert or episode.": "由於此呼叫未指明任何事件、警示或片段，執行完成。",
   "Execution completed because this page was acknowledged.": "由於此呼叫已被確認，執行完成。",
   "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.": "執行完成，但沒有通知到任何人：此策略的任何上報規則都沒有可呼叫的人。此策略的擁有者應為其上報規則新增回應者，或檢查其排班中由誰待命。",
+  "Execution completed, but no one was notified: nobody this policy pages could be reached. Each person's line says why.": "執行完成，但沒有通知到任何人：此策略呼叫的人都無法聯繫到。每個人所在的列說明了原因。",
   "Execution completed.": "執行完成。",
   "Execution completed: everybody it paged escalated it.": "執行完成：它呼叫的每個人都將它升級了。",
   "Execution started.": "執行已開始。",

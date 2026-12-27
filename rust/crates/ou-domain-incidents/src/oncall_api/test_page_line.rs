@@ -6,7 +6,7 @@
 use crate::escalation::{
     EMPTY_TEAM_LINE, NOBODY_NEXT_IN_ROTATION_LINE, NOBODY_ON_CALL_IN_SCHEDULE_LINE,
     NOT_A_PROJECT_MEMBER_LINE, POLICY_HAS_NO_ESCALATION_RULES_MESSAGE, RUN_NOBODY_NOTIFIED_MESSAGE,
-    SENDING_NOTIFICATION_TO_USER_MESSAGE, TEST_PAGE_ANSWER_MINUTES,
+    RUN_NOBODY_REACHED_MESSAGE, SENDING_NOTIFICATION_TO_USER_MESSAGE, TEST_PAGE_ANSWER_MINUTES,
     TEST_PAGE_ENDED_UNANSWERED_MESSAGE, TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE,
     TEST_PAGE_REACHED_NOBODY_MESSAGE, TEST_PAGE_RULES_RAN_MESSAGE,
     TEST_PAGE_WENT_THROUGH_EVERY_LEVEL_MESSAGE,
@@ -213,9 +213,9 @@ impl LineCode {
     /// What the run says of itself.
     pub(super) fn of_run(line: &str) -> Option<Self> {
         match line.trim() {
-            TEST_PAGE_REACHED_NOBODY_MESSAGE | RUN_NOBODY_NOTIFIED_MESSAGE => {
-                Some(Self::NobodyPaged)
-            }
+            TEST_PAGE_REACHED_NOBODY_MESSAGE
+            | RUN_NOBODY_NOTIFIED_MESSAGE
+            | RUN_NOBODY_REACHED_MESSAGE => Some(Self::NobodyPaged),
             TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE => Some(Self::FirstLevelReachedNobody),
             TEST_PAGE_ENDED_UNANSWERED_MESSAGE => Some(Self::EndedUnanswered {
                 minutes: TEST_PAGE_ANSWER_MINUTES,
@@ -418,6 +418,7 @@ mod tests {
                 RUN_NOBODY_NOTIFIED_MESSAGE,
                 json!({ "code": "NobodyPaged" }),
             ),
+            (RUN_NOBODY_REACHED_MESSAGE, json!({ "code": "NobodyPaged" })),
             (
                 TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE,
                 json!({ "code": "FirstLevelReachedNobody" }),

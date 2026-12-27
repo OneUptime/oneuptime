@@ -16,7 +16,10 @@ import {
 import { ALREADY_PAGED_TIMELINE_MESSAGE } from "./AlreadyPagedTimelineMessage";
 import { readAwayUntil } from "./AwayTimelineMessage";
 import { ON_CALL_DIRECT_PAGE_EMPTY_TEAM_TIMELINE_MESSAGE } from "./OnCallDirectPage";
-import { ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE } from "./OnCallDutyPolicyRunEnding";
+import {
+  ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE,
+  ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE,
+} from "./OnCallDutyPolicyRunEnding";
 import {
   OnCallEmptyLevelLine,
   readOnCallEmptyLevelLine,
@@ -492,6 +495,7 @@ export function readOnCallTestPageRunLine(
   switch ((statusMessage || "").trim()) {
     case ON_CALL_TEST_PAGE_NOBODY_PAGED_MESSAGE:
     case ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE:
+    case ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE:
       return { code: OnCallTestPageLineCode.NobodyPaged };
     case ON_CALL_TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE:
       return { code: OnCallTestPageLineCode.FirstLevelReachedNobody };

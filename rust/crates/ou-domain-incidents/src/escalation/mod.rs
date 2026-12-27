@@ -259,9 +259,13 @@ pub struct NotDeliveredLevel {
 /// (`ON_CALL_RUN_FIRST_LEVEL_PAGED_MESSAGE`, `OnCallRunStart.ts`).
 const RUN_FIRST_LEVEL_PAGED_MESSAGE: &str = "First escalation rule executed...";
 
-/// How a run that reached nobody at all ends (`ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE`,
+/// How a run ends whose levels had nobody to page (`ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE`,
 /// `OnCallDutyPolicyRunEnding.ts`).
 pub const RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.";
+
+/// How a run ends whose levels had somebody to page, and reached none of them: they are away, or
+/// nothing gets to them (`ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE`).
+pub const RUN_NOBODY_REACHED_MESSAGE: &str = "Execution completed, but no one was notified: nobody this policy pages could be reached. Each person's line says why.";
 
 /// How a run of a policy without a single level ends
 /// (`ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE`, `OnCallPageLine.ts`).

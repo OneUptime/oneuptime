@@ -6,7 +6,10 @@ import {
 import { ALREADY_PAGED_TIMELINE_MESSAGE } from "../../../Types/OnCallDutyPolicy/AlreadyPagedTimelineMessage";
 import { getAwayTimelineMessage } from "../../../Types/OnCallDutyPolicy/AwayTimelineMessage";
 import { ON_CALL_DIRECT_PAGE_EMPTY_TEAM_TIMELINE_MESSAGE } from "../../../Types/OnCallDutyPolicy/OnCallDirectPage";
-import { ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunEnding";
+import {
+  ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE,
+  ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE,
+} from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunEnding";
 import {
   getOnCallEmptyLevelTimelineMessage,
   LEGACY_ON_CALL_LEVEL_NO_USERS_TIMELINE_MESSAGE,
@@ -737,6 +740,10 @@ describe("the test's own line, as a code (readOnCallTestPageRunLine)", () => {
     ],
     [
       ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE,
+      { code: OnCallTestPageLineCode.NobodyPaged },
+    ],
+    [
+      ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE,
       { code: OnCallTestPageLineCode.NobodyPaged },
     ],
     [

@@ -17135,6 +17135,7 @@
   "Execution completed because this page names no incident, alert or episode.": "Esecuzione completata perché questa chiamata non indica alcun incidente, avviso o episodio.",
   "Execution completed because this page was acknowledged.": "Esecuzione completata perché questa chiamata è stata riconosciuta.",
   "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.": "Esecuzione completata, ma nessuno è stato avvisato: nessuna regola di escalation di questa policy aveva qualcuno da chiamare. I proprietari di questa policy devono aggiungere destinatari alle sue regole di escalation o verificare chi è reperibile nelle sue pianificazioni.",
+  "Execution completed, but no one was notified: nobody this policy pages could be reached. Each person's line says why.": "Esecuzione completata, ma nessuno è stato avvisato: nessuna delle persone che questa policy chiama era raggiungibile. La riga di ogni persona spiega perché.",
   "Execution completed.": "Esecuzione completata.",
   "Execution completed: everybody it paged escalated it.": "Esecuzione completata: tutte le persone chiamate l'hanno escalata.",
   "Execution started.": "Esecuzione avviata.",
