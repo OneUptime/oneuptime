@@ -7639,7 +7639,7 @@
   "No recipients": "कोई प्राप्तकर्ता नहीं",
   "People": "लोग",
   "Blocked Email Domains": "ब्लॉक किए गए ईमेल डोमेन",
-  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "इन डोमेन या इनके सबडोमेन के ईमेल पते से कोई भी साइन अप नहीं कर सकता। पहले से मौजूद खाते अब भी साइन इन कर सकते हैं।",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "इन डोमेन या इनके सबडोमेन के ईमेल पते से कोई भी साइन अप नहीं कर सकता। जो खाते इस्तेमाल में हैं, वे अब भी साइन इन कर सकते हैं। इनमें से किसी डोमेन के पते पर आमंत्रित व्यक्ति केवल सिंगल साइन-ऑन से ही अंदर आ सकता है।",
   "Edit Blocked Domains": "ब्लॉक किए गए डोमेन संपादित करें",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "हर पंक्ति में एक डोमेन, जैसे example.com। बदलाव अगले साइन अप से लागू होता है।",
   "No domains are blocked.": "कोई डोमेन ब्लॉक नहीं है।"

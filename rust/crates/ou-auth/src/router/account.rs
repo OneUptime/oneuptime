@@ -957,13 +957,21 @@ pub(super) async fn refusal_without_email(
 }
 
 /// Emails `user` the link to choose a password, asked for from `origin`:
-/// nothing while single sign-on manages their sign-in.
+/// nothing while single sign-on manages their sign-in, and nothing where the
+/// password would open an account that nobody may open ([`opening_refusal`]).
 pub(super) async fn email_password_link(
     state: &IdentityAppState,
     mut user: UserRecord,
     origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
     if state.store.is_user_managed_by_sso(&user).await? {
+        return Ok(());
+    }
+    let settings = state.store.get_global_settings().await?;
+    let refusal = opening_refusal(state, &settings, &user.email, Some(&user)).await?;
+    if refusal.is_some() {
+        let domain = domain_of(&user.email).unwrap_or_default();
+        tracing::info!(%domain, "No password link was sent: nobody has used the account yet, and nobody signs up at its email domain.");
         return Ok(());
     }
     let read = user.clone();

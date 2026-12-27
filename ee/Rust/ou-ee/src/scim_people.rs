@@ -37,6 +37,7 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ou_auth::crypto_tokens::PasswordHash;
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps};
+use ou_model_hooks::account_addresses::cloud_account_refusal;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -511,6 +512,13 @@ impl PgScimStore {
             return Err(conflict());
         }
         if account.is_none() {
+            // OneUptime Cloud makes no account that a sign-up would be refused.
+            if self.is_billing_enabled() {
+                let refusal = cloud_account_refusal(self.service(), &email).await;
+                if let Some(refusal) = refusal.map_err(write_fail)? {
+                    return Err(ScimFailure::bad_request(refusal));
+                }
+            }
             self.assert_enterprise_user_limit(license).await?;
         }
         let is_active = requested_user_active(body, true) != Some(false);

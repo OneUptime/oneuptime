@@ -70,6 +70,7 @@ use ou_ee::vercel_marketplace_sign_in::build_vercel_sign_in_router;
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_jobs::PgJobQueue;
 use ou_notifications::slack::SlackClient;
+use ou_security::email_domain_blocklist::BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE;
 use ou_telemetry::auth::{
     authorize_before_body, AuthRefusal, AuthorizedIngest, InMemoryQueueShedder, InMemoryRpmLimiter,
     TelemetryIngestSurface, DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
@@ -1541,6 +1542,25 @@ async fn a_resource_is_added_only_as_asked_and_only_for_someone_vercel_vouches_f
         assert_eq!(refused.0, status);
         assert_eq!(refused.1["error"]["message"], json!(message));
     }
+    // Where nobody may sign up with the address, no account is made for it either.
+    cloud
+        .change(r#"UPDATE "GlobalConfig" SET "blockedEmailDomains" = 'acme.test'"#)
+        .await?;
+    let (status, refused) = cloud
+        .call(&adas(), Method::POST, &path, asked.clone())
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused["error"]["user"]["message"],
+        json!(BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE)
+    );
+    assert_eq!(
+        cloud.row("User", "email = 'ada@acme.test'").await?,
+        Value::Null
+    );
+    cloud
+        .change(r#"UPDATE "GlobalConfig" SET "blockedEmailDomains" = NULL"#)
+        .await?;
     // Sign up is off: nobody new.
     cloud
         .change(r#"UPDATE "GlobalConfig" SET "disableSignup" = true"#)

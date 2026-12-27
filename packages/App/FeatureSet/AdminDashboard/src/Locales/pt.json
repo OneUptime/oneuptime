@@ -7639,7 +7639,7 @@
   "No recipients": "Sem destinatários",
   "People": "Pessoas",
   "Blocked Email Domains": "Domínios de e-mail bloqueados",
-  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "Ninguém pode se cadastrar com um endereço de e-mail desses domínios ou de seus subdomínios. Contas que já existem ainda podem entrar.",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "Ninguém pode se cadastrar com um endereço de e-mail desses domínios ou de seus subdomínios. Contas em uso ainda podem entrar. Quem for convidado em um desses domínios só pode entrar com o login único.",
   "Edit Blocked Domains": "Editar domínios bloqueados",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "Um domínio por linha, como example.com. Uma alteração vale a partir do próximo cadastro.",
   "No domains are blocked.": "Nenhum domínio está bloqueado."

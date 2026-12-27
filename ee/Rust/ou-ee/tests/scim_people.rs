@@ -26,6 +26,7 @@ use ou_ee::scim::{
     build_pg_scim_identity_router, PgScimApiState, PgScimStore, ScimConnectionConfig,
     SCIM_INTERNAL_ERROR_MESSAGE,
 };
+use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_UP_MESSAGE;
 use ou_testkit::{or_skip, TestPgDatabase};
 use scim::{service, Refreshed};
 use serde_json::{json, Value};
@@ -2609,6 +2610,48 @@ async fn a_readers_home_address_is_not_the_one_they_sign_in_with() -> TestResult
                 .await?;
         assert_eq!(kept, address);
     }
+    Ok(())
+}
+
+/// OneUptime Cloud makes no account that a sign-up would be refused, and the identity provider
+/// reads why. An account the address has already joins the project as before, and a self-hosted
+/// server's identity provider decides itself.
+#[tokio::test]
+async fn on_cloud_a_connection_makes_no_account_that_may_not_sign_up() -> TestResult {
+    let hosted = Setup {
+        is_hosted: true,
+        plan: "Scale",
+        ..Setup::default()
+    };
+    let Some(scene) = Scene::new(hosted).await? else {
+        return Ok(());
+    };
+    scene
+        .default_team(scene.team("Staff", false).await?)
+        .await?;
+    let known = scene
+        .account("Grace Hopper", "grace@euploading.com")
+        .await?;
+    let stranger = json!({ "userName": "someone@euploading.com" });
+    let (status, refused) = scene
+        .ask(Method::POST, "Users", Some(stranger.clone()))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["detail"], json!(DISPOSABLE_EMAIL_SIGN_UP_MESSAGE));
+    let accounts: Vec<Uuid> = sqlx::query_scalar(r#"SELECT _id FROM "User""#)
+        .fetch_all(&scene.pool)
+        .await?;
+    assert_eq!(accounts, [known]);
+    let joined = scene
+        .created(json!({ "userName": "grace@euploading.com" }))
+        .await?;
+    assert_eq!(joined, known);
+
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let made = scene.created(stranger).await?;
+    assert_eq!(scene.address_of(made).await?, "someone@euploading.com");
     Ok(())
 }
 

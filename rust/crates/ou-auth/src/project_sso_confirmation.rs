@@ -16,7 +16,9 @@ use crate::account_mail::{ExtendedAccountMail, ExtendedAccountMailKind, PRODUCT_
 use crate::crypto_tokens::{DecodeOptions, JsonWebToken, PasswordHash, TokenSigningKey};
 use crate::oidc::is_valid_email;
 use crate::request_origin::{EmailReader, RequestOrigin, RequestOriginEmailVars};
-use crate::router::{confirm_proved_address, refresh_all_permissions, IdentityAppState};
+use crate::router::{
+    confirm_proved_address, opening_refusal, refresh_all_permissions, IdentityAppState,
+};
 use crate::saml::{
     cut_to_account_name, filter_project_teams, SsoTeamMembershipOutcome,
     PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS,
@@ -24,6 +26,7 @@ use crate::saml::{
 use crate::store::{EmailVerificationTokenRecord, IdentityStore, UserRecord};
 use crate::AuthError;
 use chrono::{Duration, Utc};
+use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_IN_TITLE;
 use serde_json::{json, Map, Value};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
@@ -76,6 +79,8 @@ pub enum ProjectSsoConfirmationOutcome {
     NoDefaultTeams,
     /// The project's plan has no room for another person.
     NoRoom,
+    /// Nobody opens an account at the address, for the reason given.
+    AddressRefused(&'static str),
 }
 
 /// `kind` as Node's `isProjectSsoKind` reads it.
@@ -429,6 +434,11 @@ pub async fn check_link(
     if !is_already_member && teams.is_empty() {
         return Ok(Err(Outcome::NoDefaultTeams));
     }
+    let settings = store.get_global_settings().await?;
+    let refusal = opening_refusal(state, &settings, &user.email, Some(&user));
+    if let Some(refusal) = refusal.await? {
+        return Ok(Err(Outcome::AddressRefused(refusal)));
+    }
     Ok(Ok(CheckedLink {
         token: token.to_string(),
         user,
@@ -493,6 +503,11 @@ pub async fn confirm_new_account(
     };
     if !is_already_member && teams.is_empty() {
         return Ok(Outcome::NoDefaultTeams);
+    }
+    let settings = store.get_global_settings().await?;
+    let refusal = opening_refusal(state, &settings, &claims.email, existing.as_ref());
+    if let Some(refusal) = refusal.await? {
+        return Ok(Outcome::AddressRefused(refusal));
     }
     let user = match existing {
         Some(u) => u,
@@ -683,6 +698,10 @@ pub fn outcome_page(
         ProjectSsoConfirmationOutcome::NoRoom => json!({
             "title": "No room in this project.",
             "message": "This project's plan has no room for another person, so you were not added to it. Ask an admin of the project to free a seat or change its plan, then sign in again.",
+        }),
+        ProjectSsoConfirmationOutcome::AddressRefused(refusal) => json!({
+            "title": DISPOSABLE_EMAIL_SIGN_IN_TITLE,
+            "message": refusal,
         }),
     }
 }

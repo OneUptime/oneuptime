@@ -18,7 +18,9 @@ use crate::account_links::{
 };
 use crate::crypto_tokens::TokenSigningKey;
 use crate::oidc::is_valid_email;
-use crate::router::{confirm_proved_address, refresh_all_permissions, IdentityAppState};
+use crate::router::{
+    confirm_proved_address, opening_refusal, refresh_all_permissions, IdentityAppState,
+};
 use crate::saml::encode_uri_component;
 use crate::store::{EmailVerificationTokenRecord, IdentityStore, InvitationRecord, UserRecord};
 use crate::{AuthConfig, AuthError};
@@ -76,6 +78,8 @@ pub enum InvitationSsoSignInOutcome {
     Blocked,
     /// A OneUptime administrator never signs in through a project's provider.
     Administrator,
+    /// Nobody has opened the account yet, and nobody signs up at its email domain.
+    AddressRefused,
     /// No invitation into the project waits for the account.
     NoInvitationWaiting,
     /// Single sign-on would not manage the account's sign-in once in the project.
@@ -104,6 +108,7 @@ impl InvitationSsoSignInOutcome {
             Self::AccountMoved => "the account's address is no longer the one the link was sent to",
             Self::Blocked => "the account is blocked",
             Self::Administrator => "the account is a OneUptime administrator's",
+            Self::AddressRefused => "nobody has used the account yet, and nobody signs up at its email domain",
             Self::NoInvitationWaiting => "no invitation into the project waits for the account",
             Self::NotManagedBySso => "single sign-on would not manage the person's sign-in once they join the project",
             Self::NoProjectProvider => "the project has no provider of its own turned on",
@@ -233,6 +238,7 @@ pub async fn confirm(
 ///   anything is read;
 /// - the token is a stored link, not expired, whose account still has the
 ///   address the link went to, is not blocked and is no administrator's;
+/// - somebody has opened the account, or its address may have one;
 /// - an invitation into the project waits for the account, its sign-in would
 ///   be managed by the project's single sign-on once in it, and the project
 ///   has a provider of its own turned on.
@@ -273,36 +279,53 @@ pub async fn check_link(
     if user.email.to_lowercase() != link.email.to_lowercase() {
         return Ok(Err(Outcome::AccountMoved));
     }
-    if user.is_blocked {
-        return Ok(Err(Outcome::Blocked));
-    }
-    if user.is_master_admin {
-        return Ok(Err(Outcome::Administrator));
-    }
-    let invitations = store.find_pending_invitations(&user.email).await?;
-    if !invitations.iter().any(|i| is_into(i, &project_id)) {
-        return Ok(Err(Outcome::NoInvitationWaiting));
-    }
-    if !is_managed_by_projects_once_in(store, &user, &invitations, &project_id).await? {
-        return Ok(Err(Outcome::NotManagedBySso));
-    }
-    let has_saml = !store
-        .list_scoped_saml_providers(&project_id)
-        .await?
-        .is_empty();
-    if !has_saml
-        && store
-            .list_scoped_oidc_providers(&project_id)
-            .await?
-            .is_empty()
-    {
-        return Ok(Err(Outcome::NoProjectProvider));
+    if let Some(refusal) = refusal_into_project(state, &user, &project_id).await? {
+        return Ok(Err(refusal));
     }
     Ok(Ok(CheckedInvitationLink {
         token: link.token,
         user,
         project_id,
     }))
+}
+
+/// Why the project's single sign-on may not sign `user` in from the invitation's link, if
+/// something of the account's or of the project's forbids it.
+async fn refusal_into_project(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    project_id: &str,
+) -> Result<Option<InvitationSsoSignInOutcome>, AuthError> {
+    use InvitationSsoSignInOutcome as Outcome;
+    let store = state.store.as_ref();
+    if user.is_blocked {
+        return Ok(Some(Outcome::Blocked));
+    }
+    if user.is_master_admin {
+        return Ok(Some(Outcome::Administrator));
+    }
+    let settings = store.get_global_settings().await?;
+    let refusal = opening_refusal(state, &settings, &user.email, Some(user));
+    if refusal.await?.is_some() {
+        return Ok(Some(Outcome::AddressRefused));
+    }
+    let invitations = store.find_pending_invitations(&user.email).await?;
+    if !invitations.iter().any(|i| is_into(i, project_id)) {
+        return Ok(Some(Outcome::NoInvitationWaiting));
+    }
+    if !is_managed_by_projects_once_in(store, user, &invitations, project_id).await? {
+        return Ok(Some(Outcome::NotManagedBySso));
+    }
+    let saml = store.list_scoped_saml_providers(project_id).await?;
+    if saml.is_empty()
+        && store
+            .list_scoped_oidc_providers(project_id)
+            .await?
+            .is_empty()
+    {
+        return Ok(Some(Outcome::NoProjectProvider));
+    }
+    Ok(None)
 }
 
 /// Spends a checked link first, so of two requests racing on one link only
@@ -506,31 +529,9 @@ async fn check_sign_up_invitation_sso(
     if user.id != live.user_id || !user.password_hash.is_empty() {
         return Ok(Err(Outcome::NoAccountToClaim));
     }
-    if user.is_blocked {
-        return Ok(Err(Outcome::Blocked));
-    }
-    if user.is_master_admin {
-        return Ok(Err(Outcome::Administrator));
-    }
     let project_id = project_id.to_ascii_lowercase();
-    let invitations = store.find_pending_invitations(&user.email).await?;
-    if !invitations.iter().any(|i| is_into(i, &project_id)) {
-        return Ok(Err(Outcome::NoInvitationWaiting));
-    }
-    if !is_managed_by_projects_once_in(store, &user, &invitations, &project_id).await? {
-        return Ok(Err(Outcome::NotManagedBySso));
-    }
-    let has_saml = !store
-        .list_scoped_saml_providers(&project_id)
-        .await?
-        .is_empty();
-    if !has_saml
-        && store
-            .list_scoped_oidc_providers(&project_id)
-            .await?
-            .is_empty()
-    {
-        return Ok(Err(Outcome::NoProjectProvider));
+    if let Some(refusal) = refusal_into_project(state, &user, &project_id).await? {
+        return Ok(Err(refusal));
     }
     Ok(Ok(CheckedInvitationLink {
         token: live.token,

@@ -7639,7 +7639,7 @@
   "No recipients": "受信者なし",
   "People": "対象者",
   "Blocked Email Domains": "ブロックされたメールドメイン",
-  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "これらのドメインまたはそのサブドメインのメールアドレスでは、誰もサインアップできません。既存のアカウントは引き続きサインインできます。",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "これらのドメインまたはそのサブドメインのメールアドレスでは、誰もサインアップできません。使用中のアカウントは引き続きサインインできます。これらのドメインのアドレスに招待された人は、シングルサインオンでのみ入れます。",
   "Edit Blocked Domains": "ブロックするドメインを編集",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "1 行に 1 つのドメインを入力します（例: example.com）。変更は次回のサインアップから適用されます。",
   "No domains are blocked.": "ブロックされているドメインはありません。"

@@ -11,6 +11,7 @@
 //! dashboard is and where access changes are announced, is a [`ModelHookDeps`] the app builds
 //! once and hands to each crate's `register_model_hooks`.
 
+pub mod account_addresses;
 pub mod account_writes;
 pub mod activation_milestones;
 mod added_by_hand;

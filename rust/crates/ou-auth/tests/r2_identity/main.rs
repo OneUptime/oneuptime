@@ -16,6 +16,7 @@ mod first_sign_ins;
 mod message_limits;
 mod oidc_callbacks;
 mod oidc_checks;
+mod opening_an_account;
 mod password_upgrade;
 mod private_answers;
 mod private_links;
