@@ -763,10 +763,8 @@ impl<'a> MonitorRecordResources<'a> {
 
     /// Resolves, together, every non-empty breaching series not yet cached in this evaluation
     /// (`SeriesResourcesOfEvaluation.resolve`, #10315, #15517): one read per resource kind by id
-    /// and one by name across the whole pass. A series whose identifiers fail `is_read_together`
-    /// (invalid UUID, NUL byte in name, or database endpoint) is left uncached so its record
-    /// falls back to a per-series read; a failed batch read logs and leaves every series to fall
-    /// back individually without failing the evaluation.
+    /// and one by name across the whole pass. When it fails, that is logged, and each series is
+    /// read on its own as its record is created.
     pub async fn resolve_series(
         &self,
         pool: &PgPool,
@@ -795,13 +793,9 @@ impl<'a> MonitorRecordResources<'a> {
             return;
         }
         match resolve_many_series(pool, project_id, &unresolved, monitor_type).await {
-            Ok(resolved_list) => {
+            Ok(resolved) => {
                 let mut guard = self.series_resolved.lock();
-                for (key, resolved) in keys.into_iter().zip(resolved_list) {
-                    if let Some(resolved) = resolved {
-                        guard.insert(key, resolved);
-                    }
-                }
+                guard.extend(keys.into_iter().zip(resolved));
             }
             Err(error) => {
                 tracing::error!(
@@ -815,16 +809,6 @@ impl<'a> MonitorRecordResources<'a> {
         }
     }
 
-    /// Whether a series' resources are already cached in this evaluation without a read of its
-    /// own (`SeriesResourcesOfEvaluation.isResolved`).
-    pub fn is_series_resolved(&self, labels: &Map<String, Value>) -> bool {
-        if labels.is_empty() {
-            return true;
-        }
-        let key = series_cache_key(labels);
-        self.series_resolved.lock().contains_key(&key)
-    }
-
     fn series_of(&self, labels: &Map<String, Value>) -> Option<ResolvedResources> {
         let key = series_cache_key(labels);
         self.series_resolved.lock().get(&key).cloned()
@@ -835,38 +819,20 @@ impl<'a> MonitorRecordResources<'a> {
         self.series_resolved.lock().insert(key, resolved);
     }
 
-    /// What the monitor's configuration names (`getResourceContext`), shared across
-    /// maintenance suppression and record creation within a single evaluation.
-    pub(crate) async fn resolve_configured(
-        &self,
-        pool: &PgPool,
-        project_id: Uuid,
-        monitor_id: Uuid,
-        monitor_type: &str,
-    ) -> &ResolvedResources {
+    /// What the monitor's configuration names (`getResourceContext`).
+    async fn configured(&self, pool: &PgPool, opening: &Opening<'_>) -> &ResolvedResources {
         self.configured
             .get_or_init(|| async {
                 configured_resources(
                     pool,
-                    project_id,
-                    &monitor_id.to_string(),
-                    monitor_type,
+                    opening.project_id,
+                    &opening.monitor_id.to_string(),
+                    &opening.monitor.monitor_type,
                     self.monitor_steps,
                 )
                 .await
             })
             .await
-    }
-
-    /// What the monitor's configuration names (`getResourceContext`).
-    async fn configured(&self, pool: &PgPool, opening: &Opening<'_>) -> &ResolvedResources {
-        self.resolve_configured(
-            pool,
-            opening.project_id,
-            opening.monitor_id,
-            &opening.monitor.monitor_type,
-        )
-        .await
     }
 
     /// What the monitor was linked to by hand, and the network devices it reports on
@@ -1156,8 +1122,7 @@ mod tests {
             resources
                 .resolve_series(&closed_pool, Uuid::new_v4(), "Server", &[&labels])
                 .await;
-            assert!(!resources.is_series_resolved(&labels));
-            assert!(resources.is_series_resolved(&Map::new()));
+            assert!(resources.series_of(&labels).is_none());
         }
     }
 }

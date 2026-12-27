@@ -1912,7 +1912,7 @@ async fn what_a_monitor_names_or_is_linked_to_is_its_project_s_rows_a_name_in_an
     let mut expected = vec![checkout.to_string(), payments.to_string()];
     expected.sort();
     assert_eq!(services, expected);
-    // An id Postgres cannot read as one fails the lookup: nothing is linked, as in Node.
+    // An id that is none names nothing. What else the filters name is linked all the same.
     let about = resolve(
         "Metrics",
         json!({ "metricMonitor": { "metricViewConfig": metric_view(json!({
@@ -1921,7 +1921,8 @@ async fn what_a_monitor_names_or_is_linked_to_is_its_project_s_rows_a_name_in_an
         })) } }),
     )
     .await;
-    assert!(about.is_empty());
+    assert_eq!(about.ids(InheritSource::Services), [checkout.to_string()]);
+    assert!(about.ids(InheritSource::Hosts).is_empty());
 
     // What the monitor was linked to by hand, of the kinds a rule inherits from; and both
     // together, each once.
