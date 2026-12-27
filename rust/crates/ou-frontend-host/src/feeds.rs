@@ -9,13 +9,16 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
-use ou_domain_platform::maintenance_calendar::sort_label_names;
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use chrono::{DateTime, Utc};
+use ou_domain_platform::maintenance_calendar::{
+    event_uid,
+    maintenance_description_to_plain_text as platform_maintenance_description_to_plain_text,
+    product_id, render_maintenance_calendar, MaintenanceCalendarAudience,
+    MaintenanceCalendarEventInput, MaintenanceCalendarInput,
+};
 use sha2::{Digest, Sha256};
 
 use crate::public_pages::{DEFAULT_STATUS_PAGE_DESCRIPTION, DEFAULT_STATUS_PAGE_TITLE};
-use crate::spa::DEFAULT_PRODUCT_NAME;
 
 // ============================================================================
 // Constants
@@ -31,38 +34,23 @@ pub const PRIVATE_FEED_CACHE_CONTROL: &str = "no-store, no-cache, must-revalidat
 /// `Cache-Control` for status page and public dashboard `llms.txt` documents.
 pub const LLMS_TXT_CACHE_CONTROL: &str = "public, max-age=600";
 
-/// Maximum number of maintenance events written into one iCalendar feed (`MAINTENANCE_CALENDAR_MAX_EVENTS`).
-pub const MAINTENANCE_CALENDAR_MAX_EVENTS: usize = 1000;
-
-/// Maximum plain-text description characters kept per event (`MAINTENANCE_CALENDAR_MAX_DESCRIPTION_LENGTH`).
-pub const MAINTENANCE_CALENDAR_MAX_DESCRIPTION_LENGTH: usize = 2000;
-
-/// Maximum summary characters kept per event (`MAINTENANCE_CALENDAR_MAX_SUMMARY_LENGTH`).
-pub const MAINTENANCE_CALENDAR_MAX_SUMMARY_LENGTH: usize = 200;
-
-/// Maximum affected resource names listed before summarizing `"and N more"` (`MAINTENANCE_CALENDAR_MAX_LISTED_NAMES`).
-pub const MAINTENANCE_CALENDAR_MAX_LISTED_NAMES: usize = 20;
-
-/// Maximum Markdown characters read per maintenance description (`MAINTENANCE_CALENDAR_MAX_MARKDOWN_READ`).
-pub const MAINTENANCE_CALENDAR_MAX_MARKDOWN_READ: usize = 20_000;
+pub use ou_domain_platform::ical_shortlink_import_ops::ICALENDAR_MAX_LINE_OCTETS;
+pub use ou_domain_platform::maintenance_calendar::{
+    MAINTENANCE_CALENDAR_CALLED_OFF_LINE, MAINTENANCE_CALENDAR_FALLBACK_TITLE,
+    MAINTENANCE_CALENDAR_MAX_DESCRIPTION_LENGTH, MAINTENANCE_CALENDAR_MAX_EVENTS,
+    MAINTENANCE_CALENDAR_MAX_LISTED_NAMES, MAINTENANCE_CALENDAR_MAX_MARKDOWN_READ,
+    MAINTENANCE_CALENDAR_MAX_SUMMARY_LENGTH, MAINTENANCE_CALENDAR_REFRESH_CAVEAT,
+    MAINTENANCE_CALENDAR_REFRESH_INTERVAL, MAINTENANCE_CALENDAR_TRUNCATED_NOTE,
+};
 
 /// Default filename for a subscribed maintenance calendar (`MAINTENANCE_CALENDAR_FILE_NAME`).
 pub const MAINTENANCE_CALENDAR_FILE_NAME: &str = "maintenance.ics";
-
-/// Suggested refresh interval for calendar subscriptions (`MAINTENANCE_CALENDAR_REFRESH_INTERVAL`).
-pub const MAINTENANCE_CALENDAR_REFRESH_INTERVAL: &str = "PT1H";
 
 /// `Cache-Control` max-age in seconds for calendar responses (`CALENDAR_RESPONSE_MAX_AGE_SECONDS`).
 pub const MAINTENANCE_CALENDAR_RESPONSE_MAX_AGE_SECONDS: i64 = 300;
 
 /// `Cache-Control` header value for calendar responses.
 pub const MAINTENANCE_CALENDAR_CACHE_CONTROL: &str = "private, max-age=300";
-
-/// Fallback title when an event has no title (`MAINTENANCE_CALENDAR_FALLBACK_TITLE`).
-pub const MAINTENANCE_CALENDAR_FALLBACK_TITLE: &str = "Scheduled maintenance";
-
-/// RFC 5545 §3.1 physical line octet ceiling excluding CRLF.
-pub const ICALENDAR_MAX_LINE_OCTETS: usize = 75;
 
 /// Default history window in days (`DEFAULT_STATUS_PAGE_HISTORY_IN_DAYS`).
 pub const DEFAULT_STATUS_PAGE_HISTORY_IN_DAYS: i64 = 14;
@@ -85,17 +73,6 @@ pub const STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE: &str =
 /// 401 body when `?event=` is requested for a private status page without sign-in.
 pub const STATUS_PAGE_CALENDAR_SIGN_IN_MESSAGE: &str =
     "Sign in to this status page to add its events to your calendar.";
-
-/// Opening line in `DESCRIPTION` when a maintenance event was called off.
-pub const MAINTENANCE_CALENDAR_CALLED_OFF_LINE: &str = "This maintenance was called off.";
-
-/// Refresh caveat included in `X-WR-CALDESC`.
-pub const MAINTENANCE_CALENDAR_REFRESH_CAVEAT: &str =
-    "Calendar apps refresh subscribed calendars on their own schedule (Google Calendar every 12 to 24 hours), so a change can take a while to appear.";
-
-/// Truncation note included in `X-WR-CALDESC` when more than `MAINTENANCE_CALENDAR_MAX_EVENTS` exist.
-pub const MAINTENANCE_CALENDAR_TRUNCATED_NOTE: &str =
-    "There are more events than one calendar can hold, so the ones furthest ahead are left out until they come closer.";
 
 // ============================================================================
 // Shared ETag, Conditional Request & Date Helpers
@@ -917,360 +894,39 @@ impl StatusPageMaintenanceFeedData {
     }
 }
 
-/// Formats `date` in RFC 5545 §3.3.5 UTC form (`"YYYYMMDDTHHMMSSZ"`).
-pub fn format_ical_utc(date: DateTime<Utc>) -> String {
-    date.format("%Y%m%dT%H%M%SZ").to_string()
-}
-
-/// Escapes TEXT property values per RFC 5545 §3.3.11:
-/// `\` -> `\\`, `;` -> `\;`, `,` -> `\,`, `\n` -> `\n`, keeps `\t`, strips C0 controls & DEL (`0x7F`).
-pub fn escape_ical_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            ';' => out.push_str("\\;"),
-            ',' => out.push_str("\\,"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push('\t'),
-            ch if (ch as u32) < 0x20 || ch == '\u{007F}' => {}
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// Folds one RFC 5545 content line at 75 UTF-8 octets using `\r\n ` continuations,
-/// never splitting inside a multi-byte UTF-8 character.
-pub fn fold_ical_line(line: &str) -> String {
-    if line.len() <= ICALENDAR_MAX_LINE_OCTETS {
-        return line.to_string();
-    }
-    let mut out = String::with_capacity(line.len() + (line.len() / ICALENDAR_MAX_LINE_OCTETS) * 3);
-    let mut current_octets: usize = 0;
-    let mut budget: usize = ICALENDAR_MAX_LINE_OCTETS;
-
-    for ch in line.chars() {
-        let octets = ch.len_utf8();
-        if current_octets + octets > budget && current_octets > 0 {
-            out.push_str("\r\n ");
-            current_octets = 0;
-            budget = ICALENDAR_MAX_LINE_OCTETS - 1;
-        }
-        out.push(ch);
-        current_octets += octets;
-    }
-    out
-}
+pub use ou_domain_platform::ical_shortlink_import_ops::{
+    ics_escape_text as escape_ical_text, ics_fold_line as fold_ical_line,
+};
 
 /// Reverses RFC 5545 line folding (`\r\n ` and `\r\n\t`).
 pub fn unfold_ical(body: &str) -> String {
     body.replace("\r\n ", "").replace("\r\n\t", "")
 }
 
-fn strip_line_breaks(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| !matches!(c, '\r' | '\n'))
-        .collect()
-}
-
-fn clean_single_line(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn clean_paragraphs(value: &str) -> String {
-    let without_cr = value.replace('\r', "");
-    let trimmed_lines: Vec<&str> = without_cr.split('\n').map(str::trim_end).collect();
-    let joined = trimmed_lines.join("\n");
-    let mut collapsed = String::with_capacity(joined.len());
-    let mut newline_run: usize = 0;
-    for ch in joined.chars() {
-        if ch == '\n' {
-            newline_run += 1;
-            if newline_run <= 2 {
-                collapsed.push('\n');
-            }
-        } else {
-            newline_run = 0;
-            collapsed.push(ch);
-        }
-    }
-    collapsed.trim().to_string()
-}
-
-fn cut_chars(value: &str, max_chars: usize) -> String {
-    let count = value.chars().count();
-    if count <= max_chars {
-        return value.to_string();
-    }
-    let keep = max_chars.saturating_sub(1);
-    let prefix: String = value.chars().take(keep).collect();
-    format!("{}…", prefix.trim_end())
-}
-
-fn clean_unique_names(names: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for raw in names {
-        let cleaned = clean_single_line(raw);
-        if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
-            out.push(cleaned);
-        }
-    }
-    out
-}
-
-fn list_names(names: &[String]) -> String {
-    let cleaned = clean_unique_names(names);
-    if cleaned.len() <= MAINTENANCE_CALENDAR_MAX_LISTED_NAMES {
-        return cleaned.join(", ");
-    }
-    let shown = &cleaned[..MAINTENANCE_CALENDAR_MAX_LISTED_NAMES];
-    let rest = cleaned.len() - shown.len();
-    format!("{} and {rest} more", shown.join(", "))
-}
-
-fn strip_html_markup(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let bytes = html.as_bytes();
-    let mut i = 0;
-
-    while i < html.len() {
-        let rest = &html[i..];
-        if let Some(after_comment) = rest.strip_prefix("<!--") {
-            i = match after_comment.find("-->") {
-                Some(end) => i + 4 + end + 3,
-                None => html.len(),
-            };
-            continue;
-        }
-        if bytes.get(i) == Some(&b'<') {
-            if let Some(after_raw) =
-                skip_raw_html_block(rest, "script").or_else(|| skip_raw_html_block(rest, "style"))
-            {
-                i += after_raw;
-                continue;
-            }
-            let starts_tag = bytes
-                .get(i + 1)
-                .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'));
-            if starts_tag {
-                i += skip_html_tag(rest);
-                continue;
-            }
-        }
-        let Some(ch) = rest.chars().next() else {
-            break;
-        };
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn skip_raw_html_block(rest: &str, tag_name: &str) -> Option<usize> {
-    let after_lt = rest.strip_prefix('<')?;
-    let prefix = after_lt.get(..tag_name.len())?;
-    if !prefix.eq_ignore_ascii_case(tag_name) {
-        return None;
-    }
-    let next_byte = after_lt.as_bytes().get(tag_name.len())?;
-    if !matches!(next_byte, b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r') {
-        return None;
-    }
-    let open_end = skip_html_tag(rest);
-    let close_pattern = format!("</{tag_name}");
-    let after_open = &rest[open_end..];
-    let lowered = after_open.to_ascii_lowercase();
-    match lowered.find(&close_pattern) {
-        Some(pos) => {
-            let close_start = open_end + pos;
-            Some(close_start + skip_html_tag(&rest[close_start..]))
-        }
-        None => Some(rest.len()),
-    }
-}
-
-fn skip_html_tag(rest: &str) -> usize {
-    let mut i = 1;
-    let mut quote: Option<u8> = None;
-    let bytes = rest.as_bytes();
-    while i < bytes.len() {
-        let b = bytes[i];
-        match quote {
-            Some(q) if b == q => quote = None,
-            Some(_) => {}
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'>' => return i + 1,
-            None => {}
-        }
-        i += 1;
-    }
-    rest.len()
-}
-
-/// Converts a maintenance event's Markdown description to bounded plain text
-/// (`MaintenanceCalendarPlainText.ts`): caps Markdown read at 20,000 Unicode characters,
-/// drops fenced code blocks and raw HTML tags, keeps links as their text, images as alt text,
-/// and inline code verbatim.
+/// Converts a maintenance event's Markdown description to bounded plain text via the shared
+/// `ou_domain_platform::maintenance_calendar::maintenance_description_to_plain_text`.
 pub fn maintenance_description_to_plain_text(markdown: &str) -> String {
-    if markdown.is_empty() {
-        return String::new();
-    }
-    let head: String = markdown
-        .chars()
-        .take(MAINTENANCE_CALENDAR_MAX_MARKDOWN_READ)
-        .collect();
-
-    let options =
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    let parser = Parser::new_ext(&head, options);
-
-    let mut out = String::with_capacity(head.len().min(4096));
-    let mut in_code_block = false;
-    let mut need_table_cell_sep = false;
-
-    for event in parser {
-        match event {
-            Event::Start(Tag::CodeBlock(_)) => {
-                in_code_block = true;
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                in_code_block = false;
-            }
-            Event::Start(Tag::TableRow) | Event::Start(Tag::TableHead) => {
-                need_table_cell_sep = false;
-            }
-            Event::Start(Tag::TableCell) => {
-                if need_table_cell_sep {
-                    out.push(' ');
-                }
-                need_table_cell_sep = true;
-            }
-            Event::Text(text) if !in_code_block => {
-                out.push_str(&text);
-            }
-            Event::Code(code) if !in_code_block => {
-                out.push_str(&code);
-            }
-            Event::SoftBreak | Event::HardBreak if !in_code_block => {
-                out.push('\n');
-            }
-            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::BlockQuote(_)) => {
-                out.push_str("\n\n");
-            }
-            Event::End(TagEnd::Item | TagEnd::TableRow | TagEnd::TableHead) => {
-                out.push('\n');
-            }
-            Event::End(TagEnd::List(_) | TagEnd::Table) => {
-                out.push('\n');
-            }
-            Event::Rule => {
-                out.push_str("\n\n");
-            }
-            Event::Html(html) | Event::InlineHtml(html) if !in_code_block => {
-                let stripped = strip_html_markup(&html);
-                if !stripped.is_empty() {
-                    out.push_str(&stripped);
-                }
-            }
-            // Drop code-block contents.
-            Event::Text(_) | Event::Code(_) | Event::Html(_) | Event::InlineHtml(_) => {}
-            _ => {}
-        }
-    }
-
-    clean_paragraphs(&out)
+    platform_maintenance_description_to_plain_text(Some(markdown))
 }
 
-fn build_prod_id(product_name: &str) -> String {
-    let cleaned = clean_single_line(product_name);
-    let mut collapsed = String::with_capacity(cleaned.len());
-    let mut prev_slash = false;
-    for ch in cleaned.chars() {
-        if ch == '/' {
-            if !prev_slash {
-                collapsed.push('/');
-            }
-            prev_slash = true;
-        } else {
-            collapsed.push(ch);
-            prev_slash = false;
-        }
-    }
-    let name = if collapsed.is_empty() {
-        DEFAULT_PRODUCT_NAME
-    } else {
-        collapsed.as_str()
-    };
-    format!("-//{name}//Scheduled Maintenance//EN")
-}
-
-fn build_event_description(event: &MaintenanceCalendarEvent, event_url: &str) -> String {
-    let mut sections: Vec<String> = Vec::new();
-    if event.is_called_off {
-        sections.push(MAINTENANCE_CALENDAR_CALLED_OFF_LINE.to_string());
-    }
-    if let Some(raw_desc) = event.description.as_deref() {
-        let plain = maintenance_description_to_plain_text(raw_desc);
-        if !plain.is_empty() {
-            sections.push(cut_chars(
-                &plain,
-                MAINTENANCE_CALENDAR_MAX_DESCRIPTION_LENGTH,
-            ));
-        }
-    }
-
-    let mut facts: Vec<String> = Vec::new();
-    if let Some(state) = event.state_name.as_deref() {
-        let cleaned = clean_single_line(state);
-        if !cleaned.is_empty() {
-            facts.push(format!("Status: {cleaned}"));
-        }
-    }
-    let affects = list_names(&event.affects);
-    if !affects.is_empty() {
-        facts.push(format!("Affects: {affects}"));
-    }
-    let clean_url = clean_single_line(event_url);
-    if !clean_url.is_empty() {
-        facts.push(format!("Details: {clean_url}"));
-    }
-    if !facts.is_empty() {
-        sections.push(facts.join("\n"));
-    }
-
-    sections.join("\n\n")
-}
-
-fn calendar_uid(event_id: &str) -> String {
-    format!(
-        "scheduled-maintenance-{}@oneuptime",
-        event_id.trim().to_ascii_lowercase()
-    )
-}
-
-/// Renders an RFC 5545 iCalendar (`.ics`) document for a status page's scheduled maintenance events.
+/// Renders an RFC 5545 iCalendar (`.ics`) document for a status page's scheduled maintenance events
+/// via the shared `ou_domain_platform::maintenance_calendar::render_maintenance_calendar` renderer.
 ///
 /// - Uses CRLF (`\r\n`) line endings and 75-octet UTF-8-safe folding (`\r\n `).
-/// - Emits an empty `VCALENDAR` (0 `VEVENT`s) when `empty_reason` is set, `!is_open_to_everyone`,
+/// - Emits an empty `VCALENDAR` (0 `VEVENT`s) when `empty_reason` is set, `!can_read()`,
 ///   or `!shows_maintenance`.
-/// - Sorts events by `(starts_at ASC, id ASC)` and caps output at `MAINTENANCE_CALENDAR_MAX_EVENTS`.
+/// - Sorts events by `(starts_at ASC, uid ASC)` and caps output at `MAINTENANCE_CALENDAR_MAX_EVENTS`.
 pub fn render_status_page_maintenance_ics(
     data: &StatusPageMaintenanceFeedData,
     base_url: &str,
     product_name: &str,
-    now: DateTime<Utc>,
+    _now: DateTime<Utc>,
 ) -> String {
-    let cleaned_title = clean_single_line(&data.page_title);
-    let cal_name = if cleaned_title.is_empty() {
-        "Scheduled Maintenance".to_string()
-    } else {
-        format!("{cleaned_title} - Scheduled Maintenance")
-    };
-
-    let effective_empty_reason: Option<&str> = if let Some(reason) = data.empty_reason.as_deref() {
+    let effective_empty_reason: Option<&str> = if let Some(reason) = data
+        .empty_reason
+        .as_deref()
+        .filter(|reason| !reason.is_empty())
+    {
         Some(reason)
     } else if !data.can_read() {
         Some(STATUS_PAGE_CALENDAR_PRIVATE_REASON)
@@ -1292,124 +948,49 @@ pub fn render_status_page_maintenance_ics(
     events.sort_by(|a, b| {
         a.starts_at
             .cmp(&b.starts_at)
-            .then_with(|| calendar_uid(&a.id).cmp(&calendar_uid(&b.id)))
+            .then_with(|| event_uid(&a.id).cmp(&event_uid(&b.id)))
     });
 
-    let truncated = data.is_truncated || events.len() > MAINTENANCE_CALENDAR_MAX_EVENTS;
+    let is_truncated = data.is_truncated || events.len() > MAINTENANCE_CALENDAR_MAX_EVENTS;
     if events.len() > MAINTENANCE_CALENDAR_MAX_EVENTS {
         events.truncate(MAINTENANCE_CALENDAR_MAX_EVENTS);
     }
 
-    let intro = format!(
-        "Scheduled maintenance on {}.",
-        if cleaned_title.is_empty() {
-            "this status page"
-        } else {
-            cleaned_title.as_str()
-        }
-    );
-    let mut desc_parts = vec![intro, MAINTENANCE_CALENDAR_REFRESH_CAVEAT.to_string()];
-    if let Some(reason) = effective_empty_reason {
-        let cleaned_reason = clean_single_line(reason);
-        if !cleaned_reason.is_empty() {
-            desc_parts.push(cleaned_reason);
-        }
-    } else if truncated {
-        desc_parts.push(MAINTENANCE_CALENDAR_TRUNCATED_NOTE.to_string());
-    }
-    let cal_desc = desc_parts.join(" ");
-
-    let latest_write: Option<DateTime<Utc>> = events
-        .iter()
-        .filter_map(|ev| ev.updated_at.or(ev.created_at))
-        .max();
-
     let clean_base = base_url.trim_end_matches('/');
+    let calendar_events: Vec<MaintenanceCalendarEventInput> = events
+        .into_iter()
+        .map(|ev| MaintenanceCalendarEventInput {
+            id: ev.id.clone(),
+            title: Some(ev.title.clone()),
+            description: ev
+                .description
+                .as_deref()
+                .map(maintenance_description_to_plain_text),
+            starts_at: ev.starts_at,
+            ends_at: ev.ends_at,
+            state_name: ev.state_name.clone(),
+            is_called_off: ev.is_called_off,
+            created_at: ev.created_at,
+            updated_at: ev.updated_at,
+            version: ev.version,
+            affects: ev.affects.clone(),
+            status_pages: Vec::new(),
+            labels: ev.labels.clone(),
+            url: (!clean_base.is_empty())
+                .then(|| format!("{clean_base}/scheduled-events/{}", ev.id.trim())),
+        })
+        .collect();
 
-    let mut lines: Vec<String> = vec![
-        "BEGIN:VCALENDAR".to_string(),
-        "VERSION:2.0".to_string(),
-        format!("PRODID:{}", strip_line_breaks(&build_prod_id(product_name))),
-        "CALSCALE:GREGORIAN".to_string(),
-        "METHOD:PUBLISH".to_string(),
-        format!("X-WR-CALNAME:{}", escape_ical_text(&cal_name)),
-        format!("NAME:{}", escape_ical_text(&cal_name)),
-        format!("X-WR-CALDESC:{}", escape_ical_text(&cal_desc)),
-        "X-WR-TIMEZONE:UTC".to_string(),
-        format!("REFRESH-INTERVAL;VALUE=DURATION:{MAINTENANCE_CALENDAR_REFRESH_INTERVAL}"),
-        format!("X-PUBLISHED-TTL:{MAINTENANCE_CALENDAR_REFRESH_INTERVAL}"),
-    ];
-
-    if let Some(last_mod) = latest_write {
-        lines.push(format!("LAST-MODIFIED:{}", format_ical_utc(last_mod)));
-    }
-
-    for event in events {
-        let uid = calendar_uid(&event.id);
-        let dt_stamp = event.updated_at.or(event.created_at).unwrap_or(now);
-        let effective_end = match event.ends_at {
-            Some(end) if end > event.starts_at => end,
-            _ => event.starts_at + Duration::hours(1),
-        };
-        let cleaned_summary = clean_single_line(&event.title);
-        let summary = if cleaned_summary.is_empty() {
-            MAINTENANCE_CALENDAR_FALLBACK_TITLE.to_string()
-        } else {
-            cut_chars(&cleaned_summary, MAINTENANCE_CALENDAR_MAX_SUMMARY_LENGTH)
-        };
-        let event_url = if clean_base.is_empty() {
-            String::new()
-        } else {
-            format!("{clean_base}/scheduled-events/{}", event.id.trim())
-        };
-        let description = build_event_description(event, &event_url);
-
-        lines.push("BEGIN:VEVENT".to_string());
-        lines.push(format!("UID:{}", escape_ical_text(&uid)));
-        lines.push(format!("DTSTAMP:{}", format_ical_utc(dt_stamp)));
-        if let Some(last_mod) = event.updated_at.or(event.created_at) {
-            lines.push(format!("LAST-MODIFIED:{}", format_ical_utc(last_mod)));
-        }
-        if let Some(version) = event.version {
-            let sequence = version.saturating_sub(1).max(0);
-            lines.push(format!("SEQUENCE:{sequence}"));
-        }
-        lines.push(format!("DTSTART:{}", format_ical_utc(event.starts_at)));
-        lines.push(format!("DTEND:{}", format_ical_utc(effective_end)));
-        lines.push(format!("SUMMARY:{}", escape_ical_text(&summary)));
-        if !description.is_empty() {
-            lines.push(format!("DESCRIPTION:{}", escape_ical_text(&description)));
-        }
-        if !event_url.is_empty() {
-            lines.push(format!("URL:{}", strip_line_breaks(&event_url)));
-        }
-        let status = if event.is_called_off {
-            "CANCELLED"
-        } else {
-            "CONFIRMED"
-        };
-        lines.push(format!("STATUS:{status}"));
-        lines.push("TRANSP:TRANSPARENT".to_string());
-        let sorted_labels = sort_label_names(&event.labels);
-        if !sorted_labels.is_empty() {
-            let escaped_cats: Vec<String> = sorted_labels
-                .iter()
-                .map(|label| escape_ical_text(label))
-                .collect();
-            lines.push(format!("CATEGORIES:{}", escaped_cats.join(",")));
-        }
-        lines.push("END:VEVENT".to_string());
-    }
-
-    lines.push("END:VCALENDAR".to_string());
-
-    let mut folded = lines
-        .iter()
-        .map(|line| fold_ical_line(line))
-        .collect::<Vec<_>>()
-        .join("\r\n");
-    folded.push_str("\r\n");
-    folded
+    let prod = product_id(product_name);
+    render_maintenance_calendar(&MaintenanceCalendarInput {
+        audience: MaintenanceCalendarAudience::StatusPage,
+        name: Some(&data.page_title),
+        product_id: &prod,
+        events: &calendar_events,
+        empty_reason: effective_empty_reason,
+        is_truncated,
+    })
+    .unwrap_or_default()
 }
 
 // ============================================================================
@@ -1564,16 +1145,5 @@ mod coverage_tests {
         assert!(xml.contains("Window Only"));
         assert!(xml.contains("Undated A"));
         assert!(xml.contains("Undated B"));
-
-        // HTML stripping edge cases: non-tag `<scriptx>`, unclosed `<div`, and unclosed `<script>`.
-        assert_eq!(skip_raw_html_block("<scriptx>hi</scriptx>", "script"), None);
-        assert_eq!(
-            skip_html_tag("<div title=\"unclosed"),
-            "<div title=\"unclosed".len()
-        );
-        let stripped = strip_html_markup("hello <script>unclosed");
-        assert_eq!(stripped, "hello ");
-        let stripped_tag = strip_html_markup("before <span class='x'>mid</span> after");
-        assert_eq!(stripped_tag, "before mid after");
     }
 }
