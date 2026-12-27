@@ -108,6 +108,8 @@ export const NOT_UX_GUARDS: Record<string, string> = {
     "The API: the parsers of the network pages read what the Rust server answers them (#17105).",
   "packages/App/Tests/Dashboard/RustOpenStackPagesGuard.test.ts":
     "The API: the pages of an OpenStack cloud read what the Rust server answers them (#18330).",
+  "packages/App/Tests/Dashboard/ServerOwnedColumnsGuard.test.ts":
+    "The API: no page sends a column that only the server writes, for which the whole update is refused (#20483).",
 };
 
 // Sections of the guide that hold no rules: the principles and the guide's own upkeep.
