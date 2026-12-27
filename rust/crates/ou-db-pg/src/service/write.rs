@@ -41,6 +41,7 @@ use crate::unique_constraints::{
 };
 use crate::writes_with_record::WritesWithRecord;
 use chrono::{SecondsFormat, Utc};
+use futures::future::BoxFuture;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
@@ -178,17 +179,17 @@ impl UpdateToWrite<'_> {
 impl PgService {
     /// Updates a single record by `_id` with `UpdatePermission`, optional `ListChanges`,
     /// `MONOTONIC_UPDATED_AT_SQL`, `UserAttribution`, encryption/hashing, hooks, and emitters.
-    pub async fn update_one_by_id(
+    pub fn update_one_by_id(
         &self,
         table: &'static PgTableDescriptor,
         id: Uuid,
         raw_data: PgRow,
         list_changes: Option<ListChanges>,
         props: &InteractionProps,
-    ) -> Result<u64, DbError> {
+    ) -> BoxFuture<'_, Result<u64, DbError>> {
         let mut update_by = UpdateBy::by_id(id, raw_data, props.clone());
         update_by.list_changes = list_changes;
-        boxed(|| self.update_by(table, update_by)).await
+        self.update_by(table, update_by)
     }
 
     /// Node's `updateOneBy`: a conditional update of the first row `query` names - its equality
@@ -196,46 +197,45 @@ impl PgService {
     /// table's hooks run as `update_by` runs them. Returns how many rows it wrote: none when no
     /// row matches, or when the row moved on (a `version` the query names, say) before its write
     /// could hold it there; the success hooks then run for no row.
-    pub async fn update_one_by(
+    pub fn update_one_by(
         &self,
         table: &'static PgTableDescriptor,
         query: Map<String, Value>,
         data: PgRow,
         props: &InteractionProps,
-    ) -> Result<u64, DbError> {
+    ) -> BoxFuture<'_, Result<u64, DbError>> {
         let mut update_by = UpdateBy::new(query, data, props.clone());
         update_by.limit = 1;
-        boxed(|| self.update_by(table, update_by)).await
+        self.update_by(table, update_by)
     }
 
     /// Node's `updateBy`: updates the rows an `UpdateBy` names, each by its id, with the
     /// table's hooks run where `DatabaseService` runs them (see `ModelHooks`). Returns how
     /// many rows it changed.
-    pub async fn update_by(
+    pub fn update_by(
         &self,
         table: &'static PgTableDescriptor,
         update_by: UpdateBy,
-    ) -> Result<u64, DbError> {
-        let hooks = self.hooks_for(table.table_name);
-        let ctx = HookContext {
-            service: self,
-            table,
-        };
-        let mut handed_back = None;
-        let mut statement = FailedStatement::AROUND_WRITE;
-        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
-        // held whole in the future of every write that nests it, so a chain of hooks outgrew
-        // a 2 MiB thread's stack in an unoptimized build (#15108). Built in a frame of its own
-        // (`heap_future::boxed`), so not even the caller's frame holds it while it is boxed.
-        let result =
-            boxed(|| self.update_pipeline(ctx, hooks, update_by, &mut handed_back, &mut statement))
-                .await;
-        if let (Err(error), Some(hooks)) = (&result, hooks) {
-            hooks
-                .on_update_error(ctx, error, handed_back.as_mut(), statement)
-                .await;
-        }
-        result
+    ) -> BoxFuture<'_, Result<u64, DbError>> {
+        Box::pin(async move {
+            let hooks = self.hooks_for(table.table_name);
+            let ctx = HookContext {
+                service: self,
+                table,
+            };
+            let mut handed_back = None;
+            let mut statement = FailedStatement::AROUND_WRITE;
+            let result = boxed(|| {
+                self.update_pipeline(ctx, hooks, update_by, &mut handed_back, &mut statement)
+            })
+            .await;
+            if let (Err(error), Some(hooks)) = (&result, hooks) {
+                hooks
+                    .on_update_error(ctx, error, handed_back.as_mut(), statement)
+                    .await;
+            }
+            result
+        })
     }
 
     async fn update_pipeline(
@@ -948,39 +948,39 @@ impl PgService {
 
     /// Deletes a single record by `_id`: as [`Self::hard_delete_by`] does with `hard_delete`,
     /// else as [`Self::delete_by`] does.
-    pub async fn delete_one_by_id(
+    pub fn delete_one_by_id(
         &self,
         table: &'static PgTableDescriptor,
         id: Uuid,
         hard_delete: bool,
         props: &InteractionProps,
-    ) -> Result<u64, DbError> {
+    ) -> BoxFuture<'_, Result<u64, DbError>> {
         let delete_by = DeleteBy::by_id(id, props.clone());
-        boxed(|| self.delete_with(table, delete_by, hard_delete)).await
+        Box::pin(self.delete_with(table, delete_by, hard_delete))
     }
 
     /// Node's `deleteBy`: deletes the rows a `DeleteBy` names, with the table's hooks run where
     /// `DatabaseService` runs them (see `ModelHooks`). It is a `DELETE` on every table, also on
     /// one with `deletedAt`: what runs after it finds no row any more. Returns how many rows it
     /// deleted.
-    pub async fn delete_by(
+    pub fn delete_by(
         &self,
         table: &'static PgTableDescriptor,
         delete_by: DeleteBy,
-    ) -> Result<u64, DbError> {
-        boxed(|| self.delete_with(table, delete_by, false)).await
+    ) -> BoxFuture<'_, Result<u64, DbError>> {
+        Box::pin(self.delete_with(table, delete_by, false))
     }
 
     /// Node's `hardDeleteBy`: deletes the rows a `DeleteBy` names, those with `deletedAt` set
     /// too, telling no audit log, workflow or open page, with the table's hooks run where
     /// `DatabaseService` runs them (`on_hard_delete_success` in place of `on_delete_success`).
     /// Returns how many rows it deleted.
-    pub async fn hard_delete_by(
+    pub fn hard_delete_by(
         &self,
         table: &'static PgTableDescriptor,
         delete_by: DeleteBy,
-    ) -> Result<u64, DbError> {
-        boxed(|| self.delete_with(table, delete_by, true)).await
+    ) -> BoxFuture<'_, Result<u64, DbError>> {
+        Box::pin(self.delete_with(table, delete_by, true))
     }
 
     async fn delete_with(
@@ -998,10 +998,6 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
-        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
-        // held whole in the future of every write that nests it, so a chain of hooks outgrew
-        // a 2 MiB thread's stack in an unoptimized build (#15108). Built in a frame of its own
-        // (`heap_future::boxed`), so not even the caller's frame holds it while it is boxed.
         let result = boxed(|| {
             self.delete_pipeline(
                 ctx,

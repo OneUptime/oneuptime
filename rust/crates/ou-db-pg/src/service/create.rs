@@ -30,6 +30,7 @@ use crate::unique_constraints::{
     is_numbers_taken_name, unique_when_required_spec, FREE_NAME_ATTEMPTS,
 };
 use chrono::Utc;
+use futures::future::BoxFuture;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -55,45 +56,44 @@ impl PgService {
     /// client `_id` guard -> `CreatePermission` -> `on_before_create` -> ID gen (v7/v4) ->
     /// `Slugify` -> `UserAttribution` -> encrypt/hash -> `INSERT` -> `on_create_success` ->
     /// Audit / Workflow (fail-closed privacy guard) / Realtime emitters.
-    pub async fn create(
+    pub fn create(
         &self,
         table: &'static PgTableDescriptor,
         raw_data: PgRow,
         props: &InteractionProps,
         initial_fields_left_out: Vec<String>,
-    ) -> Result<CreateResult, DbError> {
+    ) -> BoxFuture<'_, Result<CreateResult, DbError>> {
         let mut create_by = CreateBy::new(raw_data, props.clone());
         create_by.fields_left_out = initial_fields_left_out;
-        boxed(|| self.create_with(table, create_by)).await
+        self.create_with(table, create_by)
     }
 
     /// Node's `create`: `create`, as a `CreateBy` asks it, with the table's hooks run where
     /// `DatabaseService` runs them (see `ModelHooks`).
-    pub async fn create_with(
+    pub fn create_with(
         &self,
         table: &'static PgTableDescriptor,
         create_by: CreateBy,
-    ) -> Result<CreateResult, DbError> {
-        let hooks = self.hooks_for(table.table_name);
-        let ctx = HookContext {
-            service: self,
-            table,
-        };
-        let mut handed_back = None;
-        let mut statement = FailedStatement::AROUND_WRITE;
-        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
-        // held whole in the future of every write that nests it, so a chain of hooks outgrew
-        // a 2 MiB thread's stack in an unoptimized build (#15108). Built in a frame of its own
-        // (`heap_future::boxed`), so not even the caller's frame holds it while it is boxed.
-        let result =
-            boxed(|| self.create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement))
-                .await;
-        if let (Err(error), Some(hooks)) = (&result, hooks) {
-            hooks
-                .on_create_error(ctx, error, handed_back.as_mut(), statement)
-                .await;
-        }
-        result
+    ) -> BoxFuture<'_, Result<CreateResult, DbError>> {
+        Box::pin(async move {
+            let hooks = self.hooks_for(table.table_name);
+            let ctx = HookContext {
+                service: self,
+                table,
+            };
+            let mut handed_back = None;
+            let mut statement = FailedStatement::AROUND_WRITE;
+            let result = boxed(|| {
+                self.create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement)
+            })
+            .await;
+            if let (Err(error), Some(hooks)) = (&result, hooks) {
+                hooks
+                    .on_create_error(ctx, error, handed_back.as_mut(), statement)
+                    .await;
+            }
+            result
+        })
     }
 
     /// The rest of a create, from its `INSERT` on, for a row OneUptime wrote itself in a
@@ -104,15 +104,13 @@ impl PgService {
     /// [`Self::create_with`]. `on_before_create` does not run: the row holds what it would have
     /// written. Reads the row as it is now, and hands back what the hooks made of it; `Ok(None)`
     /// when the row is gone.
-    pub async fn announce_create(
+    pub fn announce_create(
         &self,
         table: &'static PgTableDescriptor,
         record_id: Uuid,
         create_by: CreateBy,
-    ) -> Result<Option<PgRow>, DbError> {
-        // Boxed, as `create_with` boxes its pipeline: a hook announces what it wrote inside a
-        // write of its own.
-        boxed(|| self.announce_written(table, record_id, create_by)).await
+    ) -> BoxFuture<'_, Result<Option<PgRow>, DbError>> {
+        Box::pin(self.announce_written(table, record_id, create_by))
     }
 
     async fn announce_written(
@@ -124,7 +122,8 @@ impl PgService {
         let persisted = {
             let mut read_as = InteractionProps::root();
             read_as.ignore_hooks = true;
-            boxed(|| self.find_one_by_id(table, record_id, None, &read_as)).await?
+            self.find_one_by_id(table, record_id, None, &read_as)
+                .await?
         };
         let Some(persisted) = persisted else {
             return Ok(None);
@@ -203,14 +202,14 @@ impl PgService {
     /// # Errors
     ///
     /// When a step fails ([`OnCreate::steps_left`]); every other step is done all the same.
-    pub async fn go_on_with_create(
+    pub fn go_on_with_create(
         &self,
         table: &'static PgTableDescriptor,
         record_id: Uuid,
         create_by: CreateBy,
         handed_on: Value,
-    ) -> Result<Option<PgRow>, DbError> {
-        boxed(|| self.go_on(table, record_id, (create_by, handed_on), false)).await
+    ) -> BoxFuture<'_, Result<Option<PgRow>, DbError>> {
+        Box::pin(self.go_on(table, record_id, (create_by, handed_on), false))
     }
 
     /// Goes on with a create, as [`Self::go_on_with_create`], by the job that the record was
@@ -222,14 +221,14 @@ impl PgService {
     ///
     /// When a step fails ([`OnCreate::steps_left`]), the workflows among them; every other step is
     /// done all the same.
-    pub async fn finish_create(
+    pub fn finish_create(
         &self,
         table: &'static PgTableDescriptor,
         record_id: Uuid,
         create_by: CreateBy,
         handed_on: Value,
-    ) -> Result<Option<PgRow>, DbError> {
-        boxed(|| self.go_on(table, record_id, (create_by, handed_on), true)).await
+    ) -> BoxFuture<'_, Result<Option<PgRow>, DbError>> {
+        Box::pin(self.go_on(table, record_id, (create_by, handed_on), true))
     }
 
     async fn go_on(
@@ -242,7 +241,8 @@ impl PgService {
         let persisted = {
             let mut read_as = InteractionProps::root();
             read_as.ignore_hooks = true;
-            boxed(|| self.find_one_by_id(table, record_id, None, &read_as)).await?
+            self.find_one_by_id(table, record_id, None, &read_as)
+                .await?
         };
         let Some(persisted) = persisted else {
             return Ok(None);

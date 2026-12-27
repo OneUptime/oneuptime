@@ -546,7 +546,8 @@ impl CaseLog<'_> {
     ) -> Result<(), String> {
         let table = table("SecurityCaseAiAction").map_err(|error| error.to_string())?;
         let update = UpdateBy::by_id(id, change.columns(evidence), InteractionProps::root());
-        Box::pin(self.service.update_by(table, update))
+        self.service
+            .update_by(table, update)
             .await
             .map(|_| ())
             .map_err(|error| format!("could not write how OneUptime AI's step went: {error}"))
