@@ -43,6 +43,8 @@ Open **Cloud → Uitgaven → Kostengroepen**. Een project zonder weergave krijg
 
 OneUptime maakt de groepen van een weergave op tag of op eigenaarsteam wanneer je hem opslaat, en daarna elk uur zodra er nieuwe tagwaarden en eigenaren verschijnen. Je kunt die groepen hernoemen, aan een team koppelen of delen. Hun regels blijven die van OneUptime. Om de ontbrekende groepen nu te maken, open je de weergave en klik je op **Groepen nu maken**.
 
+Wil je op een andere tag sorteren, wijzig dan de **Tagsleutel** van de weergave, of wissel de **Groepen** ervan tussen een tag en eigenaarsteams. OneUptime zet de groepen van de nieuwe tag, of van de teams, op de plaats van de groepen die het eerder maakte. Groepen die jij hebt gemaakt, houden hun plaats en hun regels. OneUptime haalt geen groep weg die sinds het maken is gewijzigd, of die door een budget, een post, een rapport, een dashboard of de percentages van een gedeelde groep wordt genoemd. Zolang de weergave er een heeft, wordt de wijziging geweigerd: maak in plaats daarvan een nieuwe weergave.
+
 ## De regels van een groep schrijven
 
 Open een weergave en dan **Kostengroep aanmaken** onder **Groepen**. Een kostenpost hoort bij de groep als **een** van de regels erop van toepassing is, en een regel is van toepassing als **alle** voorwaarden kloppen. Een voorwaarde vergelijkt iets wat een kostenpost draagt met de waarden die je kiest of typt:

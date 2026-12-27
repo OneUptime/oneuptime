@@ -25,9 +25,8 @@ use super::aws_read::{CloudReadResult, DiscoveredResource};
 use super::azure_catalog::{key_metrics, max_split_series_per_metric};
 use super::azure_metric_memory::{
     batches_off_json, describe_not_read, describe_read_failure, describe_unresolved_resources,
-    is_batch_off, name_resources, next_status, prune_statuses, read_batches_off,
-    read_resources_without_metrics, read_statuses, remember_batch_refusals, statuses_json,
-    MetricStatus,
+    is_batch_off, next_status, prune_statuses, read_batches_off, read_resources_without_metrics,
+    read_statuses, remember_batch_refusals, statuses_json, MetricStatus,
 };
 use super::azure_metric_reads::{
     CallFailure, MetricPlace, MetricReader, MetricRequest, MetricsAnswer, MetricsApi, NotRead,
@@ -53,6 +52,7 @@ use crate::cloud_savings::cloud::{
     URI_COMPONENT,
 };
 use crate::cloud_savings::clouds::Clouds;
+use crate::cloud_shared::name_a_few;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use ou_telemetry::discovery::cloud_monitored::{
@@ -1410,7 +1410,7 @@ fn collect_metric_read_outcomes(
     // card tells its reader to look there: which namespaces, and the way to read the rest.
     if !capped.is_empty() {
         let max = format_thousands(max_split_series_per_metric());
-        let names = name_resources(&capped);
+        let names = name_a_few(&capped);
         warnings.push(if capped.len() == 1 {
             format!("{names} has {max} or more queues, topics or event hubs: a read takes the metrics of {max} of them. The collector's azure_monitor receiver can read the rest.")
         } else {

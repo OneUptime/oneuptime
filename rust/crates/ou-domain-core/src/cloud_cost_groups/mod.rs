@@ -6,9 +6,11 @@
 //!   makes getting them right after it is saved.
 //! - [`sync`]: those groups - one per value of a tag, or per team that owns cloud resources -
 //!   made as the values and the owners appear.
+//! - `grouping`: what they are made per, and which of them give way when that is changed.
 //! - [`job`]: `Cloud:MakeCloudCostGroups`, which keeps them in step every hour.
 //! - [`routes`]: `POST /cloud-cost-view/:viewId/make-groups`, for whoever does not wait.
 
+mod grouping;
 pub mod hooks;
 pub mod job;
 pub mod routes;

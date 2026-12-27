@@ -12,10 +12,14 @@
 //!
 //! And a cost view whose groups OneUptime makes gets them right after it is saved
 //! (`CloudCostViewService.makeGroupsSoon`): the hook queues `Cloud:MakeCloudCostGroups` for it,
-//! which the worker runs without making the write wait. What a view's own columns are held to
-//! is `ou_model_hooks::views`'.
+//! which the worker runs without making the write wait. A view whose groups were made for
+//! another tag, or for owner teams, has them replaced by that run; it is refused the change while
+//! one of them is somebody's (`super::grouping`). What a view's own columns are held to is
+//! `ou_model_hooks::views`'.
 
+use super::grouping::{self, MadePer};
 use super::job::MAKE_GROUPS_JOB;
+use crate::cloud_shared::select_of;
 use crate::live_clients::WORKER_QUEUE_NAME;
 use async_trait::async_trait;
 use ou_analytics_api::cloud_cost::allocation::split::{
@@ -250,12 +254,62 @@ async fn make_groups_soon(pool: &PgPool, view_id: Uuid) {
     }
 }
 
+/// What a view's groups are made per, as its columns say it.
+fn made_per(grouping: Option<&Value>, tag_key: Option<&Value>) -> Option<MadePer> {
+    MadePer::of_view(
+        grouping.and_then(Value::as_str),
+        tag_key.and_then(Value::as_str),
+    )
+}
+
 /// What `CloudCostView` does once saved: the groups of one made per tag value or owner team.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CloudCostViewMakesGroups;
 
 #[async_trait]
 impl ModelHooks for CloudCostViewMakesGroups {
+    /// A view is not given another tag, or owner teams in place of a tag, while that would take
+    /// away a group of somebody's.
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let sent = |column: &str| update_by.data.get(column).cloned();
+        let (sent_grouping, sent_key) = (sent("grouping"), sent("tagKey"));
+        let pool = ctx.service.primary_pool();
+        let Some(pool) = pool.filter(|_| sent_grouping.is_some() || sent_key.is_some()) else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let select = select_of(&["_id", "grouping", "tagKey"]);
+        let views = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        for view in &views {
+            let (held_grouping, held_key) = (view.get("grouping"), view.get("tagKey"));
+            let before = made_per(held_grouping, held_key);
+            let after = made_per(
+                sent_grouping.as_ref().or(held_grouping),
+                sent_key.as_ref().or(held_key),
+            );
+            let id = id_of(view, "_id").and_then(|id| Uuid::parse_str(&id).ok());
+            let (Some(after), Some(id)) = (after, id) else {
+                continue;
+            };
+            if before.as_ref() == Some(&after) {
+                continue;
+            }
+            let groups = grouping::read_groups(pool, id, &after)
+                .await
+                .map_err(|error| DbError::Database(error.to_string()))?;
+            if let Some(refusal) = grouping::refusal(&groups) {
+                return Err(bad(refusal));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
