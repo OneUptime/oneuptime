@@ -22,6 +22,7 @@ use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::{ProbePendingWork, ProbePendingWorkHints};
 use ou_monitor::probe_store::canonical_address;
 use ou_runtime::fleet_logs::{read_sent_lines, CHECK_IN_LINES_FIELD};
+use ou_runtime::log_level::RAISED_LOG_LEVEL_ANSWER_FIELD;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -33,7 +34,7 @@ use uuid::Uuid;
 
 mod problems_and_logs;
 mod replica_reports;
-use problems_and_logs::parse_active_raised_log_level;
+use problems_and_logs::read_probe_raised_log_level;
 pub use problems_and_logs::*;
 #[cfg(test)]
 use problems_and_logs::{merge_recent_problems, parse_recent_problems_report};
@@ -97,8 +98,6 @@ pub const FLEET_PROCESSES_TTL_SECS: i64 = 90_720;
 
 /// Valkey/cache key holding a raised log level for global probes (`log-level-probe`).
 pub const RAISED_LOG_LEVEL_PROBE_KEY: &str = "log-level-probe";
-/// Maximum duration of a raised log level in minutes (4 hours).
-pub(super) const MAX_RAISED_LOG_LEVEL_MINUTES: i64 = 240;
 
 /// Refresh interval advertised in `/alive` and `/probe/pending-work` responses (10 seconds).
 pub const PROBE_PENDING_WORK_REFRESH_INTERVAL_MS: u64 = 10_000;
@@ -509,8 +508,6 @@ pub struct ProbeHeartbeatStores {
     pub pending_work_hints: Option<ProbePendingWorkHints>,
     /// Cached reader for global-probe self-monitoring ingestion key.
     pub self_monitoring: SelfMonitoringKeyReader,
-    /// Optional test override for global-probe raised log level.
-    pub raised_log_level_override: Arc<Mutex<Option<Value>>>,
     /// In-memory interface addresses fallback (used when no PG pool is attached).
     pub local_interface_addresses: Arc<Mutex<HashMap<String, Vec<String>>>>,
     /// In-memory fleet process registry fallback (used when no cache is attached / tests).
@@ -545,7 +542,6 @@ impl ProbeHeartbeatStores {
             valkey,
             pending_work_hints,
             self_monitoring: SelfMonitoringKeyReader::new(pool, secrets),
-            raised_log_level_override: Arc::new(Mutex::new(None)),
             local_interface_addresses: Arc::new(Mutex::new(HashMap::new())),
             local_fleet_processes: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -738,15 +734,9 @@ impl ProbeHeartbeatStores {
         }
 
         if is_global_probe {
-            let raised = {
-                let override_val = self.raised_log_level_override.lock().clone();
-                match override_val {
-                    Some(v) => parse_active_raised_log_level(&v, now),
-                    None => read_probe_raised_log_level(self.cache.as_ref(), now).await,
-                }
-            };
-            if let Some(level) = raised {
-                out.insert("raisedLogLevel".to_string(), level);
+            let raised = read_probe_raised_log_level(self.cache.as_ref(), now).await;
+            if let Some(raise) = raised {
+                out.insert(RAISED_LOG_LEVEL_ANSWER_FIELD.to_string(), raise.answer());
             }
 
             if let Some(ingestion_key) = self.self_monitoring.get_ingestion_key().await {
@@ -797,6 +787,7 @@ impl ProbeHeartbeatStores {
 mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
+    use ou_runtime::log_level::RaisedLogLevel;
 
     #[test]
     fn interface_addresses_canonicalize_filter_local_and_sort_v4_before_v6() {
@@ -1073,38 +1064,6 @@ mod tests {
         // Empty report returns None
         assert!(parse_recent_problems_report(&json!({ "instanceId": "empty" }), now).is_none());
 
-        // Raised log level validation: non-probe, invalid level, > 4h duration, expired, active
-        let until_ok = (now + ChronoDuration::minutes(30)).to_rfc3339();
-        let raised_at = now.to_rfc3339();
-        assert!(parse_active_raised_log_level(
-            &json!({ "service": "app", "level": "DEBUG", "raisedAt": raised_at, "until": until_ok }),
-            now
-        )
-        .is_none());
-        assert!(parse_active_raised_log_level(
-            &json!({ "service": "probe", "level": "NOPE", "raisedAt": raised_at, "until": until_ok }),
-            now
-        )
-        .is_none());
-        assert!(parse_active_raised_log_level(
-            &json!({ "service": "probe", "level": "DEBUG", "raisedAt": raised_at, "until": (now + ChronoDuration::hours(5)).to_rfc3339() }),
-            now
-        )
-        .is_none());
-        assert!(parse_active_raised_log_level(
-            &json!({ "service": "probe", "level": "DEBUG", "raisedAt": (now - ChronoDuration::minutes(10)).to_rfc3339(), "until": (now - ChronoDuration::minutes(1)).to_rfc3339() }),
-            now
-        )
-        .is_none());
-        let active_raise = parse_active_raised_log_level(
-            &json!({ "service": "probe", "level": "DEBUG", "raisedAt": raised_at, "until": until_ok, "raisedByUserId": "u1" }),
-            now,
-        );
-        assert!(active_raise.is_some());
-        if let Some(v) = &active_raise {
-            assert!(v["raisedByUserId"].is_null());
-        }
-
         // Local stores, Debug impls, record_alive_now, build_alive_answer, build_pending_work_answer
         let local_cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(256));
         let mut stores = ProbeHeartbeatStores {
@@ -1169,16 +1128,17 @@ mod tests {
             .self_monitoring
             .set_override(Some("ingest-secret".to_string()));
         stores.self_monitoring.clear_cache();
+        let raise = RaisedLogLevel::new("probe", "DEBUG", now, 30, Some("u1".to_string()));
         let _ = local_cache
             .set(
                 RAISED_LOG_LEVEL_PROBE_KEY,
-                json!({ "service": "probe", "level": "DEBUG", "raisedAt": raised_at, "until": until_ok }).to_string(),
+                json!(raise).to_string(),
                 Duration::from_secs(60),
             )
             .await;
         let alive = stores.build_alive_answer(&probe_id, true, now).await;
         assert_eq!(alive["selfMonitoring"]["ingestionKey"], "ingest-secret");
-        assert_eq!(alive["raisedLogLevel"]["level"], "DEBUG");
+        assert_eq!(alive["raisedLogLevel"], raise.answer());
 
         let mut pw = ProbePendingWork::default();
         pw.flags.insert("monitors".to_string(), false);

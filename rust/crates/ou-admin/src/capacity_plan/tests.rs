@@ -1082,15 +1082,24 @@ fn the_critical_queues_left_to_critical_workers_are_read_from_worker_queues() {
 
 #[test]
 fn quantities_volumes_and_the_install_are_read_from_what_the_server_was_told() {
-    assert_eq!(read_quantity_bytes(Some("50Gi")), Some(50.0 * GIB));
-    assert_eq!(read_quantity_bytes(Some("200G")), Some(200.0 * GB));
+    let units = [
+        ("Ki", "k"),
+        ("Mi", "M"),
+        ("Gi", "G"),
+        ("Ti", "T"),
+        ("Pi", "P"),
+        ("Ei", "E"),
+    ];
+    for ((binary, decimal), power) in units.into_iter().zip(1..) {
+        for (unit, base) in [(binary, 1024.0_f64), (decimal, 1000.0)] {
+            let size = format!("50{unit}");
+            let bytes = 50.0 * base.powi(power);
+            assert_eq!(read_quantity_bytes(Some(&size)), Some(bytes), "{size}");
+        }
+    }
     assert_eq!(read_quantity_bytes(Some("1.5Ti")), Some(1.5 * GIB * 1024.0));
     assert_eq!(read_quantity_bytes(Some("1024")), Some(1024.0));
     assert_eq!(read_quantity_bytes(Some(" 3k ")), Some(3000.0));
-    assert_eq!(
-        read_quantity_bytes(Some("2Ei")),
-        Some(2.0 * 1024.0_f64.powi(6))
-    );
     for none in [
         "lots", "", "50 Gi", "50gi", "-1Gi", ".5Gi", "1.Gi", "1.2.3Gi",
     ] {

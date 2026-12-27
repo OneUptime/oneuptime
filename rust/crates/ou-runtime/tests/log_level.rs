@@ -68,7 +68,12 @@ fn a_raise_is_read_as_node_writes_it_and_nothing_else_raises() {
         "until": "2026-12-16T11:00:00.000Z",
         "raisedByUserId": "5c3b3c7a-0000-4000-8000-000000000001",
     });
-    let read = RaisedLogLevel::parse(&stored);
+    let read = RaisedLogLevel::stored_for("runner", &stored.to_string());
+    assert_eq!(read, RaisedLogLevel::parse(&stored));
+    for other in ["probe", "Runner", ""] {
+        assert_eq!(RaisedLogLevel::stored_for(other, &stored.to_string()), None);
+    }
+    assert_eq!(RaisedLogLevel::stored_for("runner", "{"), None);
     assert_eq!(
         read.as_ref()
             .map(|raise| raise.raised_by_user_id.as_deref()),

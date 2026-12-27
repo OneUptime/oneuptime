@@ -99,18 +99,6 @@ pub enum ProcessEnd {
     Unclean,
 }
 
-impl ProcessEnd {
-    /// As a record and a page write it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Stopped => "stopped",
-            Self::Crashed => "crashed",
-            Self::FailedToStart => "failed-to-start",
-            Self::Unclean => "unclean",
-        }
-    }
-}
-
 /// What a boot's record says happened (`ProcessBootEvent`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]

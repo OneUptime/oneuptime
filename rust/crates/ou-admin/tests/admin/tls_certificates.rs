@@ -16,9 +16,18 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use http_body_util::BodyExt;
+use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_catalogue::{catalogue, HealthFinding, PluralCount};
 use ou_admin::health_findings::PgInstallationHealthFindings;
+use ou_admin::network_check::{
+    check_host, NetworkCheckOptions, NetworkCheckOutcome, NetworkCheckService, NetworkCheckTarget,
+};
+use ou_admin::network_page::{
+    read_custom_domain_certificate_counts, NetworkPageCustomDomainCertificates,
+    NetworkPageFailureReason,
+};
 use ou_admin::status_health::InstallationHealthLevel;
+use ou_admin::support_bundle_probes::tls_certificates_summary;
 use ou_admin::tls_certificates::{
     check_served_certificate, classify, read_primary_host_tls_certificate_issues,
     read_served_certificate, served_certificate_findings, target_of, tls_certificate_findings,
@@ -30,7 +39,7 @@ use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, Hea
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::setup::InstallKind;
-use ou_http_kit::TrustRoots;
+use ou_http_kit::{ProxyConfig, TrustRoots};
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
 };
@@ -39,12 +48,15 @@ use rcgen::{
     IsCa, KeyPair,
 };
 use serde_json::{json, Value};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use crate::audit_coverage::state_with_pg;
 use crate::support::TestResult;
 
 const HOST: &str = "oneuptime.example.com";
@@ -275,6 +287,21 @@ fn each_certificate_people_may_get_is_said_as_what_it_is() -> TestResult {
         state(&signed(common, &lets_encrypt)?, None)?,
         ServedCertificateState::Ok
     );
+
+    // A server people open at its address: a certificate names that as an address.
+    let address = signed(
+        valid(names(&["203.0.113.7", "2001:db8::7"])?, -60 * DAY, 30 * DAY),
+        &lets_encrypt,
+    )?;
+    for (host, expected) in [
+        ("203.0.113.7", ServedCertificateState::Ok),
+        ("2001:db8::7", ServedCertificateState::Ok),
+        ("203.0.113.8", ServedCertificateState::WrongName),
+        (HOST, ServedCertificateState::WrongName),
+    ] {
+        let fact = classify(host, host, &peer(&address)?, None, now());
+        assert_eq!(fact.state, expected, "{host}");
+    }
 
     // An issuer that names no organization is named by its common name.
     let unnamed = authority("", "Bare Root")?;
@@ -529,6 +556,102 @@ async fn a_server_that_cannot_be_opened_could_not_be_checked_which_is_no_failure
     held.abort();
     assert_eq!(fact.state, ServedCertificateState::Unreachable);
     assert_eq!(fact.reason.as_deref(), Some("the connection timed out"));
+    Ok(())
+}
+
+/// A proxy that opens one tunnel, to `port` of this machine whatever is asked of it: its own port,
+/// and what it was asked.
+async fn tunnel_to(
+    port: u16,
+) -> Result<(u16, JoinHandle<Result<String, std::io::Error>>), std::io::Error> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let proxy = listener.local_addr()?.port();
+    let serving = tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await?;
+        let mut asked = vec![0_u8; 1024];
+        let read = client.read(&mut asked).await?;
+        client
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .await?;
+        let mut server = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+        Ok(String::from_utf8_lossy(&asked[..read]).into_owned())
+    });
+    Ok((proxy, serving))
+}
+
+/// Behind a proxy that reads what goes to Twilio, the certificate is the company's:
+/// `TWILIO_CA_BUNDLE` makes Twilio's client trust it, and so the network check of Twilio's host.
+#[tokio::test]
+async fn twilios_host_is_trusted_by_the_bundle_twilios_client_reads() -> TestResult {
+    let root = authority("Acme Internal CA", "Acme Root")?;
+    let bundle = PemFile::new(&root.pem())?;
+    let missing = "/nonexistent/ca.pem".to_string();
+    for (service, twilio_ca_bundle, is_trusted) in [
+        (NetworkCheckService::SmsAndCalls, Some(bundle.path()), true),
+        (NetworkCheckService::SmsAndCalls, Some(missing), false),
+        (NetworkCheckService::SmsAndCalls, None, false),
+        (NetworkCheckService::Updates, Some(bundle.path()), false),
+    ] {
+        let made = signed(live(names(&["api.twilio.com"])?, -DAY, 90 * DAY), &root)?;
+        let (proxy, asked) = tunnel_to(serve(made, &[]).await?).await?;
+        let proxies = [(
+            "HTTPS_PROXY".to_string(),
+            format!("http://127.0.0.1:{proxy}"),
+        )];
+        let options = NetworkCheckOptions {
+            proxies: ProxyConfig::from_map(&proxies.into()),
+            twilio_ca_bundle,
+            ..NetworkCheckOptions::default()
+        };
+        let target = NetworkCheckTarget {
+            service,
+            host: "api.twilio.com".to_string(),
+            port: 443,
+            is_tls: true,
+            uses_proxy: true,
+        };
+        let result = check_host(&target, &options).await;
+        let expected = if is_trusted {
+            (NetworkCheckOutcome::Reachable, None)
+        } else {
+            let reason = Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+            (NetworkCheckOutcome::TlsFailed, reason)
+        };
+        assert_eq!((result.outcome, result.error.as_deref()), expected);
+        assert_eq!(result.latency_ms.is_some(), is_trusted);
+        assert_eq!(
+            result.issuer.as_deref(),
+            Some("Acme Root (Acme Internal CA)")
+        );
+        assert_eq!(result.via, Some(format!("127.0.0.1:{proxy}")));
+        let asked = asked.await??;
+        assert!(asked.starts_with("CONNECT api.twilio.com:443 "), "{asked}");
+    }
+    Ok(())
+}
+
+/// A name is looked up first: what it is found at is said, and a name that is not found too.
+#[tokio::test]
+async fn a_host_is_checked_at_the_addresses_of_its_name() -> TestResult {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let mut target = NetworkCheckTarget {
+        service: NetworkCheckService::Email,
+        host: "localhost".to_string(),
+        port: listener.local_addr()?.port(),
+        is_tls: false,
+        uses_proxy: false,
+    };
+    let options = NetworkCheckOptions::default();
+    let found = check_host(&target, &options).await;
+    assert_eq!(found.outcome, NetworkCheckOutcome::Reachable, "{found:?}");
+    assert!(found.addresses.contains(&"127.0.0.1".to_string()));
+
+    target.host = "nowhere.invalid".to_string();
+    let unknown = check_host(&target, &options).await;
+    assert_eq!(unknown.outcome, NetworkCheckOutcome::DnsFailed);
+    assert_eq!(unknown.addresses, Vec::<String>::new());
+    assert!(unknown.error.is_some());
     Ok(())
 }
 
@@ -1065,6 +1188,114 @@ async fn a_host_proved_in_the_dns_is_not_told_to_correct_its_address() -> TestRe
         let reason = issue.last_order_error.as_deref().unwrap_or_default();
         assert!(reason.contains("prevents issuance"), "{case}: {reason}");
     }
+    Ok(())
+}
+
+/// Of each name the certificate that expires last counts, with its failed orders: the Network
+/// page counts the custom domains' that need a look, and the support bundle lists every one.
+#[tokio::test]
+async fn the_page_counts_and_the_bundle_lists_the_certificates_oneuptime_ordered() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(100));
+    let at = now();
+    for (domain, issued, expires) in [
+        ("A.Example.com", -100, -10),
+        ("a.example.com", -60, 30),
+        ("b.example.com", -85, 5),
+        ("c.example.com", -92, -2),
+        ("d.example.com", -60, 30),
+        ("__oneuptime_acme_account_key__", -60, -1),
+    ] {
+        let (issued, expires) = (Duration::days(issued), Duration::days(expires));
+        acme_certificate(&pool, domain, at + issued, at + expires).await?;
+    }
+    for (domain, cause, failures) in [
+        ("a.example.com", "caa", 3),
+        ("b.example.com", "caa", 1),
+        ("c.example.com", "dns", 4),
+        // Fine: two failed orders are no renewal that keeps failing.
+        ("d.example.com", "caa", 2),
+        (HOST, "caa", 2),
+    ] {
+        failed_order(cache.as_ref(), domain, cause, failures).await?;
+    }
+    let settings = TlsCertificateSettings {
+        host: HOST.to_string(),
+        is_https: true,
+        is_provisioning_ssl: true,
+        ..TlsCertificateSettings::default()
+    };
+
+    let counted =
+        read_custom_domain_certificate_counts(&pool, Some(cache.as_ref()), &settings, at).await?;
+    let reasons = [("caa", 2), ("dns", 1)].map(|(cause, domains)| NetworkPageFailureReason {
+        cause: cause.to_string(),
+        domains,
+    });
+    let expected = NetworkPageCustomDomainCertificates {
+        failing: 3,
+        expiring: 2,
+        uploaded_expiring: 0,
+        reasons: reasons.into(),
+    };
+    assert_eq!(counted, expected);
+
+    let secrets = EncryptionSecrets::new("an encryption secret", None);
+    let state = state_with_pg(pool.clone(), secrets).with_cache(cache);
+    let summary = async |tls_certificates: TlsCertificateSettings| {
+        let settings = HealthSettings {
+            tls_certificates,
+            ..HealthSettings::default()
+        };
+        tls_certificates_summary(&state.clone().with_health_settings(settings), at).await
+    };
+    let listed = summary(settings.clone()).await;
+    for (count, expected) in [
+        ("totalCertificates", 4),
+        ("healthyCount", 2),
+        ("expiringSoonCount", 1),
+        ("expiredCount", 1),
+        ("repeatedFailureCount", 2),
+        ("repeatedFailureThreshold", 3),
+    ] {
+        assert_eq!(listed[count], expected, "{count}: {listed}");
+    }
+    let expired = &listed["expired"][0];
+    assert_eq!(expired["domain"], "c.example.com");
+    assert_eq!(expired["daysUntilExpiry"], -2);
+    assert_eq!(expired["lastOrderCause"], "dns");
+    assert_eq!(expired["isPrimaryHost"], false);
+    assert_eq!(listed["repeatedFailures"][1]["domain"], "a.example.com");
+    // HOST has no certificate yet: its first order failed.
+    assert_eq!(listed["primaryHostDomain"], HOST);
+    assert_eq!(listed["primaryHostCertificate"], Value::Null);
+    let not_issued = &listed["primaryHostNotIssued"];
+    assert_eq!(not_issued["domain"], HOST);
+    assert_eq!(not_issued["recentOrderFailures"], 2);
+    assert_eq!(not_issued["lastOrderCause"], "caa");
+    assert!(!listed.to_string().contains("hunter2"), "{listed}");
+
+    // Where OneUptime orders none for HOST, there is none to miss.
+    let elsewhere = TlsCertificateSettings {
+        is_provisioning_ssl: false,
+        ..settings.clone()
+    };
+    let listed = summary(elsewhere).await;
+    assert_eq!(listed["primaryHostNotIssued"], Value::Null);
+    acme_certificate(
+        &pool,
+        HOST,
+        at - Duration::days(80),
+        at + Duration::days(10),
+    )
+    .await?;
+    let listed = summary(settings).await;
+    assert_eq!(listed["primaryHostNotIssued"], Value::Null);
+    assert_eq!(listed["primaryHostCertificate"]["domain"], HOST);
+    assert_eq!(listed["primaryHostCertificate"]["status"], "expiring_soon");
+    assert_eq!(listed["primaryHostCertificate"]["isPrimaryHost"], true);
     Ok(())
 }
 

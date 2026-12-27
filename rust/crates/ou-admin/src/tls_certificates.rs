@@ -663,6 +663,13 @@ pub struct CertificateOrderFailure {
     pub failures: f64,
 }
 
+impl CertificateOrderFailure {
+    /// Why it failed, its secrets hidden (`scrubSecretsFromMessage`), never empty.
+    pub(crate) fn reason(&self) -> Option<String> {
+        (!self.error.is_empty()).then(|| scrub_secrets_from_message(&self.error))
+    }
+}
+
 /// A date as JavaScript's `new Date(String(value))` reads an ISO one.
 fn date_of(value: Option<&Value>) -> Option<DateTime<Utc>> {
     let text = match value? {
@@ -756,47 +763,110 @@ pub struct TlsCertificateIssue {
     pub last_order_cause: Option<String>,
 }
 
-/// A row of `AcmeCertificate` as HOST's certificate is read: its domain, when
-/// it expires and when it was issued.
-type AcmeCertificateDates = (Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+/// A name's certificate that OneUptime ordered, the one that expires last, and how its orders go.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OrderedCertificate {
+    pub(crate) domain: String,
+    pub(crate) expires_at: DateTime<Utc>,
+    pub(crate) status: TlsCertificateStatus,
+    /// Whole days left, rounded down.
+    pub(crate) days_until_expiry: i64,
+    /// Its last failed order.
+    pub(crate) failure: Option<CertificateOrderFailure>,
+}
 
-/// HOST's latest certificate in `AcmeCertificate`, when it has one: when it
-/// expires and when it was issued (`getPrimaryHostTlsCertificateDiagnostic`).
-async fn latest_certificate_of(
+impl OrderedCertificate {
+    /// How many of its orders failed in a row.
+    pub(crate) fn failed_orders(&self) -> f64 {
+        self.failure
+            .as_ref()
+            .map_or(0.0, |failure| failure.failures)
+    }
+
+    /// Whether it fails to renew: its orders failed again and again.
+    pub(crate) fn fails_to_renew(&self) -> bool {
+        self.failed_orders() >= catalogue().limits.tls_cert_repeated_failure_fix_count as f64
+    }
+
+    /// Whether it has expired, expires soon or fails to renew.
+    pub(crate) fn needs_a_look(&self) -> bool {
+        self.status != TlsCertificateStatus::Healthy || self.fails_to_renew()
+    }
+}
+
+/// The certificate of every name that OneUptime ordered one for, or of `domain` alone, the first
+/// to expire first (`getTlsCertificateExpirySummary`): expired, expiring within
+/// [`TLS_EXPIRY_WARNING_DAYS`] (the same share of a shorter life), or fine. `cache` holds the
+/// failed orders; without it, none.
+pub(crate) async fn read_ordered_certificates(
     pool: &PgPool,
-    domain: &str,
-) -> Result<Option<(DateTime<Utc>, Option<DateTime<Utc>>)>, sqlx::Error> {
-    let rows: Vec<AcmeCertificateDates> = sqlx::query_as(
-        r#"SELECT "domain", "expiresAt", "issuedAt"
-               FROM "AcmeCertificate"
-               WHERE "deletedAt" IS NULL
-                 AND LOWER("domain") = LOWER($1)
-               ORDER BY "expiresAt" DESC NULLS LAST
-               LIMIT 100"#,
+    cache: Option<&dyn CacheBackend>,
+    domain: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Vec<OrderedCertificate>, sqlx::Error> {
+    let mut rows: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"SELECT DISTINCT ON ("name") "name", "expiresAt", "issuedAt"
+           FROM (SELECT LOWER(TRIM("domain")) AS "name", "expiresAt", "issuedAt"
+                 FROM "AcmeCertificate"
+                 WHERE "deletedAt" IS NULL AND "expiresAt" IS NOT NULL) AS "certificates"
+           WHERE "name" <> '' AND ($1::text IS NULL OR "name" = $1)
+           ORDER BY "name", "expiresAt" DESC"#,
     )
     .bind(domain)
     .fetch_all(pool)
     .await?;
-    let mut latest: Option<(DateTime<Utc>, Option<DateTime<Utc>>)> = None;
-    for (row_domain, expires_at, issued_at) in rows {
-        let normalized = js_trim(row_domain.as_deref().unwrap_or_default()).to_lowercase();
-        let Some(expires_at) = expires_at else {
-            continue;
-        };
-        if normalized != domain || is_internal_record_domain(&normalized) {
-            continue;
-        }
-        if latest.is_none_or(|(latest, _)| expires_at > latest) {
-            latest = Some((expires_at, issued_at));
-        }
-    }
-    Ok(latest)
+    rows.retain(|(domain, ..)| !is_internal_record_domain(domain));
+    let keys: Vec<String> = rows
+        .iter()
+        .map(|(domain, ..)| format!("{ORDER_FAILURE_KEY_PREFIX}{domain}"))
+        .collect();
+    let failures = match cache {
+        Some(cache) => cache.get_many(&keys).await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let mut failures = failures
+        .into_iter()
+        .map(|record| parse_certificate_order_failure(&record?));
+    let mut certificates: Vec<OrderedCertificate> = rows
+        .into_iter()
+        .map(|(domain, expires_at, issued_at)| {
+            let ms_left = (expires_at - now).num_milliseconds();
+            let warning_ms = certificate_lead_time_ms(
+                (TLS_EXPIRY_WARNING_DAYS * DAY_IN_MS) as f64,
+                issued_at,
+                expires_at,
+            );
+            OrderedCertificate {
+                domain,
+                expires_at,
+                status: if ms_left <= 0 {
+                    TlsCertificateStatus::Expired
+                } else if (ms_left as f64) <= warning_ms {
+                    TlsCertificateStatus::ExpiringSoon
+                } else {
+                    TlsCertificateStatus::Healthy
+                },
+                days_until_expiry: ms_left.div_euclid(DAY_IN_MS),
+                failure: failures.next().flatten(),
+            }
+        })
+        .collect();
+    // Those of one moment stay in the order of their names.
+    certificates.sort_by_key(|certificate| certificate.expires_at);
+    Ok(certificates)
 }
 
-/// Why an order failed, as a finding may show it: its secrets hidden
-/// (`scrubSecretsFromMessage`), never empty.
-fn scrubbed(error: &str) -> Option<String> {
-    (!error.is_empty()).then(|| scrub_secrets_from_message(error))
+/// The failed order of a HOST that has no certificate yet, while OneUptime orders one
+/// (`PROVISION_SSL=true`, #12970).
+pub(crate) async fn read_failed_first_order(
+    cache: Option<&dyn CacheBackend>,
+    settings: &TlsCertificateSettings,
+) -> Option<CertificateOrderFailure> {
+    let host = settings.host_domain();
+    if !settings.is_provisioning_ssl || is_internal_record_domain(&host) {
+        return None;
+    }
+    read_certificate_order_failure(cache?, &host).await
 }
 
 /// HOST's certificate OneUptime orders, when it needs a look
@@ -815,60 +885,32 @@ pub async fn read_primary_host_tls_certificate_issues(
     if domain.is_empty() || is_internal_record_domain(&domain) {
         return Ok(Vec::new());
     }
-    let mut failure = match cache {
-        Some(cache) => read_certificate_order_failure(cache, &domain).await,
-        None => None,
+    let certificates = read_ordered_certificates(pool, cache, Some(&domain), now).await?;
+    let (status, days_until_expiry, failure) = match certificates.into_iter().next() {
+        Some(certificate) if certificate.needs_a_look() => (
+            certificate.status,
+            certificate.days_until_expiry,
+            certificate.failure,
+        ),
+        Some(_) => return Ok(Vec::new()),
+        None => match read_failed_first_order(cache, settings).await {
+            Some(failure) => (TlsCertificateStatus::NotIssued, 0, Some(failure)),
+            None => return Ok(Vec::new()),
+        },
     };
-    if settings.proves_host_over_dns {
-        // The fix of this cause is an address record's, and HOST is proved with a TXT record:
-        // the reason says what to do.
-        if let Some(failure) = &mut failure {
-            failure.cause = failure.cause.take().filter(|cause| cause != "dns");
-        }
-    }
-    let Some((expires_at, issued_at)) = latest_certificate_of(pool, &domain).await? else {
-        // HOST's failed first order: no certificate yet (#12970).
-        let Some(failure) = failure.filter(|_| settings.is_provisioning_ssl) else {
-            return Ok(Vec::new());
-        };
-        return Ok(vec![TlsCertificateIssue {
-            domain,
-            status: TlsCertificateStatus::NotIssued,
-            days_until_expiry: 0,
-            recent_order_failures: failure.failures,
-            last_order_error: scrubbed(&failure.error),
-            is_primary_host: Some(true),
-            last_order_cause: failure.cause,
-        }]);
-    };
-    let ms_left = (expires_at - now).num_milliseconds();
-    let warning_ms = certificate_lead_time_ms(
-        (TLS_EXPIRY_WARNING_DAYS * DAY_IN_MS) as f64,
-        issued_at,
-        expires_at,
-    );
-    let status = if ms_left <= 0 {
-        TlsCertificateStatus::Expired
-    } else if (ms_left as f64) <= warning_ms {
-        TlsCertificateStatus::ExpiringSoon
-    } else {
-        TlsCertificateStatus::Healthy
-    };
-    let recent_order_failures = failure.as_ref().map_or(0.0, |failure| failure.failures);
-    let repeated = catalogue().limits.tls_cert_repeated_failure_fix_count as f64;
-    if status == TlsCertificateStatus::Healthy && recent_order_failures < repeated {
-        return Ok(Vec::new());
-    }
+    let failure = failure.as_ref();
     Ok(vec![TlsCertificateIssue {
         domain,
         status,
-        days_until_expiry: ms_left.div_euclid(DAY_IN_MS),
-        recent_order_failures,
-        last_order_error: failure
-            .as_ref()
-            .and_then(|failure| scrubbed(&failure.error)),
+        days_until_expiry,
+        recent_order_failures: failure.map_or(0.0, |failure| failure.failures),
+        last_order_error: failure.and_then(CertificateOrderFailure::reason),
         is_primary_host: Some(true),
-        last_order_cause: failure.and_then(|failure| failure.cause),
+        // The fix of "dns" is an address record's. HOST proved with a TXT record has the reason,
+        // which says what to do.
+        last_order_cause: failure
+            .and_then(|failure| failure.cause.clone())
+            .filter(|cause| !settings.proves_host_over_dns || cause != "dns"),
     }])
 }
 

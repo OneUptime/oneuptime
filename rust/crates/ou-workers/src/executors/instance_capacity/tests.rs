@@ -25,16 +25,13 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
 
 #[test]
-fn byte_quantity_and_valkey_info_and_forecast_parsers_work() {
+fn byte_quantities_and_forecasts_are_read() {
     assert_eq!(parse_byte_quantity("1024"), Some(1024));
     assert_eq!(parse_byte_quantity("25Gi"), Some(25 * 1024 * 1024 * 1024));
     assert_eq!(parse_byte_quantity("500Mi"), Some(500 * 1024 * 1024));
     assert_eq!(parse_byte_quantity("10G"), Some(10_000_000_000));
     assert_eq!(parse_byte_quantity("0"), None);
     assert_eq!(parse_byte_quantity(""), None);
-
-    let info = "# Memory\r\nused_memory:1048576\r\nmaxmemory:2097152\r\n";
-    assert_eq!(parse_valkey_info_memory(info), Some((1_048_576, 2_097_152)));
 
     // Valkey hysteresis & critical thresholds
     let unlimited = evaluate_valkey_memory_reading("Valkey", 100, 0, 85.0, false);
@@ -737,7 +734,7 @@ fn words_render_all_checks_install_kinds_forecasts_settings_and_emails() {
         .single()
         .unwrap_or_else(Utc::now);
 
-    // 1. All parse_byte_quantity units & error cases + parse_valkey_info_memory + forecast edge cases.
+    // 1. All parse_byte_quantity units & error cases + forecast edge cases.
     for (raw, expected) in [
         ("10B", Some(10)),
         ("2Ki", Some(2048)),
@@ -752,8 +749,6 @@ fn words_render_all_checks_install_kinds_forecasts_settings_and_emails() {
     ] {
         assert_eq!(parse_byte_quantity(raw), expected, "raw={raw}");
     }
-    assert_eq!(parse_valkey_info_memory("no_memory_lines\n"), None);
-    assert_eq!(parse_valkey_info_memory("used_memory:42\n"), Some((42, 0)));
     assert_eq!(forecast_days_until_full(&[], 10.0, 0.0), None);
     assert_eq!(forecast_days_until_full(&[], 100.0, 100.0), Some(0.0));
     assert_eq!(
@@ -1176,11 +1171,22 @@ async fn live_pg_ch_valkey_capacity_readers_lease_told_elsewhere_cooldown_and_di
     // 1. Live Valkey memory reader + Postgres disk reader + ClickHouse disk reader (with sample history!).
     let (vk_eval, vk_samples) = read_valkey_memory_capacity(&deps, &settings, now, false).await;
     assert_eq!(vk_eval.kind, CapacityCheckKind::ValkeyMemory);
-    assert_eq!(vk_samples.len(), 1);
+    let page = ou_admin::instance_capacity_read::read_valkey_memory(&valkey).await;
+    let page_limits: Vec<_> = page.iter().map(|reading| reading.max_bytes).collect();
+    let limits: Vec<_> = vk_samples
+        .iter()
+        .map(|sample| Some(sample.limit.unwrap_or(0.0)))
+        .collect();
+    assert_eq!(limits, page_limits);
+    assert!(vk_samples.iter().all(|sample| sample.value > 0.0));
 
     let (pgd_eval, pgd_samples) = read_postgres_disk_capacity(&deps, &settings, now, false).await;
     assert_eq!(pgd_eval.kind, CapacityCheckKind::PostgresDisk);
-    assert_eq!(pgd_samples.len(), 1);
+    let [disk] = pgd_samples.as_slice() else {
+        return Err(format!("one reading of PostgreSQL's disk: {pgd_samples:?}").into());
+    };
+    assert!(disk.value > 0.0);
+    assert_eq!(disk.limit, Some(100.0 * 1024.0_f64.powi(3)));
 
     let (ch_eval, ch_samples) = read_clickhouse_disk_capacity(&deps, &settings, now, false).await;
     assert_eq!(ch_eval.kind, CapacityCheckKind::ClickHouseDisk);

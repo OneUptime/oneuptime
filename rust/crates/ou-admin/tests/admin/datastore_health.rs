@@ -7,8 +7,9 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Method, Request};
 use chrono::{DateTime, Duration, Utc};
+use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::clickhouse_health::{read_clickhouse_health, CLICKHOUSE_HEALTH_CHECK};
 use ou_admin::clock_skew::{read_clocks, CLOCKS_CHECK};
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
@@ -31,6 +32,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection as _, PgPool};
 use uuid::Uuid;
 
+use crate::audit_coverage::{master_auth, req_json, state_with_pg};
 use crate::support::{cluster_key_gate, seed_master_admin, send, TestResult};
 
 async fn received(pool: &PgPool, from: DateTime<Utc>, to: DateTime<Utc>) -> TestResult {
@@ -136,10 +138,7 @@ async fn postgresql_the_clocks_and_the_receiving_record_are_checked() -> TestRes
             pool.clone(),
             AdminSettings {
                 host: "oneuptime.example.com".to_string(),
-                encryption: ou_admin::certificates::EncryptionSecrets::new(
-                    "an encryption secret",
-                    None,
-                ),
+                encryption: EncryptionSecrets::new("an encryption secret", None),
             },
             AdminServices {
                 cluster_key: cluster_key_gate(),
@@ -603,11 +602,24 @@ async fn a_process_that_keeps_restarting_is_found_from_what_the_processes_wrote(
         boot.report(last_report).await?;
     }
 
-    let report = PgInstallationHealthFindings::new(pool)
+    let report = PgInstallationHealthFindings::new(pool.clone())
         .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
         .with_process_registry_keys(keys.clone())
         .evaluate_detailed()
         .await;
+    // The Versions page names the run that is there, and none that ended.
+    let master = seed_master_admin(&pool).await?;
+    let (auth, authorization) = master_auth(master, None)?;
+    let secrets = EncryptionSecrets::new("an encryption secret", None);
+    let router = build_admin_router(
+        state_with_pg(pool, secrets)
+            .with_auth_resolver(auth)
+            .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+            .with_process_registry_keys(keys.clone()),
+    );
+    let uri = "/api/admin/health/versions";
+    let headers = [("authorization", authorization.as_str())];
+    let (_, versions) = req_json(&router, Method::GET, uri, &headers, None).await?;
     valkey.delete(&keys.views).await?;
     valkey.delete(&keys.boots).await?;
     assert!(
@@ -627,6 +639,19 @@ async fn a_process_that_keeps_restarting_is_found_from_what_the_processes_wrote(
     assert_eq!(
         restarting.sentence,
         "The worker process on oneuptime-worker-1 restarted 3 times in the last hour. Its last run ended without a clean shutdown."
+    );
+    let [worker] = versions["processes"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+    else {
+        return Err(format!("one process: {versions}").into());
+    };
+    let named = ["role", "hostname", "version"].map(|key| &worker[key]);
+    assert_eq!(named, ["worker", "oneuptime-worker-1", "18.8.0"]);
+    let started = worker["startedAt"].as_str().ok_or("since when")?;
+    assert_eq!(
+        DateTime::parse_from_rfc3339(started)?.timestamp_millis(),
+        (now - Duration::minutes(10)).timestamp_millis()
     );
     Ok(())
 }

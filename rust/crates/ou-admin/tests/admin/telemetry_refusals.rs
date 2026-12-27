@@ -437,12 +437,11 @@ async fn without_valkey_the_check_is_not_made_and_a_full_valkey_refuses_everyone
         .lines()
         .find_map(|line| line.strip_prefix("maxmemory:"))
         .is_some_and(|max| max.trim().parse::<u64>().is_ok_and(|max| max > 0));
-    let report = PgInstallationHealthFindings::new(pool)
+    let findings = PgInstallationHealthFindings::new(pool)
         .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
-        .with_telemetry_refusals_keys(keys)
-        .with_telemetry_refused_from(1)
-        .evaluate_detailed()
-        .await;
+        .with_telemetry_refusals_keys(keys.clone())
+        .with_telemetry_refused_from(1);
+    let report = findings.evaluate_detailed().await;
     let all = report
         .findings
         .iter()
@@ -455,5 +454,26 @@ async fn without_valkey_the_check_is_not_made_and_a_full_valkey_refuses_everyone
         // Without a maxmemory there is no share of it to measure.
         assert!(all.is_none(), "{:?}", ids(&report));
     }
+
+    // What the processes wrote cannot be read: that is said, and what Health reads itself too.
+    let kept_for = std::time::Duration::from_secs(60);
+    valkey
+        .set(&keys.index, "no set".to_string(), kept_for)
+        .await?;
+    let report = findings.evaluate_detailed().await;
+    valkey.delete(&keys.index).await?;
+    let is_all_refused = ids(&report).contains(&"telemetry-refused-all");
+    assert_eq!(is_all_refused, has_max_memory, "{:?}", ids(&report));
+    let mut unchecked = report.unchecked.iter();
+    let unread = unchecked
+        .find(|entry| entry.check == TELEMETRY_REFUSALS_CHECK)
+        .ok_or("the check is said as not made")?;
+    assert!(
+        unread.sentence.starts_with("Could not be checked: "),
+        "{}",
+        unread.sentence
+    );
+    let mut checked = report.checked.iter();
+    assert!(!checked.any(|check| check == TELEMETRY_REFUSALS_CHECK));
     Ok(())
 }

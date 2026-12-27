@@ -8,6 +8,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_jobs::{DeadLetter, PgJobQueue};
 use ou_runtime::fleet_logs::{this_process, Line, Sender};
 use regex_automata::meta::Regex;
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
@@ -385,26 +386,24 @@ pub(crate) struct FleetLogQuery {
     pub(crate) minutes: i64,
     /// Optional case-insensitive search substring (message, stack, reference, replica, role).
     pub(crate) search: Option<String>,
-    /// Optional exclusive upper timestamp bound in epoch milliseconds.
-    pub(crate) before_ms: Option<i64>,
     /// Maximum total entries returned (used for HTTP route).
     pub(crate) limit: Option<usize>,
     /// Per-role cap (used for support bundle).
     pub(crate) limit_per_role: Option<usize>,
 }
 
-/// Raw query-string filter params accepted by `GET /api/admin/health/logs`.
-#[derive(Debug, Default)]
-pub(crate) struct HttpLogsFilterParams<'a> {
-    pub(crate) level: Option<&'a str>,
-    pub(crate) role: Option<&'a str>,
-    pub(crate) roles: Option<&'a str>,
-    pub(crate) service: Option<&'a str>,
-    pub(crate) replica: Option<&'a str>,
-    pub(crate) minutes: Option<i64>,
-    pub(crate) search: Option<&'a str>,
-    pub(crate) limit: Option<usize>,
-    pub(crate) before: Option<&'a str>,
+/// What `GET /api/admin/health/logs` is asked for.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DiagnosticLogsQuery {
+    /// `application` for the lines of OneUptime's processes alone.
+    pub(crate) part: Option<String>,
+    level: Option<String>,
+    /// One role, or several with commas between them.
+    role: Option<String>,
+    replica: Option<String>,
+    minutes: Option<i64>,
+    search: Option<String>,
+    limit: Option<usize>,
 }
 
 impl FleetLogQuery {
@@ -416,59 +415,36 @@ impl FleetLogQuery {
             replica: None,
             minutes: 1440,
             search: None,
-            before_ms: None,
             limit: None,
             limit_per_role: Some(SUPPORT_BUNDLE_LOG_LINES_PER_ROLE),
         }
     }
 
-    /// Parses Node's `GET /api/admin/health/logs` query parameters.
-    pub(crate) fn from_http_params(params: &HttpLogsFilterParams<'_>) -> Self {
-        let level_norm = match params
-            .level
-            .map(str::trim)
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("errors" | "error") => "errors",
-            Some("all" | "everything") => "all",
-            _ => "warnings",
+    /// What `asked` filters by. What it does not say, or not in a way this server knows, is as if
+    /// nobody had asked.
+    pub(crate) fn asked_for(asked: &DiagnosticLogsQuery) -> Self {
+        let given = |text: &Option<String>| {
+            let text = text.as_deref().unwrap_or_default().trim();
+            (!text.is_empty()).then(|| text.to_string())
         };
-        let mut parsed_roles: Vec<&'static str> = Vec::new();
-        for raw in [params.role, params.roles, params.service]
-            .into_iter()
-            .flatten()
-        {
-            for part in raw.split(',') {
-                let candidate = part.trim().to_ascii_lowercase();
-                if let Some(&fleet_role) = FLEET_ROLES.iter().find(|r| **r == candidate) {
-                    if !parsed_roles.contains(&fleet_role) {
-                        parsed_roles.push(fleet_role);
-                    }
-                }
-            }
-        }
-        let replica_opt = params
-            .replica
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        let search_opt = params
-            .search
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| clip_chars(s, 200));
-        let minutes_clamped = params.minutes.unwrap_or(1440).clamp(1, 1440);
-        let before_ms = params.before.and_then(parse_before_ms);
-        let limit_clamped = params.limit.unwrap_or(200).clamp(1, 500);
+        let level = given(&asked.level).unwrap_or_default().to_lowercase();
+        let roles = given(&asked.role).unwrap_or_default().to_lowercase();
+        let asks_for = |role: &str| roles.split(',').any(|asked| asked.trim() == role);
+        let limit = asked.limit.unwrap_or(FLEET_LOG_MAX_LINES_SHOWN);
         Self {
-            level: level_norm.to_string(),
-            roles: parsed_roles,
-            replica: replica_opt,
-            minutes: minutes_clamped,
-            search: search_opt,
-            before_ms,
-            limit: Some(limit_clamped),
+            level: match level.as_str() {
+                "errors" | "all" => level,
+                _ => "warnings".to_string(),
+            },
+            roles: FLEET_ROLES
+                .iter()
+                .copied()
+                .filter(|role| asks_for(role))
+                .collect(),
+            replica: given(&asked.replica),
+            minutes: asked.minutes.unwrap_or(1440).clamp(1, 1440),
+            search: given(&asked.search).map(|search| clip_chars(&search, 200)),
+            limit: Some(limit.clamp(1, FLEET_LOG_MAX_LINES_SHOWN)),
             limit_per_role: None,
         }
     }
@@ -485,18 +461,13 @@ impl FleetLogQuery {
         if !self.matches_level(record.level) {
             return false;
         }
-        if let Some(before_ms) = self.before_ms {
-            if record.time_ms >= before_ms {
-                return false;
-            }
-        }
         if let Some(ref replica) = self.replica {
             if record.replica != *replica {
                 return false;
             }
         }
         if let Some(ref search) = self.search {
-            let needle = search.to_ascii_lowercase();
+            let needle = search.to_lowercase();
             let haystacks = [
                 record.message.as_str(),
                 record.stack.as_deref().unwrap_or(""),
@@ -504,28 +475,12 @@ impl FleetLogQuery {
                 record.replica.as_str(),
                 record.role,
             ];
-            if !haystacks
-                .iter()
-                .any(|h| h.to_ascii_lowercase().contains(&needle))
-            {
+            if !haystacks.iter().any(|h| h.to_lowercase().contains(&needle)) {
                 return false;
             }
         }
         true
     }
-}
-
-fn parse_before_ms(raw: &str) -> Option<i64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(ms) = trimmed.parse::<i64>() {
-        return Some(ms);
-    }
-    DateTime::parse_from_rfc3339(trimmed)
-        .ok()
-        .map(|dt| dt.timestamp_millis())
 }
 
 /// The newest lines of a stream `query` asks for, at most `keep`, and whether it has more.
@@ -1179,6 +1134,69 @@ mod tests {
         let shown = last_log_lines(many.as_bytes(), false);
         assert_eq!(shown.len(), PG_LOG_TAIL_MAX_LINES);
         assert_eq!(shown.first().map(String::as_str), Some("3"));
+    }
+
+    /// The page showed 200 lines and not 500, and found letters outside ASCII in one case alone.
+    #[test]
+    fn lines_are_filtered_by_what_was_asked_and_all_the_rest_is_shown() -> TestResult {
+        let read = |asked: Value| -> Result<FleetLogQuery, serde_json::Error> {
+            Ok(FleetLogQuery::asked_for(&serde_json::from_value(asked)?))
+        };
+        for (asked, level, roles, minutes, limit) in [
+            (json!({}), "warnings", vec![], 1440, 500),
+            (
+                json!({ "level": " Errors ", "role": "Worker, app,elsewhere", "minutes": 0, "limit": 0 }),
+                "errors",
+                vec!["app", "worker"],
+                1,
+                1,
+            ),
+            (
+                json!({ "level": "all", "role": "elsewhere", "minutes": 1441, "limit": 501 }),
+                "all",
+                vec![],
+                1440,
+                500,
+            ),
+            (
+                json!({ "level": "loud", "minutes": 15, "limit": 20 }),
+                "warnings",
+                vec![],
+                15,
+                20,
+            ),
+        ] {
+            let said = asked.to_string();
+            let query = read(asked)?;
+            let read = (query.level.as_str(), query.roles, query.minutes);
+            assert_eq!(read, (level, roles, minutes), "{said}");
+            assert_eq!(query.limit, Some(limit), "{said}");
+        }
+
+        let line = FleetLogRecord {
+            id: "1-0".to_string(),
+            time: "2026-12-27T00:00:00.000Z".to_string(),
+            time_ms: 0,
+            level: "WARN",
+            role: "worker",
+            replica: "worker-1".to_string(),
+            reference: Some("ref-7f3a".to_string()),
+            message: "Überlauf im Puffer".to_string(),
+            stack: Some("at Main.rs:7".to_string()),
+        };
+        for (asked, is_shown) in [
+            (json!({ "search": "ÜBERLAUF" }), true),
+            (json!({ "search": "main.rs" }), true),
+            (json!({ "search": "REF-7F3A" }), true),
+            (json!({ "search": "Worker-1", "replica": "worker-1" }), true),
+            (json!({ "replica": "worker-2" }), false),
+            (json!({ "search": "überlauf!" }), false),
+            (json!({ "level": "errors" }), false),
+        ] {
+            let said = asked.to_string();
+            assert_eq!(read(asked)?.matches_record(&line), is_shown, "{said}");
+        }
+        Ok(())
     }
 
     #[tokio::test]

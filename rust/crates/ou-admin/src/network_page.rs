@@ -26,8 +26,6 @@
 //! OneUptime Health say of the same failure. The page reads them back
 //! (`NetworkPageUtil.parse`) and lays them out in rows.
 
-use std::collections::{BTreeMap, HashSet};
-
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_config::setup::InstallKind;
@@ -36,8 +34,6 @@ use sqlx::PgPool;
 
 use crate::address_check::AddressCheckResult;
 use crate::address_check_findings::address_check_findings;
-use crate::certificate_order_failures::CertificateOrderFailureCause;
-use crate::certificates::is_internal_record_domain;
 use crate::health_catalogue::{catalogue, finding, install_kind_name, HealthFinding};
 use crate::network_check::{
     is_failure, NetworkCheckHostResult, NetworkCheckOutcome, NetworkCheckResult,
@@ -45,9 +41,9 @@ use crate::network_check::{
 use crate::shared_visitor_addresses::{shared_visitor_address_findings, SharedVisitorAddress};
 use crate::status_health::InstallationHealthLevel;
 use crate::tls_certificates::{
-    certificate_lead_time_ms, read_certificate_order_failure, served_certificate_findings,
-    tls_certificate_findings, ServedCertificateFact, TlsCertificateIssue, TlsCertificateSettings,
-    TLS_EXPIRY_WARNING_DAYS,
+    read_ordered_certificates, served_certificate_findings, tls_certificate_findings,
+    OrderedCertificate, ServedCertificateFact, TlsCertificateIssue, TlsCertificateSettings,
+    TlsCertificateStatus, TLS_EXPIRY_WARNING_DAYS,
 };
 
 /// The catalogue's findings of the Network check.
@@ -122,20 +118,6 @@ pub struct NetworkPageCustomDomains {
     pub counts: NetworkPageCustomDomainCounts,
     #[serde(flatten)]
     pub certificates: NetworkPageCustomDomainCertificates,
-}
-
-/// A free certificate the renewals found something wrong with: expired or
-/// about to, or failing to renew (`NetworkPageCertificateFact`). The page
-/// counts it; it never names it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NetworkPageCertificateFact {
-    pub domain: String,
-    /// HOST's own certificate, which Your address shows: never counted here.
-    pub is_primary_host: bool,
-    /// "expired", "expiring_soon" or "healthy".
-    pub status: String,
-    pub recent_order_failures: f64,
-    pub last_order_cause: Option<String>,
 }
 
 /// What the server reads for the page; each `None` when it could not be read
@@ -399,53 +381,29 @@ pub fn public_address_of(host: &str, is_https: bool) -> Option<String> {
     ))
 }
 
-/// Every custom domain's certificates, counted (`countCustomDomainCertificates`):
-/// the free ones the renewals found something wrong with, each once, and why
-/// their last orders failed, most domains first; and the uploaded ones that
-/// expire soon, or have. HOST's own certificate is Your address's, and is
-/// never counted here.
-pub fn count_custom_domain_certificates(
-    certificates: &[NetworkPageCertificateFact],
+/// The custom domains' certificates that need a look, counted (`countCustomDomainCertificates`):
+/// the free ones, and why their last orders failed, most domains first; and the uploaded ones that
+/// expire soon, or have.
+fn count_custom_domain_certificates(
+    certificates: &[OrderedCertificate],
     uploaded_expiring: u64,
 ) -> NetworkPageCustomDomainCertificates {
-    // A certificate listed twice, expired and failing to renew, is one domain.
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut kept: Vec<&NetworkPageCertificateFact> = Vec::new();
-    for certificate in certificates {
-        let domain = certificate.domain.trim().to_lowercase();
-        if !domain.is_empty() && !certificate.is_primary_host && seen.insert(domain) {
-            kept.push(certificate);
-        }
-    }
     let mut by_cause: Vec<(String, u64)> = Vec::new();
-    for certificate in &kept {
-        let cause = certificate
-            .last_order_cause
-            .as_deref()
-            .and_then(CertificateOrderFailureCause::read);
-        if let (Some(cause), true) = (cause, certificate.recent_order_failures > 0.0) {
-            match by_cause
-                .iter_mut()
-                .find(|(known, _)| known == cause.as_str())
-            {
-                Some((_, domains)) => *domains += 1,
-                None => by_cause.push((cause.as_str().to_string(), 1)),
-            }
+    let failures = certificates.iter().filter_map(|it| it.failure.as_ref());
+    for cause in failures.filter_map(|failure| failure.cause.as_ref()) {
+        match by_cause.iter_mut().find(|(known, _)| known == cause) {
+            Some((_, domains)) => *domains += 1,
+            None => by_cause.push((cause.clone(), 1)),
         }
     }
     // Most domains first; a stable sort keeps the order they were met in for a tie.
     by_cause.sort_by_key(|(_, domains)| std::cmp::Reverse(*domains));
+    let is_failing = |certificate: &&OrderedCertificate| certificate.failure.is_some();
+    let is_expiring =
+        |certificate: &&OrderedCertificate| certificate.status != TlsCertificateStatus::Healthy;
     NetworkPageCustomDomainCertificates {
-        failing: kept
-            .iter()
-            .filter(|certificate| certificate.recent_order_failures > 0.0)
-            .count() as u64,
-        expiring: kept
-            .iter()
-            .filter(|certificate| {
-                matches!(certificate.status.as_str(), "expired" | "expiring_soon")
-            })
-            .count() as u64,
+        failing: certificates.iter().filter(is_failing).count() as u64,
+        expiring: certificates.iter().filter(is_expiring).count() as u64,
         uploaded_expiring,
         reasons: by_cause
             .into_iter()
@@ -453,10 +411,6 @@ pub fn count_custom_domain_certificates(
             .collect(),
     }
 }
-
-/// A row of `AcmeCertificate` as the certificates are counted: its domain, when
-/// it expires and when it was issued.
-type AcmeCertificateRow = (Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
 
 /// The kinds of page a custom domain serves, by their tables.
 const DOMAIN_TABLES: [&str; 3] = ["StatusPageDomain", "DashboardDomain", "FormDomain"];
@@ -491,75 +445,19 @@ pub async fn read_custom_domain_counts(
 }
 
 /// Every project's custom domains' certificates, counted
-/// (`readCustomDomainCertificateCounts`): read from every certificate OneUptime
-/// got (`getTlsCertificateExpirySummary`), never from HOST's alone, with the
-/// uploaded ones that expire within the same days. `cache` holds the failed
-/// orders; without it, none.
+/// (`readCustomDomainCertificateCounts`): the ones OneUptime got, and the
+/// uploaded ones that expire within the same days. HOST's own certificate is
+/// Your address's, and is not among them. `cache` holds the failed orders;
+/// without it, none.
 pub async fn read_custom_domain_certificate_counts(
     pool: &PgPool,
     cache: Option<&dyn CacheBackend>,
     settings: &TlsCertificateSettings,
     now: DateTime<Utc>,
 ) -> Result<NetworkPageCustomDomainCertificates, sqlx::Error> {
-    let rows: Vec<AcmeCertificateRow> = sqlx::query_as(
-        r#"SELECT "domain", "expiresAt", "issuedAt"
-           FROM "AcmeCertificate"
-           WHERE "deletedAt" IS NULL
-           ORDER BY "expiresAt" ASC NULLS LAST"#,
-    )
-    .fetch_all(pool)
-    .await?;
-    // Each domain once, its certificate that expires latest, with when it was issued.
-    let mut latest: BTreeMap<String, (DateTime<Utc>, Option<DateTime<Utc>>)> = BTreeMap::new();
-    for (domain, expires_at, issued_at) in rows {
-        let domain = domain.unwrap_or_default().trim().to_lowercase();
-        let Some(expires_at) = expires_at else {
-            continue;
-        };
-        if domain.is_empty() || is_internal_record_domain(&domain) {
-            continue;
-        }
-        let keeps = latest
-            .get(&domain)
-            .is_none_or(|(kept, _)| expires_at > *kept);
-        if keeps {
-            latest.insert(domain, (expires_at, issued_at));
-        }
-    }
-    let primary = settings.host_domain();
-    let repeated = catalogue().limits.tls_cert_repeated_failure_fix_count as f64;
-    let mut facts: Vec<NetworkPageCertificateFact> = Vec::new();
-    for (domain, (expires_at, issued_at)) in latest {
-        let failure = match cache {
-            Some(cache) => read_certificate_order_failure(cache, &domain).await,
-            None => None,
-        };
-        let ms_left = (expires_at - now).num_milliseconds();
-        let warning_ms = certificate_lead_time_ms(
-            (TLS_EXPIRY_WARNING_DAYS * DAY_MS) as f64,
-            issued_at,
-            expires_at,
-        );
-        let status = if ms_left <= 0 {
-            "expired"
-        } else if (ms_left as f64) <= warning_ms {
-            "expiring_soon"
-        } else {
-            "healthy"
-        };
-        let recent_order_failures = failure.as_ref().map_or(0.0, |failure| failure.failures);
-        // Listed in the summary: expired, expiring soon, or failing to renew.
-        if status == "healthy" && recent_order_failures < repeated {
-            continue;
-        }
-        facts.push(NetworkPageCertificateFact {
-            is_primary_host: domain == primary,
-            domain,
-            status: status.to_string(),
-            recent_order_failures,
-            last_order_cause: failure.and_then(|failure| failure.cause),
-        });
-    }
+    let host = settings.host_domain();
+    let mut certificates = read_ordered_certificates(pool, cache, None, now).await?;
+    certificates.retain(|certificate| certificate.needs_a_look() && certificate.domain != host);
     let before = now + chrono::Duration::milliseconds(TLS_EXPIRY_WARNING_DAYS * DAY_MS);
     let mut uploaded_expiring = 0u64;
     for table in DOMAIN_TABLES {
@@ -576,7 +474,10 @@ pub async fn read_custom_domain_certificate_counts(
         .await?;
         uploaded_expiring += u64::try_from(count).unwrap_or(0);
     }
-    Ok(count_custom_domain_certificates(&facts, uploaded_expiring))
+    Ok(count_custom_domain_certificates(
+        &certificates,
+        uploaded_expiring,
+    ))
 }
 
 #[cfg(test)]
@@ -767,49 +668,6 @@ mod tests {
             "OneUptime reached oneuptime.com on port 443, but the TLS handshake failed (ECONNRESET)."
         );
         assert_eq!(found[0].title, "Update check");
-    }
-
-    fn certificate(
-        domain: &str,
-        status: &str,
-        failures: f64,
-        cause: Option<&str>,
-    ) -> NetworkPageCertificateFact {
-        NetworkPageCertificateFact {
-            domain: domain.to_string(),
-            is_primary_host: false,
-            status: status.to_string(),
-            recent_order_failures: failures,
-            last_order_cause: cause.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn the_custom_domains_certificates_are_counted_each_once_never_host_s() {
-        let mut host_certificate = certificate("status.example.com", "expired", 4.0, Some("dns"));
-        host_certificate.is_primary_host = true;
-        let counted = count_custom_domain_certificates(
-            &[
-                certificate("a.example.com", "expired", 0.0, None),
-                certificate("A.example.com", "expiring_soon", 3.0, Some("dns")),
-                certificate("b.example.com", "healthy", 3.0, Some("caa")),
-                certificate("c.example.com", "expiring_soon", 5.0, Some("caa")),
-                certificate("d.example.com", "healthy", 3.0, Some("caa")),
-                certificate("e.example.com", "healthy", 3.0, Some("unknown-cause")),
-                host_certificate,
-            ],
-            2,
-        );
-        assert_eq!(counted.failing, 4);
-        assert_eq!(counted.expiring, 2);
-        assert_eq!(counted.uploaded_expiring, 2);
-        assert_eq!(
-            counted.reasons,
-            vec![NetworkPageFailureReason {
-                cause: "caa".to_string(),
-                domains: 3
-            }]
-        );
     }
 
     #[test]

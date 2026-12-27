@@ -40,7 +40,7 @@ pub use diagnostics::{
     probe_fleet_diagnostics, tls_certificates_summary,
 };
 pub(crate) use logs_and_queues::{
-    application_logs_filtered, diagnostic_logs_filtered, FleetLogQuery, HttpLogsFilterParams,
+    application_logs_filtered, diagnostic_logs_filtered, DiagnosticLogsQuery, FleetLogQuery,
 };
 pub use logs_and_queues::{diagnostic_logs, queue_diagnostics, redact_failed_job};
 
@@ -91,6 +91,8 @@ const FLEET_LOG_MAX_ENTRIES_PER_STREAM: usize = 4000;
 pub(crate) const FLEET_LOG_MAX_MESSAGE_LENGTH: usize = 2000;
 const FLEET_LOG_MAX_STACK_LENGTH: usize = 4000;
 const FLEET_LOG_MAX_REPLICA_LENGTH: usize = 255;
+/// The most lines one read answers with.
+const FLEET_LOG_MAX_LINES_SHOWN: usize = 500;
 
 /// Fleet roles in Node's `FLEET_ROLES` order.
 const FLEET_ROLES: [&str; 7] = [
@@ -102,10 +104,6 @@ const FLEET_ROLES: [&str; 7] = [
     "probe",
     "runner",
 ];
-
-/// Default repeated failure threshold for TLS certificate summary (`DEFAULT_REPEATED_FAILURE_THRESHOLD`).
-const TLS_REPEATED_FAILURE_THRESHOLD: i64 = 3;
-const DAY_IN_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Exact note from Node `AdminHealthProbes.ts::getDiagnosticLogs`.
 pub const CONTAINER_LOGS_NOTE: &str = "Every line a container printed — each OneUptime process's below WARN, and the Postgres / ClickHouse / Valkey containers' — cannot be read from inside the app process (it has no Docker socket or Kubernetes API access). Use `kubectl logs <pod>` (Kubernetes) or `docker compose logs <service>` (Docker Compose). The sections above are the closest in-app equivalents.";

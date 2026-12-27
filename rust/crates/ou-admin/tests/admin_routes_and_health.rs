@@ -1222,20 +1222,33 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
     assert_eq!(body["currentLevel"], "INFO");
     assert_eq!(body["raises"], json!([]));
 
-    // Invalid minutes rejected with 400, and a level no process would read as a raise.
-    for refused in [
-        json!({ "service": "app", "level": "DEBUG", "minutes": 500 }),
-        json!({ "service": "app", "level": "TRACE", "minutes": 15 }),
+    // What can be no raise, and what is no service to end one of, is refused with what to correct.
+    let raise = "/api/admin/log-level";
+    let end = "/api/admin/log-level/end";
+    let service = "Choose which services to raise the log level of: one of app, ";
+    let ended = "Choose which services to end the raised log level of: one of app, ";
+    let level = "Choose the level to raise the log level to: DEBUG, INFO or WARN.";
+    let minutes = "Choose how long the log level stays raised: from 1 to 240 minutes.";
+    for (path, refused, sentence) in [
+        (
+            raise,
+            json!({ "service": "elsewhere", "level": "DEBUG" }),
+            service,
+        ),
+        (raise, json!({ "service": 7, "level": "DEBUG" }), service),
+        (raise, json!({}), level),
+        (raise, json!({ "level": "TRACE", "minutes": 15 }), level),
+        (raise, json!({ "level": "DEBUG", "minutes": 0 }), minutes),
+        (raise, json!({ "level": "DEBUG", "minutes": 241 }), minutes),
+        (raise, json!({ "level": "DEBUG", "minutes": "15" }), minutes),
+        (end, json!({ "service": "elsewhere" }), ended),
     ] {
-        let (st, _, _) = send(
-            &router,
-            Method::POST,
-            "/api/admin/log-level",
-            &[("authorization", auth_hdr.as_str())],
-            Some(refused.clone()),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+        let headers = [("authorization", auth_hdr.as_str())];
+        let sent = Some(refused.clone());
+        let (st, _, body) = send(&router, Method::POST, path, &headers, sent).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{path} {refused}");
+        let said = body["error"].as_str().unwrap_or_default();
+        assert!(said.starts_with(sentence), "{path} {refused}: {said}");
     }
 
     // Raise app log level to DEBUG for 15 minutes.

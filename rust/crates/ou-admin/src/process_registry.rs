@@ -460,11 +460,6 @@ impl ProcessRegistry {
         &self.identity
     }
 
-    /// The keys it writes under.
-    pub fn keys(&self) -> &ProcessRegistryKeys {
-        &self.keys
-    }
-
     /// Its stall watch.
     pub fn stalls(&self) -> &Arc<StallWatch> {
         &self.stalls
