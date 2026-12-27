@@ -260,8 +260,6 @@ fn policy_tier(data: &mut PgRow) -> Result<(), DbError> {
 #[derive(Debug)]
 pub(super) struct TierThresholdHooks;
 
-const SLO_KEYS: [&str; 2] = ["serviceLevelObjectiveId", "serviceLevelObjective"];
-
 impl TierThresholdHooks {
     async fn check_is_free(
         ctx: HookContext<'_>,
@@ -313,9 +311,9 @@ impl ModelHooks for TierThresholdHooks {
         let data = &create_by.data;
         let tenant = create_by.props.normalized_tenant_id();
         let project_id = tenant.or_else(|| data.get("projectId").and_then(relation_id::read));
-        let slo_id = SLO_KEYS
-            .iter()
-            .find_map(|key| data.get(*key).and_then(relation_id::read));
+        let slo_id = data
+            .get("serviceLevelObjectiveId")
+            .and_then(relation_id::read);
         let threshold = data.get("thresholdPercentage").and_then(number);
         if let (Some(project_id), Some(slo_id), Some(threshold)) = (project_id, slo_id, threshold) {
             Self::check_is_free(ctx, &project_id, &slo_id, threshold, None).await?;

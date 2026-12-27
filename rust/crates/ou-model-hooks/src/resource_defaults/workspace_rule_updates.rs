@@ -270,3 +270,38 @@ pub(super) fn keep_updates_left_out(data: &mut PgRow, rules: &[PgRow]) -> Result
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_pg::workspace_messaging::WorkspaceUpdateKind;
+
+    /// What the Updates step of a rule's form offers.
+    const FORM: &str = include_str!(
+        "../../../../../packages/Common/Types/Workspace/NotificationRules/NotificationRuleUpdates.ts"
+    );
+
+    #[test]
+    fn a_rule_may_choose_every_update_that_its_form_offers() -> Result<(), String> {
+        let lists = FORM
+            .split_once("\nconst CHOOSABLE_UPDATE_KINDS")
+            .and_then(|(_, after)| after.split_once("\n};"));
+        let (lists, _) = lists.ok_or("the form's lists are elsewhere")?;
+        for event_type in WorkspaceEventType::ALL {
+            let list = format!("[NotificationRuleEventType.{event_type:?}]: [");
+            let list = lists.split_once(&list).map_or("", |(_, after)| after);
+            let offered: Vec<&str> = list
+                .split(']')
+                .next()
+                .unwrap_or_default()
+                .split("NotificationRuleUpdateKind.")
+                .skip(1)
+                .map(|kind| kind.trim().trim_end_matches(','))
+                .collect();
+            assert_eq!(choosable_updates(event_type), offered, "{event_type:?}");
+            let is_posted = |kind: &&str| WorkspaceUpdateKind::from_value(kind).is_some();
+            assert!(offered.iter().all(is_posted), "{offered:?}");
+        }
+        Ok(())
+    }
+}

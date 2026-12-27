@@ -155,7 +155,13 @@ fn a_program_had_no_access_in_its_own_words_or_in_those_of_any() {
             "ceph",
             "[errno 13] RADOS permission denied (error connecting to the cluster)",
         ),
+        ("ceph", "monclient(hunting): authenticate timed out after 300"),
         ("db", "password authentication failed for user \"oneuptime\""),
+        ("db", "NOAUTH Authentication required."),
+        ("govc", "govc: NotAuthenticated"),
+        ("pvesh", "Permission check failed (/vms/100, VM.PowerMgmt)"),
+        ("systemctl", "Failed to connect to bus: No such file or directory"),
+        ("journalctl", "nsenter: cannot open /proc/1/ns/mnt: No such file or directory"),
         ("pvesh", "connect ECONNREFUSED 10.0.0.5:8006"),
         ("pvesh", "596 Connection timed out"),
         (
@@ -182,6 +188,8 @@ fn a_program_had_no_access_in_its_own_words_or_in_those_of_any() {
         ),
         // Another program's words.
         ("systemctl", "This node is not a swarm manager."),
+        ("docker", "NOAUTH Authentication required."),
+        ("kubectl", "Failed to connect to bus: No such file or directory"),
     ] {
         assert!(!ran_and_failed(DOCKER_HOST, program, line), "{line}");
     }

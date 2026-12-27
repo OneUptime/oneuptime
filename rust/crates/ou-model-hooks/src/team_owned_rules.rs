@@ -609,7 +609,8 @@ async fn hold_delete_to_reach(
     Ok(OnDelete::new(delete_by))
 }
 
-/// The hooks of the table of a kind of rule's owning teams.
+/// The hooks of the table of a kind of rule's owning teams. No request changes such a row: a team
+/// is added, or taken out.
 #[derive(Debug, Clone, Copy)]
 pub struct RuleOwningTeamHooks {
     kind: &'static TeamOwnedRuleKind,
@@ -640,31 +641,6 @@ impl ModelHooks for RuleOwningTeamHooks {
             )));
         }
         Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        let props = update_by.props.clone();
-        if acts_on_every_team_owned_rule(&props) {
-            return Ok(OnUpdate::new(update_by));
-        }
-        let rule_key = self.kind.rule_key;
-        let rows = ctx
-            .service
-            .find_rows_and_hold_update_to_them(
-                ctx.table,
-                &mut update_by,
-                &select_of(&["_id", rule_key]),
-            )
-            .await?;
-        let op = DatabaseRequestType::Update;
-        if let Some(ids) = reach_of_write(ctx, self.kind, &rows, rule_key, &props, op).await? {
-            update_by.query.insert("_id".to_string(), only(ids));
-        }
-        Ok(OnUpdate::new(update_by))
     }
 
     async fn on_before_delete(
