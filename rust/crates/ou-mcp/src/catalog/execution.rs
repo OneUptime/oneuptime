@@ -238,3 +238,25 @@ pub trait McpToolBackend: Send + Sync + std::fmt::Debug {
             .map_err(McpToolFailure::from)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_execution_context_debug_redacts_secrets() {
+        let ctx = ToolExecutionContext {
+            project_id: Some("proj-1".to_owned()),
+            delegation_token: Some("super-secret-delegation-tok".to_owned()),
+            api_key: Some("super-secret-api-key".to_owned()),
+            ..ToolExecutionContext::default()
+        };
+        let rendered = format!("{ctx:?}");
+        assert!(
+            !rendered.contains("super-secret-delegation-tok"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("super-secret-api-key"), "{rendered}");
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+    }
+}

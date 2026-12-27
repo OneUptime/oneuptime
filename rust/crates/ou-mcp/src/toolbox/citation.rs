@@ -408,4 +408,29 @@ mod tests {
             json!({ "label": "Services" })
         );
     }
+
+    #[test]
+    fn resource_segment_maps_all_infrastructure_kinds_and_rejects_unknown() {
+        for (kind, seg) in [
+            ("Host", Some("host")),
+            ("DockerHost", Some("docker")),
+            ("PodmanHost", Some("podman")),
+            ("KubernetesCluster", Some("kubernetes")),
+            ("DockerSwarmCluster", Some("docker-swarm")),
+            ("ProxmoxCluster", Some("proxmox")),
+            ("OpenStackCloud", Some("openstack")),
+            ("VMwareVCenter", Some("vmware")),
+            ("XcpNgPool", Some("xcp-ng")),
+            ("CephCluster", Some("ceph")),
+            ("StorageArray", Some("storage-arrays")),
+            ("ServerlessFunction", Some("serverless")),
+            ("CloudResource", Some("cloud")),
+            ("IoTFleet", Some("iot")),
+            ("NetworkDevice", Some("network-devices")),
+            ("DatabaseServer", Some("databases")),
+            ("UnknownResource", None),
+        ] {
+            assert_eq!(resource_segment(kind), seg, "{kind}");
+        }
+    }
 }

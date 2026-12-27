@@ -527,4 +527,50 @@ mod tests {
         );
         assert_eq!(source_snippet(&[frame("a.js", 1, "a", true)]), None);
     }
+
+    #[test]
+    fn exception_row_includes_top_frame_resolved_frames_and_redacted_snippet() {
+        let frames = [
+            Frame {
+                resolved: true,
+                in_app: true,
+                original_file_name: Some("src/checkout.ts".to_owned()),
+                original_line_number: Some(42),
+                original_function_name: Some("charge".to_owned()),
+                source_code_snippet: Some(Snippet {
+                    start_line: 41,
+                    lines: vec![
+                        "const token = 'secret';".to_owned(),
+                        "throw new Error('declined');".to_owned(),
+                    ],
+                    highlight_line: 42,
+                }),
+                ..Frame::default()
+            },
+            frame("node_modules/lib/index.js", 10, "wrap", false),
+        ];
+        let exc = json!({
+            "_id": "exc-1",
+            "exceptionType": "PaymentError",
+            "message": "Card declined",
+            "occuranceCount": 7,
+            "firstSeenAt": "2026-06-01T10:00:00Z",
+            "lastSeenAt": "2026-06-01T11:00:00Z",
+            "isResolved": false,
+            "fingerprint": "fp-1",
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let row = exception_row(&exc, &frames);
+        assert!(row
+            .iter()
+            .any(|(k, v)| *k == "topFrame" && v == &json!("src/checkout.ts:42 (charge)")));
+        assert!(row
+            .iter()
+            .any(|(k, v)| *k == "resolvedFrames" && v == &json!("src/checkout.ts:42 (charge)")));
+        assert!(row.iter().any(
+            |(k, v)| *k == "sourceSnippet" && v.as_str().is_some_and(|s| s.contains("> 42 |"))
+        ));
+    }
 }

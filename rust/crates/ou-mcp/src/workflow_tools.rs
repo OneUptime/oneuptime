@@ -854,4 +854,57 @@ mod tests {
             Some("'note' is required.")
         );
     }
+
+    #[tokio::test]
+    async fn find_state_missing_and_move_in_list_unknown_resource_refuse_in_nodes_words(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let project_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1::uuid, 1, 'McpProj', $2)"#,
+        )
+        .bind(&project_id)
+        .bind(format!("mcp-{}", &project_id[..8]))
+        .execute(&pool)
+        .await?;
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(project_id.clone());
+
+        // No acknowledged incident state exists -> refuses naming caller kind.
+        let oauth_err = find_state(&service, &props, Kind::Incident, Flag::Acknowledged, true)
+            .await
+            .err()
+            .ok_or("expected missing state error for OAuth")?;
+        assert!(oauth_err.message.contains("'Acknowledged' incident state"));
+        assert!(oauth_err
+            .message
+            .contains("Your account may lack permission"));
+
+        let key_err = find_state(&service, &props, Kind::Alert, Flag::Resolved, false)
+            .await
+            .err()
+            .ok_or("expected missing state error for API key")?;
+        assert!(key_err.message.contains("'Resolved' alert state"));
+        assert!(key_err.message.contains("The API key may lack permission"));
+
+        // Invalid resource name in move_in_list lists all valid resources.
+        let bad_args = json!({ "resource": "NotAMovableTable" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let move_err = move_in_list(&service, &props, &bad_args)
+            .await
+            .err()
+            .ok_or("expected move_in_list refusal")?;
+        assert!(move_err
+            .message
+            .contains("is no list whose rows can be moved"));
+        Ok(())
+    }
 }
