@@ -16,6 +16,15 @@ use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+enum UniqueBind {
+    Text(String),
+    Uuid(Uuid),
+}
+
+fn is_uuid_column(table: &PgTableDescriptor, column: &str) -> bool {
+    find_column(table, column).is_some_and(|col| col.sql_type == "uuid")
+}
+
 struct UniqueConflictQuery<'a> {
     table: &'static PgTableDescriptor,
     column: &'a str,
@@ -360,6 +369,7 @@ impl PgService {
                         read_unique_scope_value(written_scalars, scope_col)
                             .or_else(|| read_unique_scope_value(snapshot, scope_col))
                             .unwrap_or_default()
+                            .trim()
                             .to_lowercase()
                     })
                     .collect::<Vec<_>>()
@@ -418,22 +428,36 @@ impl PgService {
             } else {
                 format!(r#"SELECT false, "_id"::text FROM {tbl} WHERE "deletedAt" IS NULL"#)
             };
-            let mut binds: Vec<String> = Vec::new();
+            let mut binds: Vec<UniqueBind> = Vec::new();
             let idx = binds.len() + 1;
             if is_text_like {
                 sql.push_str(&format!(" AND lower(btrim({col_q}::text)) = ${idx}"));
-                binds.push(target_norm.to_string());
+                binds.push(UniqueBind::Text(target_norm.to_string()));
+            } else if is_uuid_column(table, column) {
+                let Ok(target_uuid) = Uuid::parse_str(target_raw.trim()) else {
+                    return Ok(None);
+                };
+                sql.push_str(&format!(" AND {col_q} = ${idx}"));
+                binds.push(UniqueBind::Uuid(target_uuid));
             } else {
                 sql.push_str(&format!(" AND {col_q}::text = ${idx}"));
-                binds.push(target_raw.trim().to_string());
+                binds.push(UniqueBind::Text(target_raw.trim().to_string()));
             }
             for (sc, val) in scope_vals {
                 let sc_q = quote_ident(sc)?;
                 match val {
+                    Some(v) if is_uuid_column(table, sc) => {
+                        let Ok(sc_uuid) = Uuid::parse_str(v.trim()) else {
+                            return Ok(None);
+                        };
+                        let i = binds.len() + 1;
+                        sql.push_str(&format!(" AND {sc_q} = ${i}"));
+                        binds.push(UniqueBind::Uuid(sc_uuid));
+                    }
                     Some(v) => {
                         let i = binds.len() + 1;
                         sql.push_str(&format!(" AND {sc_q}::text = ${i}"));
-                        binds.push(v.clone());
+                        binds.push(UniqueBind::Text(v.clone()));
                     }
                     None => {
                         sql.push_str(&format!(" AND {sc_q} IS NULL"));
@@ -442,13 +466,16 @@ impl PgService {
             }
             if let Some(ex) = exclude_id {
                 let i = binds.len() + 1;
-                sql.push_str(&format!(r#" AND "_id"::text != ${i}"#));
-                binds.push(ex.to_string());
+                sql.push_str(&format!(r#" AND "_id" != ${i}"#));
+                binds.push(UniqueBind::Uuid(ex));
             }
             sql.push_str(" ORDER BY 1 ASC LIMIT 1");
             let mut q = sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql));
             for b in binds {
-                q = q.bind(b);
+                q = match b {
+                    UniqueBind::Text(text) => q.bind(text),
+                    UniqueBind::Uuid(id) => q.bind(id),
+                };
             }
             let row = q
                 .fetch_optional(pool)
@@ -461,6 +488,11 @@ impl PgService {
         let mut scope_query = Map::new();
         for (sc, val) in scope_vals {
             match val {
+                Some(v) if is_uuid_column(table, sc) => {
+                    let canonical =
+                        Uuid::parse_str(v.trim()).map_or_else(|_| v.clone(), |id| id.to_string());
+                    scope_query.insert((*sc).to_string(), Value::String(canonical));
+                }
                 Some(v) => {
                     scope_query.insert((*sc).to_string(), Value::String(v.clone()));
                 }
@@ -532,22 +564,33 @@ impl PgService {
         if let Some(pool) = self.executor.primary_pool() {
             let tbl = quote_table_ident(table.table_name)?;
             let mut sql = format!(r#"SELECT 1 FROM {tbl} WHERE "deletedAt" IS NULL"#);
-            let mut binds: Vec<String> = Vec::new();
+            let mut binds: Vec<UniqueBind> = Vec::new();
             for (col, val) in pairs {
                 let col_q = quote_ident(col)?;
                 let i = binds.len() + 1;
-                sql.push_str(&format!(" AND {col_q}::text = ${i}"));
-                binds.push(val.clone());
+                if is_uuid_column(table, col) {
+                    let Ok(id) = Uuid::parse_str(val.trim()) else {
+                        return Ok(false);
+                    };
+                    sql.push_str(&format!(" AND {col_q} = ${i}"));
+                    binds.push(UniqueBind::Uuid(id));
+                } else {
+                    sql.push_str(&format!(" AND {col_q}::text = ${i}"));
+                    binds.push(UniqueBind::Text(val.clone()));
+                }
             }
             if let Some(ex) = exclude_id {
                 let i = binds.len() + 1;
-                sql.push_str(&format!(r#" AND "_id"::text != ${i}"#));
-                binds.push(ex.to_string());
+                sql.push_str(&format!(r#" AND "_id" != ${i}"#));
+                binds.push(UniqueBind::Uuid(ex));
             }
             sql.push_str(" LIMIT 1");
             let mut q = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(sql));
             for b in binds {
-                q = q.bind(b);
+                q = match b {
+                    UniqueBind::Text(text) => q.bind(text),
+                    UniqueBind::Uuid(id) => q.bind(id),
+                };
             }
             let hit = q
                 .fetch_optional(pool)
@@ -558,7 +601,12 @@ impl PgService {
 
         let mut query = Map::new();
         for (col, val) in pairs {
-            query.insert((*col).to_string(), Value::String(val.clone()));
+            let value = if is_uuid_column(table, col) {
+                Uuid::parse_str(val.trim()).map_or_else(|_| val.clone(), |id| id.to_string())
+            } else {
+                val.clone()
+            };
+            query.insert((*col).to_string(), Value::String(value));
         }
         let mut sel = Map::new();
         sel.insert("_id".to_string(), Value::Bool(true));
@@ -577,8 +625,9 @@ impl PgService {
     }
 
     async fn project_requires_unique_names(&self, project_id: &str) -> Result<bool, DbError> {
+        let trimmed = project_id.trim();
         if let Some(pool) = self.executor.primary_pool() {
-            let Ok(pid) = Uuid::parse_str(project_id) else {
+            let Ok(pid) = Uuid::parse_str(trimmed) else {
                 return Ok(false);
             };
             let flag: Option<bool> = sqlx::query_scalar(
@@ -596,8 +645,10 @@ impl PgService {
         let Some(project_table) = find_table("Project") else {
             return Ok(false);
         };
+        let canonical =
+            Uuid::parse_str(trimmed).map_or_else(|_| trimmed.to_string(), |pid| pid.to_string());
         let mut pq = Map::new();
-        pq.insert("_id".to_string(), Value::String(project_id.to_string()));
+        pq.insert("_id".to_string(), Value::String(canonical));
         let mut psel = Map::new();
         psel.insert("_id".to_string(), Value::Bool(true));
         psel.insert("requireUniqueNames".to_string(), Value::Bool(true));

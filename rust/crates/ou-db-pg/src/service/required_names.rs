@@ -42,7 +42,7 @@ impl RequiredName {
         name: String,
         renamed: Option<Uuid>,
     ) -> Option<Self> {
-        let project_id = Uuid::parse_str(project_id).ok()?;
+        let project_id = Uuid::parse_str(project_id.trim()).ok()?;
         Some(Self {
             table,
             column,

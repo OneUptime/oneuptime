@@ -572,3 +572,226 @@ async fn a_write_waits_only_for_another_one_of_its_own_name() -> TestResult {
     assert_eq!(holder.and_then(|holder| holder.id), first);
     Ok(())
 }
+
+/// Live-Postgres `@UniqueColumnBy`, `@UniqueColumnsTogether`, `@UniqueNameWhenRequired`, and
+/// tenant-relation validation compare UUIDs canonically regardless of case or surrounding
+/// whitespace (#21232).
+#[tokio::test]
+async fn uppercase_and_padded_uuids_enforce_unique_rules_and_tenant_relation_live() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = seeded_service(&pool).await?;
+
+    let project_id = Uuid::parse_str("a1b2c3d4-e5f6-4111-8111-abcdef123456")?;
+    let other_project_id = Uuid::parse_str("b2c3d4e5-f6a7-4222-8222-bcdef1234567")?;
+    let user_id = Uuid::parse_str("c3d4e5f6-a7b8-4333-8333-cdef12345678")?;
+    for (pid, slug) in [(project_id, "case-proj"), (other_project_id, "other-proj")] {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", version, name, slug, "requireUniqueNames") VALUES ($1, 1, $2, $2, true)"#,
+        )
+        .bind(pid)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", version, "projectId", name, slug, color, priority)
+               VALUES ($1, 1, $1, 'Operational', 'operational', '#00ff00', 1)"#,
+        )
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", version, name, email, slug)
+           VALUES ($1, 1, 'Case User', 'case-user@example.com', 'case-user')"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    let team_id = Uuid::parse_str("d4e5f6a7-b8c9-4444-8444-def123456789")?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Core', 'core')"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+
+    let pid_lower = project_id.to_string();
+    let pid_upper = pid_lower.to_uppercase();
+    let owner = person(&pid_lower, "ProjectOwner");
+
+    // 1. Tenant relation validation accepts the same project UUID in uppercase or padded form,
+    //    and still rejects a different project UUID.
+    let monitors = find_pg_table("Monitor").ok_or("no Monitor table")?;
+    let mut with_upper_rel = monitor(&pid_lower, "Uppercase Relation Monitor");
+    with_upper_rel.insert(
+        "project".to_string(),
+        json!({ "_id": format!("  {pid_upper}  ") }),
+    );
+    let created_monitor = service
+        .create(monitors, with_upper_rel, &owner, Vec::new())
+        .await?;
+    let monitor_id = Uuid::parse_str(
+        created_monitor.record["_id"]
+            .as_str()
+            .ok_or("monitor _id")?,
+    )?;
+
+    let mut with_wrong_rel = monitor(&pid_lower, "Wrong Project Monitor");
+    with_wrong_rel.insert(
+        "project".to_string(),
+        json!({ "_id": other_project_id.to_string().to_uppercase() }),
+    );
+    let wrong_rel_err = service
+        .create(monitors, with_wrong_rel, &owner, Vec::new())
+        .await
+        .err()
+        .ok_or("expected cross-project relation refusal")?;
+    assert!(
+        matches!(wrong_rel_err, DbError::BadData(ref msg) if msg.contains("does not belong to this project")),
+        "{wrong_rel_err:?}"
+    );
+
+    // 2. @UniqueColumnsTogether: MonitorOwnerUser(["monitorId", "userId", "projectId"]) must
+    //    refuse a duplicate even when monitorId / userId are sent in uppercase with whitespace.
+    let owner_users = find_pg_table("MonitorOwnerUser").ok_or("no MonitorOwnerUser table")?;
+    service
+        .create(
+            owner_users,
+            row(json!({
+                "projectId": pid_lower,
+                "monitorId": monitor_id.to_string(),
+                "userId": user_id.to_string(),
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    let dup_owner_err = service
+        .create(
+            owner_users,
+            row(json!({
+                "projectId": pid_lower,
+                "monitorId": format!("  {}  ", monitor_id.to_string().to_uppercase()),
+                "userId": user_id.to_string().to_uppercase(),
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected @UniqueColumnsTogether refusal for uppercase UUIDs")?;
+    assert!(
+        matches!(dup_owner_err, DbError::ValueTaken { ref message, .. } if message == "This user is already an owner of this monitor."),
+        "{dup_owner_err:?}"
+    );
+
+    // 3. @UniqueColumnBy: Label(name) scoped by projectId (and DashboardOIDC(name) scoped by
+    //    non-tenant UUID dashboardId) must refuse duplicates when scope UUID is uppercase/padded.
+    let labels = find_pg_table("Label").ok_or("no Label table")?;
+    let root = InteractionProps::root();
+    service
+        .create(
+            labels,
+            row(json!({
+                "projectId": pid_lower,
+                "name": "Production",
+                "color": "#ff0000",
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let dup_label_err = service
+        .create(
+            labels,
+            row(json!({
+                "projectId": format!("  {pid_upper}  "),
+                "name": "production",
+                "color": "#00ff00",
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected @UniqueColumnBy refusal for uppercase/padded projectId")?;
+    assert!(
+        matches!(dup_label_err, DbError::NameTaken { ref message, .. } if message.contains("already exists")),
+        "{dup_label_err:?}"
+    );
+
+    // Non-tenant UUID scope column via non-root caller: DashboardOIDC(name) scoped by dashboardId.
+    let dashboards = find_pg_table("Dashboard").ok_or("no Dashboard table")?;
+    let created_dash = service
+        .create(
+            dashboards,
+            row(json!({
+                "projectId": pid_lower,
+                "name": "Ops Dashboard",
+                "dashboardViewConfig": {},
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    let dash_id = Uuid::parse_str(created_dash.record["_id"].as_str().ok_or("dashboard _id")?)?;
+    let oidc = find_pg_table("DashboardOIDC").ok_or("no DashboardOIDC table")?;
+    service
+        .create(
+            oidc,
+            row(json!({
+                "projectId": pid_lower,
+                "dashboardId": dash_id.to_string(),
+                "name": "Okta",
+                "description": "Okta SSO",
+                "discoveryURL": "https://idp.example.com/.well-known/openid-configuration",
+                "issuerURL": "https://idp.example.com",
+                "clientId": "cid",
+                "clientSecret": "csec",
+                "scopes": "openid email",
+                "emailClaimName": "email",
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    let dup_oidc_err = service
+        .create(
+            oidc,
+            row(json!({
+                "projectId": pid_lower,
+                "dashboardId": format!(" {} ", dash_id.to_string().to_uppercase()),
+                "name": "okta",
+                "description": "Okta SSO 2",
+                "discoveryURL": "https://idp2.example.com/.well-known/openid-configuration",
+                "issuerURL": "https://idp2.example.com",
+                "clientId": "cid2",
+                "clientSecret": "csec2",
+                "scopes": "openid email",
+                "emailClaimName": "email",
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected @UniqueColumnBy refusal for uppercase dashboardId")?;
+    assert!(
+        matches!(dup_oidc_err, DbError::NameTaken { ref message, .. } if message.contains("already exists")),
+        "{dup_oidc_err:?}"
+    );
+
+    Ok(())
+}

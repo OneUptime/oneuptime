@@ -520,9 +520,13 @@ pub(super) fn enforce_tenant_relation_matches_scalar(
     let Some((relation, sent, tenant_id)) = held else {
         return Ok(());
     };
-    if relation_id::read(sent)
-        .is_some_and(|id| id != tenant_id && Uuid::try_parse(id.trim()).is_ok())
-    {
+    if relation_id::read(sent).is_some_and(|id| match Uuid::try_parse(id.trim()) {
+        Ok(sent_uuid) => Uuid::try_parse(tenant_id.trim()).map_or_else(
+            |_| !id.trim().eq_ignore_ascii_case(tenant_id.trim()),
+            |tenant_uuid| sent_uuid != tenant_uuid,
+        ),
+        Err(_) => false,
+    }) {
         return Err(DbError::BadData(format!(
             "The {} relation does not belong to this project.",
             relation.property_name
@@ -1170,6 +1174,11 @@ mod tests {
         enforce_tenant_relation_matches_scalar(monitor, &mut same_proj, &user_props)
             .map_err(|e| e.to_string())?;
         assert!(!same_proj.contains_key("project"));
+        let mut same_proj_upper =
+            obj(json!({ "project": { "_id": format!("  {}  ", P1.to_uppercase()) } }));
+        enforce_tenant_relation_matches_scalar(monitor, &mut same_proj_upper, &user_props)
+            .map_err(|e| e.to_string())?;
+        assert!(!same_proj_upper.contains_key("project"));
         let mut wrong_proj = obj(json!({ "project": { "_id": P2 } }));
         assert!(
             enforce_tenant_relation_matches_scalar(monitor, &mut wrong_proj, &user_props).is_err()
