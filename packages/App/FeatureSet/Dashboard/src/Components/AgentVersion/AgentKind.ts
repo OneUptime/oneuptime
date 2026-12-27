@@ -181,11 +181,13 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * 0.166.1 moved docker_stats off the deprecated
  * container_labels_to_metric_labels onto
  * container_labels_to_resource_attributes (#13272). Then collector 0.167.0
- * started it again at the collector's (#14681).
+ * started it again at the collector's (#14681), and 0.167.1 puts a line that
+ * Docker cut into parts together again and keeps its requests to the size
+ * OneUptime takes (#20568).
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.0";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.1";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every
