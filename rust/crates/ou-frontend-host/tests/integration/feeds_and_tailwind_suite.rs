@@ -27,7 +27,6 @@ use ou_frontend_host::feeds::{
     PUBLIC_STATUS_PAGE_RSS_CACHE_CONTROL, STATUS_PAGE_CALENDAR_NO_MAINTENANCE_REASON,
     STATUS_PAGE_CALENDAR_PRIVATE_REASON,
 };
-use ou_frontend_host::ingress::EdgeRateLimiter;
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::public_pages::{
     read_frontend_tailwind_classes, read_stylesheet_classes, status_page_loads_tailwind_runtime,
@@ -77,7 +76,6 @@ fn build_spa_host(
         }),
         branding: Arc::new(StaticProductBrandingProvider(branding)),
         resolver,
-        rss_limiter: Arc::new(EdgeRateLimiter::new(1000.0, 1000.0)),
         calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     }
 }

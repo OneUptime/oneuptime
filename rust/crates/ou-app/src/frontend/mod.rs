@@ -30,7 +30,7 @@ use axum::body::Body;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, EXPIRES, HOST, LOCATION, PRAGMA};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
-use ou_frontend_host::ingress::{is_primary_host, EdgeRateLimiter};
+use ou_frontend_host::ingress::is_primary_host;
 use ou_frontend_host::public_pages::read_frontend_tailwind_classes;
 use ou_frontend_host::spa::{
     apply_product_branding_to_manifest, is_frontend_static_file_path,
@@ -395,7 +395,6 @@ impl FrontendHost {
             }),
             branding: Arc::new(DefaultProductBrandingProvider),
             resolver: Arc::clone(&public_pages.resolver),
-            rss_limiter: Arc::new(EdgeRateLimiter::default()),
             calendar_limits: ou_frontend_host::in_process_calendar_limits(),
         };
         Self {
@@ -420,7 +419,7 @@ impl FrontendHost {
         self
     }
 
-    /// Counts the maintenance calendars' requests by `limits`: where every replica counts them.
+    /// Counts the requests for the pages' feeds by `limits`: where every replica counts them.
     pub fn with_calendar_limits(mut self, limits: OnCallCalendarFeedRateLimit) -> Self {
         self.feeds.calendar_limits = limits;
         self

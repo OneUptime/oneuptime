@@ -9,6 +9,10 @@ use ou_frontend_host::spa::{
     FrontendDomainResolver, InMemoryFrontendResolver, NOT_A_MASTER_ADMIN_MESSAGE,
 };
 use ou_frontend_host::testing::{Dashboard, Page, Pages, Store};
+use ou_security::{
+    InMemoryRateLimitStore, ManualClock, OnCallCalendarFeedRateLimit,
+    OnCallCalendarFeedRateLimitConfig,
+};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -40,7 +44,7 @@ over_each_store!(
     the_admin_page_is_refused_to_anyone_signed_in_who_is_not_a_master_admin,
     feeds_and_llms_txt_answer_only_for_a_page_that_answers,
     a_custom_domain_serves_only_its_own_pages,
-    a_maintenance_calendar_is_counted_per_page_and_address,
+    a_pages_feeds_are_counted_per_page_and_address,
 );
 
 /// Reads a response's body as text.
@@ -397,7 +401,6 @@ fn spa_host(
             branding,
         )),
         resolver,
-        rss_limiter: Arc::new(ou_frontend_host::ingress::EdgeRateLimiter::default()),
         calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     }
 }
@@ -703,35 +706,6 @@ fn only_hashed_chunks_tailwind_and_fonts_are_kept() {
     }
 }
 
-/// A client's bucket is forgotten once 100,000 are tracked and it has been quiet for a minute:
-/// it starts again with a full burst, while a client seen within the minute keeps its bucket.
-#[test]
-fn the_rate_limiter_forgets_clients_quiet_for_a_minute() {
-    use ou_frontend_host::ingress::EdgeRateLimiter;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-    use std::time::{Duration, Instant};
-
-    let limiter = EdgeRateLimiter::new(0.1, 100.0);
-    let t0 = Instant::now();
-    let quiet = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
-    let recent = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
-    let passes = |ip: IpAddr, at: Instant| (0..150).filter(|_| limiter.check(ip, at)).count();
-
-    assert_eq!(passes(quiet, t0), 100);
-    assert_eq!(passes(recent, t0 + Duration::from_secs(30)), 100);
-    // 99,999 more clients, all last seen at t0: 100,001 buckets.
-    for n in 0..99_999_u128 {
-        assert!(limiter.check(IpAddr::V6(Ipv6Addr::from(n + 1)), t0));
-    }
-
-    let later = t0 + Duration::from_secs(61);
-    assert!(limiter.check(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 3)), later));
-    // Forgotten: a full burst again, where its old bucket would have refilled 6 tokens.
-    assert_eq!(passes(quiet, later), 100);
-    // Seen 31 seconds ago: its bucket refilled 3.1 tokens.
-    assert_eq!(passes(recent, later), 3);
-}
-
 /// Accept-Encoding parameters other than `q` are ignored, a weight that is no finite number is a
 /// refusal, and an encoding weighed below `identity` is not taken.
 #[test]
@@ -1001,7 +975,6 @@ async fn pages_without_page_data_are_rendered_as_node_renders_them() -> TestResu
         config: Arc::new(primary_config()),
         branding: Arc::new(ou_frontend_host::spa::StaticProductBrandingProvider(None)),
         resolver: Arc::new(KnowsNoPages),
-        rss_limiter: Arc::new(ou_frontend_host::ingress::EdgeRateLimiter::default()),
         calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     };
     let id = "5f3c3b2a-1d4e-4f6a-8b7c-9d0e1f2a3b4c";
@@ -1060,7 +1033,6 @@ async fn a_resolver_saying_nothing_of_accounts_or_admins_gates_nothing() -> Test
         config: Arc::new(primary_config()),
         branding: Arc::new(ou_frontend_host::spa::StaticProductBrandingProvider(None)),
         resolver: Arc::new(KnowsNoPages),
-        rss_limiter: Arc::new(ou_frontend_host::ingress::EdgeRateLimiter::default()),
         calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     };
     let accounts = get(&host, "oneuptime.test", "/accounts", &[]).await?;
@@ -1225,10 +1197,10 @@ async fn an_apps_built_files_are_served_as_express_static_serves_them() -> TestR
     Ok(())
 }
 
-/// A status page's maintenance calendar is counted per page and address, with the on-call
-/// calendars' limits (`StatusPageMaintenanceCalendarFeed`): 60 requests a minute, then 429 with
-/// when to come back; another page's calendar is counted apart.
-async fn a_maintenance_calendar_is_counted_per_page_and_address(store: Store) -> TestResult {
+/// A status page's RSS feed and its maintenance calendar are each counted per page and address,
+/// with the on-call calendars' limits (`rssFeedRateLimit`, `StatusPageMaintenanceCalendarFeed`):
+/// 60 requests a minute, then 429 with when to come back, and in the next minute 60 more.
+async fn a_pages_feeds_are_counted_per_page_and_address(store: Store) -> TestResult {
     let Some(mut pages) = Pages::new(store).await? else {
         return Ok(());
     };
@@ -1239,24 +1211,37 @@ async fn a_maintenance_calendar_is_counted_per_page_and_address(store: Store) ->
     let other = pages
         .status_page(Page::titled("other status", "How other is doing"))
         .await?;
-    let host = spa_host(primary_config(), pages.resolver().await?, None);
+    // 20 seconds before the minute is over.
+    let clock = Arc::new(ManualClock::new(1_750_000_000_000));
+    let host = ou_frontend_host::spa::SpaHostState {
+        calendar_limits: OnCallCalendarFeedRateLimit::new(
+            Arc::new(InMemoryRateLimitStore::with_clock(clock.clone())),
+            OnCallCalendarFeedRateLimitConfig::default(),
+        ),
+        ..spa_host(primary_config(), pages.resolver().await?, None)
+    };
 
-    for request in 1..=60 {
-        let ics = get(&host, "status.acme.test", "/maintenance.ics", &[]).await?;
-        assert_eq!(ics.status(), StatusCode::OK, "request {request}");
+    for feed in ["/rss", "/maintenance.ics"] {
+        for request in 1..=60 {
+            let answer = get(&host, "status.acme.test", feed, &[]).await?;
+            assert_eq!(answer.status(), StatusCode::OK, "{feed}: request {request}");
+        }
+        let refused = get(&host, "status.acme.test", feed, &[]).await?;
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS, "{feed}");
+        assert_eq!(
+            header_of(&refused, "retry-after").as_deref(),
+            Some("20"),
+            "{feed}"
+        );
+        let another_page = format!("/status-page/{other}{feed}");
+        let elsewhere = get(&host, "oneuptime.test", &another_page, &[]).await?;
+        assert_eq!(elsewhere.status(), StatusCode::OK, "{feed}");
     }
-    let refused = get(&host, "status.acme.test", "/maintenance.ics", &[]).await?;
-    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(header_of(&refused, "retry-after").is_some());
-
-    let elsewhere = get(
-        &host,
-        "oneuptime.test",
-        &format!("/status-page/{other}/maintenance.ics"),
-        &[],
-    )
-    .await?;
-    assert_eq!(elsewhere.status(), StatusCode::OK);
+    clock.advance_ms(20_000);
+    for feed in ["/rss", "/maintenance.ics"] {
+        let answer = get(&host, "status.acme.test", feed, &[]).await?;
+        assert_eq!(answer.status(), StatusCode::OK, "{feed}");
+    }
     Ok(())
 }
 
@@ -1740,7 +1725,7 @@ async fn ingress_static_ranges_if_range_no_cache_and_spa_feed_dispatch_edge_case
         .await;
     assert_eq!(skip_resp.status(), StatusCode::NOT_FOUND);
 
-    // Empty Host header on /maintenance.ics exercises calendar_limit_key("") and empty authority fallback.
+    // Empty Host header on /maintenance.ics exercises feed_limit_key("s", "") and empty authority fallback.
     let empty_host_cal = host
         .handle_feed_request(
             &Method::GET,

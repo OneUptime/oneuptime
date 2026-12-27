@@ -7,7 +7,7 @@
 use crate::feeds::{StatusPageMaintenanceFeedData, StatusPageRssFeedData};
 use crate::ingress::{
     apply_static_asset_headers, content_type_for_path, is_primary_host, serve_precompressed_file,
-    static_asset_cache_key, EdgeRateLimiter,
+    static_asset_cache_key,
 };
 pub use crate::public_pages::inline_script_json;
 use crate::public_pages::{
@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use env_and_assets::escape_html;
 use ou_config::EnvSource;
-use routing::calendar_limit_key;
+use routing::feed_limit_key;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 

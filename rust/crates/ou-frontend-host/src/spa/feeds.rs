@@ -9,13 +9,11 @@ use crate::feeds::{
     STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE, STATUS_PAGE_CALENDAR_NOT_FOUND_MESSAGE,
     STATUS_PAGE_CALENDAR_SIGN_IN_MESSAGE,
 };
-use crate::ingress::EdgeRateLimiter;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{Duration, Utc};
 use std::net::IpAddr;
-use std::time::Instant;
 
 use super::*;
 
@@ -90,8 +88,10 @@ impl SpaHostState {
         is_preview: bool,
         client_ip: IpAddr,
     ) -> Response {
-        if !self.rss_limiter.check(client_ip, Instant::now()) {
-            return EdgeRateLimiter::too_many_requests_response();
+        let feed = feed_limit_key("r", id_or_host);
+        let address = client_ip.to_string();
+        if let Some(refused) = self.calendar_limits.enforce(&feed, &address).await {
+            return refused;
         }
         let Some(data) = self
             .resolver
@@ -166,7 +166,7 @@ impl SpaHostState {
         is_preview: bool,
         client_ip: IpAddr,
     ) -> Response {
-        let calendar = calendar_limit_key(id_or_host);
+        let calendar = feed_limit_key("s", id_or_host);
         let address = client_ip.to_string();
         if let Some(refused) = self.calendar_limits.enforce(&calendar, &address).await {
             return refused;

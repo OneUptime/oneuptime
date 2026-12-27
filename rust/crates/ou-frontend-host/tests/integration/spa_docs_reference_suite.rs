@@ -18,7 +18,7 @@ use ou_frontend_host::docs::{
     DocsLocaleStrings, DocsNavGroup, DocsNavLink, DocsPlaceholderContext, DocsScreenManifest,
     ScreenAsset, SUPPORTED_DOCS_LANGUAGES,
 };
-use ou_frontend_host::ingress::{gzip_bytes_level5, EdgeRateLimiter};
+use ou_frontend_host::ingress::gzip_bytes_level5;
 use ou_frontend_host::spa::{
     apply_product_branding_to_manifest, get_install_script_entry, get_install_script_file,
     install_not_found_text, is_frontend_static_file_path, is_route_reserved_against_spa_fallback,
@@ -169,7 +169,6 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(
         }),
         branding: Arc::new(StaticProductBrandingProvider(Some(custom_brand))),
         resolver: pages.resolver().await?,
-        rss_limiter: Arc::new(EdgeRateLimiter::new(1.0, 2.0)),
         calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     };
     let first_run = SpaHostState {
@@ -304,7 +303,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(
         StatusCode::NOT_FOUND
     );
 
-    // Subpath feeds & llms.txt + RSS rate limit (burst 2 -> 3rd gets 429)
+    // Subpath feeds & llms.txt
     assert_eq!(
         state
             .handle_request(&primary, &at(format!("/status-page/{sp}/rss"))?, ip)
@@ -340,17 +339,6 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(
             .await
             .status(),
         StatusCode::OK
-    );
-    // 2nd RSS succeeds, 3rd hits 429
-    let _ = state
-        .handle_request(&primary, &at(format!("/status-page/{sp}/rss"))?, ip)
-        .await;
-    assert_eq!(
-        state
-            .handle_request(&primary, &at(format!("/status-page/{sp}/rss"))?, ip)
-            .await
-            .status(),
-        StatusCode::TOO_MANY_REQUESTS
     );
 
     // Custom domains: StatusPage (NO fallback CSP!), DashboardDomain, FormDomain (raw Host only!)

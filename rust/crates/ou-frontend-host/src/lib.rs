@@ -40,7 +40,7 @@ use ou_security::{
 };
 use std::sync::Arc;
 
-/// In-process maintenance-calendar rate limiter shared by callers that do not
+/// The limits of the status pages' feeds, counted in this process: for callers that do not
 /// mount a Valkey-backed `OnCallCalendarFeedRateLimit`.
 pub fn in_process_calendar_limits() -> OnCallCalendarFeedRateLimit {
     OnCallCalendarFeedRateLimit::new(
