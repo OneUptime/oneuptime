@@ -4818,6 +4818,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_named_instance_is_looked_up_by_its_server_s_name() -> TestResult {
+        #[derive(Debug)]
+        struct OneServer(Vec<IpAddr>);
+        #[async_trait]
+        impl HostResolver for OneServer {
+            async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+                if host != "sql01.example.com" {
+                    return Err(std::io::Error::other("no such host"));
+                }
+                Ok(self.0.iter().map(|ip| SocketAddr::new(*ip, port)).collect())
+            }
+        }
+
+        let server = sql::fakes::sql_server(sql::fakes::script(Vec::new())).await?;
+        let port = server.addr.port();
+        let browser = sql::fakes::sql_server_browser(6, "REPORTS", port).await?;
+        let exec = executor()?
+            .with_ssrf_policy(SsrfPolicy {
+                allowlist: AllowlistEntry::parse("127.0.0.0/8").into_iter().collect(),
+                ..SsrfPolicy::default()
+            })
+            .with_host_resolver(OneServer(vec![browser, server.addr.ip()]));
+        let connection = json!({
+            "databaseType": "Microsoft SQL Server",
+            "host": "sql01.example.com\\REPORTS",
+            "port": 1433,
+            "databaseName": "app",
+            "username": "monitor",
+            "password": "secret",
+            "query": "SELECT 1"
+        });
+        let query = json!({ "sqlMonitor": connection.clone() });
+        let answered = run_step(&exec, "SQL Query", query).await?;
+        assert_eq!(
+            (answered.is_online, answered.failure_cause.as_str()),
+            (Some(true), "")
+        );
+        let logins = || {
+            let said = server.statements();
+            said.iter()
+                .filter(|said| said.starts_with("<connect>"))
+                .count()
+        };
+        assert_eq!(logins(), 1);
+        run_step(&exec, "Database", json!({ "databaseMonitor": connection })).await?;
+        assert_eq!(logins(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn sql_and_database_monitors_pin_validated_ips_across_retries_blocking_dns_rebinding(
     ) -> TestResult {
         #[derive(Debug)]

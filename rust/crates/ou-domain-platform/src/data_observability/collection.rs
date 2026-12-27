@@ -21,7 +21,6 @@ use crate::data_observability::engines::bigquery::{
 };
 use crate::data_observability::engines::mongodb::read_mongo_uri;
 use crate::data_observability::engines::oracle::{read_oracle_connection, read_oracle_hosts};
-use crate::data_observability::engines::sql_server::parse_sql_server_connection_string;
 use crate::data_observability::metric_rows::MetricRowsWriter;
 use crate::data_observability::skipped_tables::read_skipped_tables;
 use crate::data_observability::storage_paths::{
@@ -43,6 +42,7 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::decrypt_with_rotation;
 use ou_data_source_reader::dataverse::read_dataverse_connection;
+use ou_data_source_reader::sql_server::SqlServerTarget;
 use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
 use ou_db_pg::PgService;
 use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
@@ -732,8 +732,11 @@ pub fn database_connection_hosts(
             Ok(hosts)
         }
         "sqlserver" => {
-            let parsed = parse_sql_server_connection_string(value).map_err(|e| e.into_message())?;
-            Ok(vec![parsed.host])
+            let target = SqlServerTarget::read(value)?;
+            match target.refusal() {
+                Some(refusal) => Err(refusal.to_string()),
+                None => Ok(vec![target.host]),
+            }
         }
         "oracle" => {
             let attrs = read_oracle_connection(value).map_err(|e| e.into_message())?;

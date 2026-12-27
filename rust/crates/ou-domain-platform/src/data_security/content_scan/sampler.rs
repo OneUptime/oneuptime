@@ -17,9 +17,7 @@ use super::model_files::recognize_fields_async;
 use super::setup::{ScanLimits, ScanSetup};
 use super::sql_server::SqlServerSession;
 use crate::data_observability::collection::ApprovedHosts;
-use crate::data_observability::table_health::{
-    connection_secrets, open_session, sanitize_error_message,
-};
+use crate::data_observability::table_health::open_session;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_data_classifier::content_fields::{
@@ -36,6 +34,7 @@ use ou_data_classifier::password_hashes::{
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN};
 use ou_data_classifier::FieldValue;
+use ou_data_source_reader::secrets::{connection_secrets, sanitize_error_message};
 use ou_database_agent::session::{Param, ReadOnlySession};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};

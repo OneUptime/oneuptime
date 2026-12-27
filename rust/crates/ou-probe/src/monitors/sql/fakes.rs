@@ -5,12 +5,12 @@
 use ou_tls::testing::{accept, SslContext};
 use parking_lot::Mutex;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 
 /// What a fake answers a statement with.
@@ -126,6 +126,32 @@ pub(crate) async fn mysql(script: Script) -> std::io::Result<FakeServer> {
 /// Starts a fake SQL Server answering with `script` (no encryption advertised).
 pub(crate) async fn sql_server(script: Script) -> std::io::Result<FakeServer> {
     sql_server_with_prelogin(TdsPreloginConfig::Plain(0x02), script).await
+}
+
+/// Starts the Browser of a server with one named `instance`, at an address of its own that ends
+/// with `last`: it says that the instance answers at `port`.
+pub(crate) async fn sql_server_browser(
+    last: u8,
+    instance: &str,
+    port: u16,
+) -> std::io::Result<IpAddr> {
+    // No two tests that run at once share an address, as there is one port for a Browser.
+    let process = std::process::id();
+    let address = IpAddr::from([127, (process >> 8) as u8 | 1, process as u8, last]);
+    let browser = UdpSocket::bind((address, 1434)).await?;
+    let instances = format!(
+        "ServerName;SQL01;InstanceName;{instance};IsClustered;No;Version;16.0.1000.6;tcp;{port};;"
+    );
+    let mut answer = vec![5];
+    answer.extend((instances.len() as u16).to_le_bytes());
+    answer.extend(instances.into_bytes());
+    tokio::spawn(async move {
+        let mut asked = [0; 16];
+        while let Ok((_, from)) = browser.recv_from(&mut asked).await {
+            let _ = browser.send_to(&answer, from).await;
+        }
+    });
+    Ok(address)
 }
 
 /// Starts a fake SQL Server with custom PRELOGIN encryption / TLS behavior.
@@ -825,6 +851,44 @@ fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
+fn utf16_text(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// Whom a LOGIN7 names and where to, with the token of one that signs in with a token. Its head
+/// holds the place and the length of each text.
+fn tds_login(login: &[u8]) -> String {
+    let number = |at: usize| {
+        let bytes = login.get(at..at + 2).unwrap_or(&[0, 0]);
+        usize::from(u16::from_le_bytes([bytes[0], bytes[1]]))
+    };
+    let text = |at: usize, bytes: usize| utf16_text(login.get(at..at + bytes).unwrap_or_default());
+    let named = |at: usize| text(number(at), 2 * number(at + 2));
+    let said = format!(
+        "user={} application={} server={} database={}",
+        named(40),
+        named(48),
+        named(52),
+        named(68)
+    );
+    if number(58) == 0 {
+        return said;
+    }
+    // The one extension of a login: its kind, its length, its options, the token's length, the
+    // token.
+    let extension = number(number(56));
+    format!(
+        "{said} token={}",
+        text(extension + 10, number(extension + 6))
+    )
+}
+
 fn b_varchar(text: &str) -> Vec<u8> {
     let mut out = vec![text.encode_utf16().count() as u8];
     out.extend(utf16(text));
@@ -951,7 +1015,7 @@ async fn serve_tds_session<S: AsyncRead + AsyncWrite + Unpin>(
     log: Arc<Mutex<Vec<String>>>,
 ) -> std::io::Result<()> {
     let login = tds_read(&mut socket).await?;
-    log.lock().push(format!("<connect> {} bytes", login.len()));
+    log.lock().push(format!("<connect> {}", tds_login(&login)));
     match script("<connect>") {
         Answer::Error(number, message) => {
             return tds_write(&mut socket, &tds_error(&number, &message)).await;
@@ -973,14 +1037,7 @@ async fn serve_tds_session<S: AsyncRead + AsyncWrite + Unpin>(
         // then the UTF-16 text.
         let payload = tds_read(&mut socket).await?;
         let headers = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
-        let text = payload.get(headers as usize..).unwrap_or_default();
-        let units = text
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes(*pair))
-            .collect::<Vec<_>>();
-        let statement = String::from_utf16_lossy(&units);
+        let statement = utf16_text(payload.get(headers as usize..).unwrap_or_default());
         log.lock().push(statement.clone());
         let reply = match script(&statement) {
             Answer::Rows(columns, rows) => tds_result_set(&columns, &rows),

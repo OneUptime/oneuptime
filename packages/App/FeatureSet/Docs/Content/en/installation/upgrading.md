@@ -699,6 +699,11 @@ master admin turned off ClickHouse's disk notification.
   the error names the setting to change.
   [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql)
   lists what each value does.
+- **From 18.8.0, Data Observability and Data Security do not sign in to SQL
+  Server with a Windows account.** A database whose connection string names one
+  (`User Id=DOMAIN\user` or `Authentication=NTLM`) is no longer read, and its
+  page says so. Give it a
+  [read-only SQL Server login](/docs/data-observability/connect#a-read-only-login-per-engine).
 - **From 18.8.0, the `oneuptime` CLI prints a date in JSON and YAML as an
   object, as the API sends it.** Up to 18.7 it was text. A record's
   `"createdAt": "2026-10-14T09:12:44.000Z"` is now

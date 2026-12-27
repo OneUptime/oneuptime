@@ -20,6 +20,7 @@ use crate::monitors::custom_code::js_number_to_string;
 use crate::unreadable::Unreadable;
 use chrono::{DateTime, Datelike, Utc};
 use ou_config::{js_json, TextRoom, TextTooLong};
+use ou_data_source_reader::sql_server::server_and_instance;
 use ou_http_kit::{connect_in_turn, most_telling};
 use serde_json::{Map, Value};
 use std::error::Error;
@@ -151,13 +152,20 @@ impl SqlConnectionConfig {
         }
     }
 
-    /// Bare hostname without surrounding IPv6 brackets, used for TLS SNI and certificate
+    /// The server that the host names and, on Microsoft SQL Server, the instance of it that a host
+    /// written as `server\instance` names, whose port the server says.
+    pub(crate) fn server_and_instance(&self) -> (&str, Option<&str>) {
+        match self.engine() {
+            Some(SqlDatabaseType::MicrosoftSqlServer) => server_and_instance(&self.host),
+            _ => (&self.host, None),
+        }
+    }
+
+    /// The server's name without surrounding IPv6 brackets, used for TLS SNI and certificate
     /// hostname verification when dialing a pinned IP address.
     pub(crate) fn tls_server_name(&self) -> &str {
-        self.host
-            .trim()
-            .trim_start_matches('[')
-            .trim_end_matches(']')
+        let (server, _) = self.server_and_instance();
+        server.trim().trim_start_matches('[').trim_end_matches(']')
     }
 
     /// The engine, if the probe runs the one the step names.
@@ -224,10 +232,11 @@ impl SqlConnectionConfig {
 
     /// A driver error's message without the connection's secrets.
     pub(crate) fn sanitize(&self, error: &DbError) -> String {
+        let (server, _) = self.server_and_instance();
         sanitize_error(
             &error.message,
             &self.password,
-            &[&self.host, &self.username, &self.database_name],
+            &[&self.host, server, &self.username, &self.database_name],
         )
     }
 }
@@ -510,24 +519,34 @@ impl DbError {
     }
 }
 
-/// Connects to the server for a driver: to one of the addresses that were checked, or of those its
-/// name has when none were. A failure is what the most telling of them said, in the words of the TS
-/// probe's sockets.
+/// The server's addresses: those that were checked, or those its name has when none were.
+async fn server_addresses(config: &SqlConnectionConfig) -> Result<Vec<IpAddr>, DbError> {
+    if let Some(checked) = config.pinned_ips.as_ref().filter(|ips| !ips.is_empty()) {
+        return Ok(checked.clone());
+    }
+    let server = config.tls_server_name();
+    let found = lookup_host((server, 0))
+        .await
+        .map_err(|error| socket_error(&error, server, 0))?;
+    Ok(found.map(|address| address.ip()).collect())
+}
+
+/// Connects to the server for a driver, at one of its addresses. A failure is what the most telling
+/// of them said, in the words of the TS probe's sockets.
 async fn connect_tcp(config: &SqlConnectionConfig, port: u16) -> Result<TcpStream, DbError> {
-    let host = config.tls_server_name();
-    let checked = config.pinned_ips.as_deref().filter(|ips| !ips.is_empty());
-    let addresses: Vec<SocketAddr> = match checked {
-        Some(ips) => ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect(),
-        None => lookup_host((host, port))
-            .await
-            .map_err(|error| socket_error(&error, host, port))?
-            .collect(),
-    };
+    let addresses: Vec<SocketAddr> = server_addresses(config)
+        .await?
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect();
     connect_in_turn(&addresses, None)
         .await
         .map_err(|unreached| match most_telling(unreached) {
             Some(one) => socket_error(&one.error, &one.address.ip().to_string(), port),
-            None => DbError::new(format!("getaddrinfo ENOTFOUND {host}")),
+            None => DbError::new(format!(
+                "getaddrinfo ENOTFOUND {}",
+                config.tls_server_name()
+            )),
         })
 }
 
@@ -805,6 +824,38 @@ mod tests {
         let rows = counted.into_rows();
         assert_eq!(rows.first(), Some(&row()));
         assert!(rows.iter().skip(1).all(|row| *row == JsRow::default()));
+    }
+
+    #[test]
+    fn a_host_names_an_instance_on_sql_server_alone() {
+        let config = |engine: &str, host: &str| {
+            SqlConnectionConfig::from_json(
+                &json!({ "databaseType": engine, "host": host, "password": "hidden" }),
+                DEFAULT_STATEMENT_TIMEOUT_MS,
+            )
+        };
+        let named = config("Microsoft SQL Server", "sql01.example.com\\REPORTS");
+        assert_eq!(
+            named.server_and_instance(),
+            ("sql01.example.com", Some("REPORTS"))
+        );
+        assert_eq!(named.tls_server_name(), "sql01.example.com");
+        // No message says the server's name, with the instance or without it.
+        let said = DbError::new(
+            "Failed to connect to sql01.example.com\\REPORTS - Port for REPORTS not found in sql01.example.com",
+        );
+        assert_eq!(
+            named.sanitize(&said),
+            "Failed to connect to *** - Port for REPORTS not found in ***"
+        );
+        let whole = config("Microsoft SQL Server", "[2001:db8::1]");
+        assert_eq!(whole.server_and_instance(), ("[2001:db8::1]", None));
+        assert_eq!(whole.tls_server_name(), "2001:db8::1");
+        let other = config("MySQL", "db.example.com\\REPORTS");
+        assert_eq!(
+            other.server_and_instance(),
+            ("db.example.com\\REPORTS", None)
+        );
     }
 
     #[test]

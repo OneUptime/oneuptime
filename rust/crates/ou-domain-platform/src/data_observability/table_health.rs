@@ -28,7 +28,6 @@ use crate::data_observability::engines::databricks::read_databricks_connection;
 use crate::data_observability::engines::http::DataCheckRestarts;
 use crate::data_observability::engines::mongodb::read_mongo_uri;
 use crate::data_observability::engines::oracle::read_oracle_connection;
-use crate::data_observability::engines::sql_server::parse_sql_server_connection_string;
 use crate::data_observability::engines::{
     open_engine_catalog, CatalogSession, RawColumn, RawTable, UnwatchedTable,
 };
@@ -38,7 +37,9 @@ use crate::data_observability::skipped_tables::SkippedTables;
 use crate::data_observability::spend_ingest::CollectedJobSpend;
 use chrono::{DateTime, Utc};
 use ou_data_source_reader::dataverse::{get_dataverse_organization, read_dataverse_connection};
+use ou_data_source_reader::secrets::{connection_secrets, sanitize_error_message};
 use ou_data_source_reader::snowflake::{get_snowflake_host, read_snowflake_connection};
+use ou_data_source_reader::sql_server::SqlServerTarget;
 use ou_database_agent::catalog::{
     is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
 };
@@ -298,161 +299,11 @@ impl TableHealthCollectOptions {
     }
 }
 
-/// `getConnectionSecrets`: the whole string, its password (as written and decoded) and its
-/// `user:password`, and every `Password=`, `Pwd=`, `ClientSecret=` and `Secret=` value - to take
-/// out of error messages. Longest first; none shorter than three characters.
-pub fn connection_secrets(connection_string: &str) -> Vec<String> {
-    let mut secrets: Vec<String> = vec![connection_string.to_string()];
-    let mut add = |secret: String| {
-        if !secrets.contains(&secret) {
-            secrets.push(secret);
-        }
-    };
-    let normalized = {
-        let lower = connection_string.to_ascii_lowercase();
-        [
-            "jdbc:mssql://",
-            "jdbc:sqlserver://",
-            "mssql://",
-            "sqlserver://",
-        ]
-        .iter()
-        .find(|scheme| lower.starts_with(*scheme))
-        .map_or_else(
-            || connection_string.to_string(),
-            |scheme| format!("mssql://{}", &connection_string[scheme.len()..]),
-        )
-    };
-    match url::Url::parse(&normalized) {
-        Ok(parsed) => {
-            if let Some(password) = parsed.password().filter(|p| !p.is_empty()) {
-                add(password.to_string());
-                add(percent_decode(password).unwrap_or_else(|| password.to_string()));
-                add(format!("{}:{password}", parsed.username()));
-            }
-        }
-        Err(_) => {
-            // A URL's user and password, read by hand: scheme://user:password@...
-            if let Some((user, password)) = url_user_info(connection_string) {
-                if !password.is_empty() {
-                    add(password.to_string());
-                    add(format!("{user}:{password}"));
-                    if let Some(decoded) = percent_decode(password) {
-                        add(decoded);
-                    }
-                }
-            }
-        }
-    }
-    for pair in connection_string.split(';') {
-        let Some((key, value)) = pair.split_once('=') else {
-            continue;
-        };
-        let key = key.trim().to_lowercase();
-        if matches!(key.as_str(), "password" | "pwd" | "clientsecret" | "secret") {
-            let value = value.trim();
-            let unquoted = ['"', '\'']
-                .iter()
-                .find_map(|quote| {
-                    value
-                        .strip_prefix(*quote)
-                        .and_then(|rest| rest.strip_suffix(*quote))
-                })
-                .unwrap_or(value);
-            add(unquoted.to_string());
-        }
-    }
-    // A JSON connection (Snowflake, BigQuery, Databricks) or a BI tool's credentials: each value
-    // of a key that names a secret.
-    if ou_database_agent::js::js_trim(connection_string).starts_with('{') {
-        if let Ok(value) = serde_json::from_str::<Value>(connection_string) {
-            add_json_secrets(&value, &mut add, 0);
-        }
-    }
-    secrets.retain(|secret| secret.encode_utf16().count() >= 3);
-    // Longest first, the order kept among equals.
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.encode_utf16().count()));
-    secrets
-}
-
-/// `SECRET_KEY`: a key whose value is a credential - a password, a token, a key, a secret
-/// (`/pass|pwd|secret|token|key|credential/i`).
-fn is_secret_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    ["pass", "pwd", "secret", "token", "key", "credential"]
-        .iter()
-        .any(|word| key.contains(word))
-}
-
-/// `addJsonSecrets`: each string whose key names a credential, as written and as JSON writes it
-/// inside its quotes, at most four objects deep.
-fn add_json_secrets(value: &Value, add: &mut dyn FnMut(String), depth: usize) {
-    if depth > 3 {
-        return;
-    }
-    let entries: Vec<(String, &Value)> = match value {
-        Value::Object(fields) => fields
-            .iter()
-            .map(|(key, item)| (key.clone(), item))
-            .collect(),
-        Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .map(|(at, item)| (at.to_string(), item))
-            .collect(),
-        _ => return,
-    };
-    for (key, item) in entries {
-        match item {
-            Value::String(text) if is_secret_key(&key) => {
-                add(text.clone());
-                let quoted = serde_json::to_string(text).unwrap_or_default();
-                if let Some(inside) = quoted.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
-                    add(inside.to_string());
-                }
-            }
-            Value::Object(_) | Value::Array(_) => add_json_secrets(item, add, depth + 1),
-            _ => {}
-        }
-    }
-}
-
 fn percent_decode(text: &str) -> Option<String> {
     percent_encoding::percent_decode_str(text)
         .decode_utf8()
         .ok()
         .map(|decoded| decoded.into_owned())
-}
-
-/// `^[a-z][a-z0-9+.-]*://([^:@/]*):([^@/]*)@`, case-insensitive.
-fn url_user_info(value: &str) -> Option<(&str, &str)> {
-    let (scheme, rest) = value.split_once("://")?;
-    let mut chars = scheme.chars();
-    if !chars.next()?.is_ascii_alphabetic()
-        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
-    {
-        return None;
-    }
-    let at = rest.find('@')?;
-    let info = &rest[..at];
-    if info.contains('/') {
-        return None;
-    }
-    let (user, password) = info.split_once(':')?;
-    if user.contains(':') || user.contains('@') || password.contains('@') {
-        return None;
-    }
-    Some((user, password))
-}
-
-/// `sanitizeErrorMessage`: every secret out, the first line, 300 characters at most.
-pub fn sanitize_error_message(message: &str, secrets: &[String]) -> String {
-    let mut text = message.to_string();
-    for secret in secrets {
-        text = text.replace(secret.as_str(), "****");
-    }
-    let first_line = text.split('\n').next().unwrap_or_default();
-    ou_database_agent::js::utf16_prefix(first_line, 300).to_string()
 }
 
 const MAX_TARGET_NAME_LENGTH: usize = 240;
@@ -573,12 +424,11 @@ pub fn read_connection_target(engine: &str, connection_string: &str) -> Option<T
             });
         }
         "sqlserver" => {
-            let parsed = parse_sql_server_connection_string(value).ok()?;
-            let host_base = parsed.host.split('\\').next().unwrap_or(&parsed.host);
+            let target = SqlServerTarget::read(value).ok()?;
             return Some(TableHealthTarget {
-                database_name: read_target_name(parsed.database.as_deref()),
-                host: read_target_name(Some(host_base)),
-                port: Some(parsed.port).filter(|&p| p > 0),
+                database_name: read_target_name(target.database.as_deref()),
+                host: read_target_name(Some(&target.host)),
+                port: target.port(),
             });
         }
         _ => {}
@@ -1357,27 +1207,6 @@ mod tests {
     }
 
     #[test]
-    fn secrets_are_taken_out_of_errors() {
-        let secrets = connection_secrets("postgres://reader:s3cr%3Et@db.internal:5432/shop");
-        assert!(secrets.contains(&"s3cr%3Et".to_string()));
-        assert!(secrets.contains(&"s3cr>t".to_string()));
-        assert_eq!(
-            sanitize_error_message("password authentication failed for s3cr>t\nmore", &secrets),
-            "password authentication failed for ****"
-        );
-        let json = connection_secrets(
-            r#"{"account": "acme", "auth": {"privateKey": "-----BEGIN\nKEY", "user": "reader"}, "clientSecret": "s3cr3t"}"#,
-        );
-        assert!(json.contains(&"-----BEGIN\nKEY".to_string()));
-        assert!(json.contains(&r"-----BEGIN\nKEY".to_string()));
-        assert!(json.contains(&"s3cr3t".to_string()));
-        assert!(!json.contains(&"reader".to_string()));
-        assert!(!json.contains(&"acme".to_string()));
-        let ado = connection_secrets("Server=x;User Id=a;Password='p@ss;word'");
-        assert!(ado.iter().any(|s| s == "'p@ss"), "{ado:?}");
-    }
-
-    #[test]
     fn the_target_names_the_database_never_a_login() {
         assert_eq!(
             read_connection_target(
@@ -2088,11 +1917,7 @@ mod tests {
             Some("shop".into())
         );
 
-        // 3. connection_secrets non-URL userinfo, JSON depth > 3, and short secrets.
-        let s1 = connection_secrets("custom://user:p%20w@host/db");
-        assert!(s1.contains(&"p w".to_string()));
-        let s2 = connection_secrets(r#"{"a":[{"b":[{"c":{"deepSecret":"ignored"}}]}]}"#);
-        assert!(!s2.contains(&"ignored".to_string()));
+        // 3. An engine that has no session.
         assert!(open_session("unknown_eng", "x", &ApprovedHosts::default())
             .await
             .is_err());
@@ -2355,15 +2180,7 @@ mod tests {
         .await;
         assert_eq!(ch_checks.ok().map(|r| r.len()), Some(1));
 
-        // 7. Extra helpers: jdbc:sqlserver secret, url_user_info edge cases,
-        //    collect_table_health & read_check_values fast refusal paths.
-        let jdbc_sec = connection_secrets("jdbc:sqlserver://u:myPass@h/d");
-        assert!(jdbc_sec.iter().any(|s| s == "myPass"));
-        assert!(url_user_info("1bad://u:p@h").is_none());
-        assert!(url_user_info("http://u/slash:p@h").is_none());
-        assert_eq!(url_user_info("http://u:p@extra@h"), Some(("u", "p")));
-        let fallback_sec = connection_secrets("postgres://u:my%20pass@extra@[bad]/db");
-        assert!(fallback_sec.iter().any(|s| s == "my pass"));
+        // 7. collect_table_health & read_check_values fast refusal paths.
         assert!(collect_table_health(
             "unknown_db",
             "postgres://u:secret@h/d",

@@ -1,7 +1,11 @@
 //! Read-only SQL database sampler for Data Security (`DatabaseSampler.ts`).
 
 use super::*;
-use ou_http_kit::{AnswerSize, CountedAnswers};
+use crate::data_observability::open_sql_server;
+use ou_data_source_reader::sql_server::{SqlServerClient, SqlServerTarget};
+use std::net::IpAddr;
+use tiberius::{ColumnData, Query as TdsQuery};
+use tokio::net::lookup_host;
 
 // ============================================================================
 // SQL Database Sampler (`DatabaseSampler.ts`)
@@ -86,11 +90,15 @@ fn is_in_unread(field: &str, unread: &[&TableToSample], excluded: &HashSet<Strin
 pub(super) enum SqlSamplerSession {
     Postgres(PgConnection),
     Mysql(MySqlConnection),
-    SqlServer(Box<TdsClient<tokio_util::compat::Compat<CountedAnswers<TcpStream>>>>),
+    SqlServer(Box<SqlServerClient>),
 }
 
 impl SqlSamplerSession {
-    async fn open(engine: &str, connection_string: &str) -> Result<Self, String> {
+    async fn open(
+        engine: &str,
+        connection_string: &str,
+        trusted_cas: &TrustedCas,
+    ) -> Result<Self, String> {
         match engine {
             "postgresql" => {
                 let options = postgres_options(connection_string)
@@ -162,47 +170,15 @@ impl SqlSamplerSession {
                 Ok(Self::Mysql(conn))
             }
             "sqlserver" => {
-                let parsed = parse_sql_server_connection(connection_string)?;
-                let host_only = parsed.server.split('\\').next().unwrap_or(&parsed.server);
-                let mut cfg = TdsConfig::new();
-                cfg.host(host_only);
-                cfg.port(parsed.port);
-                if let Some(ref db) = parsed.database {
-                    if !db.is_empty() {
-                        cfg.database(db);
-                    }
-                }
-                cfg.application_name(APPLICATION_NAME);
-                cfg.readonly(true);
-                cfg.authentication(AuthMethod::sql_server(
-                    parsed.user.as_deref().unwrap_or_default(),
-                    parsed.password.as_deref().unwrap_or_default(),
-                ));
-                if parsed.encrypt {
-                    cfg.encryption(EncryptionLevel::Required);
-                    if parsed.trust_server_certificate {
-                        cfg.trust_cert();
-                    }
-                } else {
-                    cfg.encryption(EncryptionLevel::NotSupported);
-                    cfg.trust_cert();
-                }
-                let client = tokio::time::timeout(CONNECT_TIMEOUT, async {
-                    let addresses: Vec<SocketAddr> = lookup_host((host_only, parsed.port))
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .collect();
-                    let tcp = connect_to_one_of(&addresses)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let _ = tcp.set_nodelay(true);
-                    let tcp = CountedAnswers::new(tcp, AnswerSize::of_an_answer());
-                    TdsClient::connect(cfg, tcp.compat_write())
-                        .await
-                        .map_err(|e| e.to_string())
-                })
-                .await
-                .map_err(|_| "Connecting to SQL Server timed out.".to_string())??;
+                let target = SqlServerTarget::read(connection_string)?;
+                let port = target.port().unwrap_or_default();
+                let addresses: Vec<IpAddr> = lookup_host((target.host.as_str(), port))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(|address| address.ip())
+                    .collect();
+                let client =
+                    open_sql_server(&target, &addresses, APPLICATION_NAME, trusted_cas).await?;
                 Ok(Self::SqlServer(Box::new(client)))
             }
             other => Err(format!("Data Security cannot sample {other} databases.")),
@@ -679,7 +655,7 @@ pub(super) fn mysql_text_col(row: &MySqlRow, index: usize) -> Option<String> {
 }
 
 pub(super) async fn tds_query(
-    client: &mut TdsClient<tokio_util::compat::Compat<CountedAnswers<TcpStream>>>,
+    client: &mut SqlServerClient,
     timeout: Duration,
     sql: &str,
     params: &[SqlParam],
@@ -740,162 +716,6 @@ pub(super) fn tds_col_i64(row: &tiberius::Row, index: usize) -> Option<i64> {
     }
 }
 
-pub(super) struct ParsedSqlServerConnection {
-    server: String,
-    port: u16,
-    user: Option<String>,
-    password: Option<String>,
-    database: Option<String>,
-    encrypt: bool,
-    trust_server_certificate: bool,
-}
-
-pub(super) fn parse_sql_server_connection(
-    connection_string: &str,
-) -> Result<ParsedSqlServerConnection, String> {
-    let trimmed = connection_string.trim();
-    if trimmed.is_empty() {
-        return Err("SQL Server connection string is empty.".to_string());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let stripped = [
-        "jdbc:sqlserver://",
-        "jdbc:mssql://",
-        "sqlserver://",
-        "mssql://",
-    ]
-    .iter()
-    .find(|p| lower.starts_with(*p))
-    .map(|p| &trimmed[p.len()..]);
-
-    if let Some(rest) = stripped {
-        let semicolon = rest.find(';');
-        let has_authority = rest.contains('@')
-            && semicolon.is_none_or(|semi| rest.find('@').is_some_and(|at| at < semi));
-        if !has_authority {
-            let host_part = semicolon.map_or(rest, |s| &rest[..s]);
-            let (server, port) = match host_part.rsplit_once(':') {
-                Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(1433)),
-                None => (host_part.to_string(), 1433),
-            };
-            let mut pairs = HashMap::new();
-            if let Some(semi) = semicolon {
-                for pair in rest[semi + 1..].split(';') {
-                    if let Some((k, v)) = pair.split_once('=') {
-                        pairs.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-                    }
-                }
-            }
-            return Ok(ParsedSqlServerConnection {
-                server,
-                port,
-                user: pairs.get("user").or_else(|| pairs.get("username")).cloned(),
-                password: pairs.get("password").cloned(),
-                database: pairs
-                    .get("databasename")
-                    .or_else(|| pairs.get("database"))
-                    .cloned(),
-                encrypt: pairs.get("encrypt").map(String::as_str) != Some("false"),
-                trust_server_certificate: pairs
-                    .get("trustservercertificate")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("true")),
-            });
-        }
-        let url = Url::parse(&format!("mssql://{rest}")).map_err(|e| e.to_string())?;
-        let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
-        let path_db = percent_decode(url.path().trim_start_matches('/')).unwrap_or_default();
-        let database = if !path_db.is_empty() {
-            Some(path_db)
-        } else {
-            params
-                .get("database")
-                .or_else(|| params.get("databaseName"))
-                .filter(|s| !s.is_empty())
-                .cloned()
-        };
-        return Ok(ParsedSqlServerConnection {
-            server: url.host_str().unwrap_or_default().to_string(),
-            port: url.port().unwrap_or(1433),
-            user: percent_decode(url.username()).filter(|s| !s.is_empty()),
-            password: url
-                .password()
-                .and_then(percent_decode)
-                .filter(|s| !s.is_empty()),
-            database,
-            encrypt: params.get("encrypt").map(String::as_str) != Some("false"),
-            trust_server_certificate: params
-                .get("trustServerCertificate")
-                .or_else(|| params.get("trustservercertificate"))
-                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
-        });
-    }
-
-    let mut pairs = HashMap::new();
-    for pair in trimmed.split(';') {
-        if let Some((k, v)) = pair.split_once('=') {
-            let value = v.trim();
-            let unquoted = ['"', '\'']
-                .iter()
-                .find_map(|q| value.strip_prefix(*q).and_then(|r| r.strip_suffix(*q)))
-                .unwrap_or(value);
-            pairs.insert(k.trim().to_ascii_lowercase(), unquoted.to_string());
-        }
-    }
-    let raw_server = pairs
-        .get("server")
-        .or_else(|| pairs.get("data source"))
-        .or_else(|| pairs.get("addr"))
-        .or_else(|| pairs.get("address"))
-        .cloned()
-        .ok_or_else(|| "SQL Server connection string is missing Server.".to_string())?;
-    let stripped_proto = raw_server
-        .strip_prefix("tcp:")
-        .or_else(|| raw_server.strip_prefix("TCP:"))
-        .unwrap_or(&raw_server);
-    let (server, port) = if let Some((h, p)) = stripped_proto.rsplit_once(',') {
-        (
-            h.trim().to_string(),
-            p.trim().parse::<u16>().unwrap_or(1433),
-        )
-    } else if let Some((h, p)) = stripped_proto.rsplit_once(':') {
-        (
-            h.trim().to_string(),
-            p.trim().parse::<u16>().unwrap_or(1433),
-        )
-    } else {
-        (stripped_proto.trim().to_string(), 1433)
-    };
-    Ok(ParsedSqlServerConnection {
-        server,
-        port,
-        user: pairs
-            .get("user id")
-            .or_else(|| pairs.get("uid"))
-            .or_else(|| pairs.get("user"))
-            .cloned(),
-        password: pairs.get("password").or_else(|| pairs.get("pwd")).cloned(),
-        database: pairs
-            .get("database")
-            .or_else(|| pairs.get("initial catalog"))
-            .cloned(),
-        encrypt: pairs
-            .get("encrypt")
-            .map(|v| {
-                !matches!(
-                    v.to_ascii_lowercase().as_str(),
-                    "false" | "no" | "0" | "off"
-                )
-            })
-            .unwrap_or(true),
-        trust_server_certificate: pairs
-            .get("trustservercertificate")
-            .or_else(|| pairs.get("trust server certificate"))
-            .is_some_and(|v| {
-                matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "1" | "on")
-            }),
-    })
-}
-
 pub(super) fn push_warning(warnings: &mut Vec<String>, message: String) {
     if warnings.len() < MAX_WARNINGS && !warnings.contains(&message) {
         warnings.push(message);
@@ -906,6 +726,7 @@ pub(super) async fn sample_database(
     engine: &str,
     connection_string: &str,
     options: &CompiledScanOptions,
+    trusted_cas: &TrustedCas,
 ) -> Result<ContentScanResult, String> {
     let secrets = connection_secrets(connection_string);
     let mut result = ContentScanResult::before_reading(options);
@@ -925,7 +746,7 @@ pub(super) async fn sample_database(
         return Ok(result);
     }
 
-    let mut session = SqlSamplerSession::open(engine, connection_string)
+    let mut session = SqlSamplerSession::open(engine, connection_string, trusted_cas)
         .await
         .map_err(|err| {
             format!(

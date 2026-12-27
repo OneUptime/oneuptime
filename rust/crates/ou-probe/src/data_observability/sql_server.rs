@@ -1,248 +1,44 @@
 //! SQL Server table-health collection (`tiberius`, read-only intent).
 
-use super::egress::resolve_and_pin_host;
+use super::egress::{resolve_and_pin_host, CollectCtx, GuardedHttpClient};
 use super::*;
-use ou_data_source_reader::sql_server::tiberius_row;
-use ou_http_kit::{connect_to_one_of, AnswerSize, CountedAnswers, SsrfPolicy};
-use std::net::SocketAddr;
+use ou_config::EnvSource;
+use ou_data_source_reader::entra::{hosts_of_the_machine, EntraClient};
+use ou_data_source_reader::sql_server::{
+    self, numbered_parameters, tiberius_row, SqlServerClient, SqlServerTarget,
+};
+use ou_http_kit::AllowlistEntry;
+use std::net::IpAddr;
+use std::sync::Arc;
+use tiberius::Query as TdsQuery;
 
-// ============================================================================
-// SQL Server (tiberius, read-only intent + LOCK_TIMEOUT + DEADLOCK_PRIORITY LOW)
-// ============================================================================
-
-/// Parsed SQL Server connection string (`parseSqlServerConnectionString` in `DatabaseSampler.ts`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedSqlServerConfig {
-    /// Host or `host\instance`.
-    pub server: String,
-    /// TCP port (default 1433).
-    pub port: u16,
-    /// SQL Server username.
-    pub user: Option<String>,
-    /// SQL Server password.
-    pub password: Option<String>,
-    /// Database name.
-    pub database: Option<String>,
-    /// Encrypt TLS connection (defaults to `true`).
-    pub encrypt: bool,
-    /// Trust server TLS certificate without chain verification (defaults to `false`).
-    pub trust_server_certificate: bool,
-}
-
-pub(super) fn strip_sql_server_scheme(trimmed: &str) -> Option<&str> {
-    let lower = trimmed.to_ascii_lowercase();
-    for prefix in [
-        "jdbc:sqlserver://",
-        "jdbc:mssql://",
-        "sqlserver://",
-        "mssql://",
-    ] {
-        if lower.starts_with(prefix) {
-            return Some(&trimmed[prefix.len()..]);
-        }
-    }
-    None
-}
-
-/// Parses SQL Server URL (`mssql://`/`sqlserver://`), JDBC (`jdbc:sqlserver://host:port;...`),
-/// or ADO.NET (`Server=host,port;Database=...;User Id=...;Password=...`) connection strings.
-pub fn parse_sql_server_connection_string(
-    connection_string: &str,
-) -> Result<ParsedSqlServerConfig, String> {
-    let trimmed = connection_string.trim();
-    if trimmed.is_empty() {
-        return Err("SQL Server connection string is empty.".to_string());
-    }
-
-    if let Some(rest) = strip_sql_server_scheme(trimmed) {
-        let semicolon = rest.find(';');
-        let has_authority = rest.contains('@')
-            && semicolon.is_none_or(|semi| rest.find('@').is_some_and(|at| at < semi));
-
-        if !has_authority {
-            // JDBC: host[:port][;key=value]...
-            let host_part = semicolon.map_or(rest, |semi| &rest[..semi]);
-            let (server, port) = if let Some(colon) = host_part.rfind(':') {
-                let port = host_part[colon + 1..].parse::<u16>().unwrap_or(1433);
-                (host_part[..colon].to_string(), port)
-            } else {
-                (host_part.to_string(), 1433)
-            };
-            let mut pairs = HashMap::new();
-            if let Some(semi) = semicolon {
-                for pair in rest[semi + 1..].split(';') {
-                    if let Some((k, v)) = pair.split_once('=') {
-                        pairs.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-                    }
-                }
-            }
-            return Ok(ParsedSqlServerConfig {
-                server,
-                port,
-                user: pairs.get("user").or_else(|| pairs.get("username")).cloned(),
-                password: pairs.get("password").cloned(),
-                database: pairs
-                    .get("databasename")
-                    .or_else(|| pairs.get("database"))
-                    .cloned(),
-                encrypt: pairs.get("encrypt").map(String::as_str) != Some("false"),
-                trust_server_certificate: pairs
-                    .get("trustservercertificate")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("true")),
-            });
-        }
-
-        let url = Url::parse(&format!("mssql://{rest}")).map_err(|e| e.to_string())?;
-        let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
-        let path_db = percent_decode(url.path().trim_start_matches('/')).unwrap_or_default();
-        let database = if !path_db.is_empty() {
-            Some(path_db)
-        } else {
-            params
-                .get("database")
-                .or_else(|| params.get("databaseName"))
-                .filter(|s| !s.is_empty())
-                .cloned()
-        };
-        let user = percent_decode(url.username()).filter(|s| !s.is_empty());
-        let password = url
-            .password()
-            .and_then(percent_decode)
-            .filter(|s| !s.is_empty());
-        return Ok(ParsedSqlServerConfig {
-            server: url.host_str().unwrap_or_default().to_string(),
-            port: url.port().unwrap_or(1433),
-            user,
-            password,
-            database,
-            encrypt: params.get("encrypt").map(String::as_str) != Some("false"),
-            trust_server_certificate: params
-                .get("trustServerCertificate")
-                .or_else(|| params.get("trustservercertificate"))
-                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
-        });
-    }
-
-    // ADO.NET key=value; pairs.
-    let mut pairs = HashMap::new();
-    for pair in trimmed.split(';') {
-        if let Some((k, v)) = pair.split_once('=') {
-            let value = v.trim();
-            let unquoted = ['"', '\'']
-                .iter()
-                .find_map(|q| value.strip_prefix(*q).and_then(|r| r.strip_suffix(*q)))
-                .unwrap_or(value);
-            pairs.insert(k.trim().to_ascii_lowercase(), unquoted.to_string());
-        }
-    }
-    let raw_server = pairs
-        .get("server")
-        .or_else(|| pairs.get("data source"))
-        .or_else(|| pairs.get("addr"))
-        .or_else(|| pairs.get("address"))
-        .cloned()
-        .ok_or_else(|| "SQL Server connection string is missing Server.".to_string())?;
-    let stripped_proto = raw_server
-        .strip_prefix("tcp:")
-        .or_else(|| raw_server.strip_prefix("TCP:"))
-        .unwrap_or(&raw_server);
-    let (server, port) = if let Some((h, p)) = stripped_proto.rsplit_once(',') {
-        (
-            h.trim().to_string(),
-            p.trim().parse::<u16>().unwrap_or(1433),
-        )
-    } else if let Some((h, p)) = stripped_proto.rsplit_once(':') {
-        (
-            h.trim().to_string(),
-            p.trim().parse::<u16>().unwrap_or(1433),
-        )
-    } else {
-        (stripped_proto.trim().to_string(), 1433)
-    };
-    let encrypt = pairs
-        .get("encrypt")
-        .map(|v| {
-            !matches!(
-                v.to_ascii_lowercase().as_str(),
-                "false" | "no" | "0" | "off"
-            )
-        })
-        .unwrap_or(true);
-    let trust_server_certificate = pairs
-        .get("trustservercertificate")
-        .or_else(|| pairs.get("trust server certificate"))
-        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "1" | "on"));
-
-    Ok(ParsedSqlServerConfig {
-        server,
-        port,
-        user: pairs
-            .get("user id")
-            .or_else(|| pairs.get("uid"))
-            .or_else(|| pairs.get("user"))
-            .cloned(),
-        password: pairs.get("password").or_else(|| pairs.get("pwd")).cloned(),
-        database: pairs
-            .get("database")
-            .or_else(|| pairs.get("initial catalog"))
-            .cloned(),
-        encrypt,
-        trust_server_certificate,
-    })
-}
-
-/// Rewrites Node `mssql` parameter names (`@p0`, `@p1`, ...) to tiberius positional parameters
-/// (`@P1`, `@P2`, ...) outside single-quoted string literals.
-pub(super) fn rewrite_mssql_params_to_tiberius(sql: &str, param_count: usize) -> String {
-    if param_count == 0 {
-        return sql.to_string();
-    }
-    let bytes = sql.as_bytes();
-    let mut out = String::with_capacity(sql.len());
-    let mut i = 0;
-    let mut in_single_quote = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\'' {
-            in_single_quote = !in_single_quote;
-            out.push('\'');
-            i += 1;
-            continue;
-        }
-        if !in_single_quote
-            && b == b'@'
-            && i + 2 < bytes.len()
-            && (bytes[i + 1] == b'p' || bytes[i + 1] == b'P')
-        {
-            let mut j = i + 2;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            let boundary =
-                j == bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_');
-            if j > i + 2 && boundary {
-                if let Ok(idx) = sql[i + 2..j].parse::<usize>() {
-                    if idx < param_count {
-                        out.push_str(&format!("@P{}", idx + 1));
-                        i = j;
-                        continue;
-                    }
-                }
-            }
-        }
-        let ch = sql[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
+/// Signs in to `target` at one of its `addresses`, as `application`: with what its connection
+/// string holds, or as the machine the probe runs on, since both are the probe's owner's.
+pub(crate) async fn open_sql_server(
+    target: &SqlServerTarget,
+    addresses: &[IpAddr],
+    application: &str,
+    trusted_cas: &TrustedCas,
+) -> Result<SqlServerClient, String> {
+    let env = EnvSource::from_os_pairs(std::env::vars_os());
+    let mut policy = default_data_observability_ssrf_policy();
+    let own_hosts = hosts_of_the_machine(&env);
+    policy.allowlist.extend(
+        own_hosts
+            .iter()
+            .filter_map(|host| AllowlistEntry::parse(host)),
+    );
+    let transport = GuardedHttpClient::new(trusted_cas, &policy, CONNECT_TIMEOUT);
+    let entra = EntraClient::new(Arc::new(transport)).as_this_machine(env);
+    sql_server::open(target, addresses, application, &entra).await
 }
 
 pub(super) async fn tiberius_run(
-    client: &mut TdsClient<tokio_util::compat::Compat<CountedAnswers<TcpStream>>>,
+    client: &mut SqlServerClient,
     sql: &str,
     params: &[Param],
 ) -> Result<Vec<Row>, String> {
-    let rewritten = rewrite_mssql_params_to_tiberius(sql, params.len());
+    let rewritten = numbered_parameters(sql, params.len());
     let prefixed = format!(
         "SET LOCK_TIMEOUT {}; SET DEADLOCK_PRIORITY LOW; {}",
         LOCK_TIMEOUT.as_millis(),
@@ -275,54 +71,14 @@ pub(super) fn read_sql_server_kind(cell: &Cell) -> Option<&'static str> {
 }
 
 pub(super) async fn collect_sql_server(
-    connection_string: &str,
-    work: &DataObservabilityProbeStoreWork,
-    secrets: &[String],
-    policy: &SsrfPolicy,
+    ctx: &CollectCtx<'_>,
 ) -> Result<TableHealthSnapshot, String> {
-    let parsed = parse_sql_server_connection_string(connection_string)?;
-    let host_only = parsed.server.split('\\').next().unwrap_or(&parsed.server);
-    let approved = resolve_and_pin_host(host_only, parsed.port, policy).await?;
-    let addresses: Vec<SocketAddr> = approved
-        .iter()
-        .map(|&address| SocketAddr::new(address, parsed.port))
-        .collect();
-    let mut cfg = TdsConfig::new();
-    cfg.host(host_only);
-    cfg.port(parsed.port);
-    if let Some(ref db) = parsed.database {
-        if !db.is_empty() {
-            cfg.database(db);
-        }
-    }
-    cfg.application_name(APPLICATION_NAME);
-    cfg.readonly(true);
-    cfg.authentication(AuthMethod::sql_server(
-        parsed.user.as_deref().unwrap_or_default(),
-        parsed.password.as_deref().unwrap_or_default(),
-    ));
-    if parsed.encrypt {
-        cfg.encryption(EncryptionLevel::Required);
-        if parsed.trust_server_certificate {
-            cfg.trust_cert();
-        }
-    } else {
-        cfg.encryption(EncryptionLevel::NotSupported);
-        cfg.trust_cert();
-    }
-
-    let mut client = tokio::time::timeout(CONNECT_TIMEOUT, async {
-        let tcp = connect_to_one_of(&addresses)
-            .await
-            .map_err(|e| e.to_string())?;
-        tcp.set_nodelay(true).ok();
-        let tcp = CountedAnswers::new(tcp, AnswerSize::of_an_answer());
-        TdsClient::connect(cfg, tcp.compat_write())
-            .await
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|_| "Connecting to SQL Server timed out.".to_string())??;
+    let (work, secrets) = (ctx.work, ctx.secrets);
+    let target = SqlServerTarget::read(ctx.connection_string)?;
+    let port = target.port().unwrap_or_default();
+    let addresses = resolve_and_pin_host(&target.host, port, ctx.policy).await?;
+    let mut client =
+        open_sql_server(&target, &addresses, APPLICATION_NAME, ctx.trusted_cas).await?;
 
     let collected_at = Utc::now();
     let max_tables_param = [Param::Int(
@@ -514,7 +270,7 @@ pub(super) async fn collect_sql_server(
     };
     Ok(finalize_snapshot(SnapshotInputs {
         engine: "sqlserver",
-        connection_string,
+        connection_string: ctx.connection_string,
         collected_at,
         catalog,
         lineage,
@@ -527,7 +283,7 @@ pub(super) async fn collect_sql_server(
 }
 
 async fn read_sql_server_lineage(
-    client: &mut TdsClient<tokio_util::compat::Compat<CountedAnswers<TcpStream>>>,
+    client: &mut SqlServerClient,
     work: &DataObservabilityProbeStoreWork,
 ) -> Option<LineageRead> {
     if work.query_history_lookback_in_seconds == 0 {
@@ -572,7 +328,7 @@ async fn read_sql_server_lineage(
 }
 
 async fn run_sql_server_checks_and_freshness(
-    client: &mut TdsClient<tokio_util::compat::Compat<CountedAnswers<TcpStream>>>,
+    client: &mut SqlServerClient,
     work: &DataObservabilityProbeStoreWork,
     secrets: &[String],
     collected_at: DateTime<Utc>,
@@ -694,4 +450,109 @@ async fn run_sql_server_checks_and_freshness(
 
     let reported_checks = (!work.checks.is_empty() && !waits).then_some(check_results);
     (extra_warnings, reported_checks, freshness_ages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monitors::sql::fakes::{self, script, FakeServer, TdsPreloginConfig};
+    use ou_security_connectors::testing::{answer, field_of, FakeApi};
+    use ou_tls::testing::{Certificate, TestError, Wanted, ECDHE_CBC};
+    use serde_json::json;
+
+    type TestResult = Result<(), TestError>;
+
+    fn first_login(database: &FakeServer) -> Option<String> {
+        database.statements().first().cloned()
+    }
+
+    #[tokio::test]
+    async fn a_named_instance_is_read_at_the_port_its_server_names() -> TestResult {
+        let database = fakes::sql_server(script(vec![])).await?;
+        let browser = fakes::sql_server_browser(3, "REPORTS", database.addr.port()).await?;
+        let addresses = [browser, database.addr.ip()];
+        let trusted = TrustedCas::default();
+        let settings = "Database=shop;User Id=reader;Password=x;Encrypt=no";
+        let target = SqlServerTarget::read(&format!("Server=db.example.com\\REPORTS;{settings}"))?;
+        let mut client = open_sql_server(&target, &addresses, "app", &trusted).await?;
+        tiberius_run(&mut client, "SELECT 1", &[]).await?;
+        assert_eq!(
+            first_login(&database).as_deref(),
+            Some("<connect> user=reader application=app server=db.example.com database=shop")
+        );
+
+        let target = SqlServerTarget::read(&format!("Server=db.example.com\\OTHER;{settings}"))?;
+        let unknown = open_sql_server(&target, &addresses, "app", &trusted).await;
+        assert_eq!(
+            unknown.err().as_deref(),
+            Some("Port for OTHER not found in db.example.com")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_token_of_microsoft_entra_id_goes_over_tls_alone() -> TestResult {
+        let own = Certificate::self_signed(Wanted::default())?;
+        let speaking = TdsPreloginConfig::Tls(ECDHE_CBC.server(&own, None)?);
+        let database = fakes::sql_server_with_prelogin(speaking, script(vec![])).await?;
+        let api = FakeApi::new(|_, _| Ok(answer(200, &json!({"access_token": "abc"}))));
+        let entra = EntraClient::new(api.clone());
+        let named = |database: &FakeServer, settings: &str| {
+            SqlServerTarget::read(&format!(
+                "Server=db.example.com,{};Authentication=ActiveDirectoryServicePrincipal;Client Id=app;Client Secret=s3cret;Tenant Id=tenant;{settings}",
+                database.addr.port()
+            ))
+        };
+
+        let trusting = named(&database, "Encrypt=no;TrustServerCertificate=yes")?;
+        sql_server::open(&trusting, &[database.addr.ip()], "app", &entra).await?;
+        assert_eq!(
+            first_login(&database).as_deref(),
+            Some("<connect> user= application=app server=db.example.com database= token=abc")
+        );
+        let asked = &api.requests()[0];
+        assert_eq!(
+            asked.url,
+            "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
+        );
+        assert_eq!(
+            field_of(asked, "scope").as_deref(),
+            Some("https://database.windows.net/.default")
+        );
+
+        // A server that nobody vouches for, and one that speaks no TLS, see no token.
+        database.received.lock().clear();
+        let checking = named(&database, "")?;
+        let unproven = sql_server::open(&checking, &[database.addr.ip()], "app", &entra).await;
+        assert!(unproven.is_err());
+        let plain = fakes::sql_server(script(vec![])).await?;
+        let target = named(&plain, "Encrypt=no;TrustServerCertificate=yes")?;
+        let unencrypted = sql_server::open(&target, &[plain.addr.ip()], "app", &entra).await;
+        assert!(unencrypted.is_err());
+        assert_eq!((first_login(&database), first_login(&plain)), (None, None));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_login_that_is_not_taken_connects_to_nothing() -> TestResult {
+        let database = fakes::sql_server(script(vec![])).await?;
+        for (settings, why) in [
+            ("Password=x", "The connection string names no user."),
+            (
+                "User Id=CORP\\ann;Password=x",
+                "OneUptime does not sign in to SQL Server with a Windows account and its password. Use a SQL Server login, or Microsoft Entra ID.",
+            ),
+        ] {
+            let target = SqlServerTarget::read(&format!(
+                "Server=db.example.com,{};{settings}",
+                database.addr.port()
+            ))?;
+            let addresses = [database.addr.ip()];
+            let refused =
+                open_sql_server(&target, &addresses, "app", &TrustedCas::default()).await;
+            assert_eq!(refused.err().as_deref(), Some(why));
+        }
+        assert_eq!(first_login(&database), None);
+        Ok(())
+    }
 }

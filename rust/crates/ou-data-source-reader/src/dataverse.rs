@@ -14,16 +14,17 @@
 //! - data checks lazily over the read-only TDS SQL endpoint (port 1433, falling back to 5558)
 //!   with Entra ID bearer token authentication and inlined `N'...'` parameters.
 
+use crate::entra::{EntraCredential, EntraToken, PUBLIC_AUTHORITY};
 use crate::http::{
-    as_sentence, describe_failed_answer, first_line_of, read_body_text, redact_answer,
-    retry_after_seconds, with_attempts, DataSourceHttpRetry, EngineError, EngineErrorInner,
-    FailedAnswer, HttpRetryVerdict, MAX_PROVIDER_MESSAGE_LENGTH,
+    as_sentence, classify_answer, describe_failed_answer, message_of, read_body_text,
+    retry_after_seconds, DataSourceHttpRetry, EngineError, EngineErrorInner, FailedAnswer,
+    MAY_PASS,
 };
 use chrono::{DateTime, Utc};
 use http::Method;
 use ou_config::js;
 use ou_database_agent::js::{is_js_uuid, js_number};
-use ou_security_connectors::transport::{ConnectorTransport, HttpBody, HttpRequest, HttpResponse};
+use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -78,8 +79,6 @@ const DATAVERSE_CORE_TABLES: [&str; 14] = [
     "task",
     "annotation",
 ];
-
-const RETRYABLE_STATUS_CODES: [u16; 6] = [408, 429, 500, 502, 503, 504];
 
 /// `encodeURIComponent` ASCII set.
 const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -229,7 +228,7 @@ fn get_dataverse_authority(host: &str) -> Option<&'static str> {
             && digits.bytes().all(|b| b.is_ascii_digit())
             && is_organization_label(org)
         {
-            return Some("login.microsoftonline.com");
+            return Some(PUBLIC_AUTHORITY);
         }
         return None;
     }
@@ -681,43 +680,6 @@ fn get_table_named_by_dataverse_error<'a>(
     matched
 }
 
-/// Classifies a Dataverse HTTP response for retry (`classifyDataverseAnswer`).
-fn classify_dataverse_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
-    if response.status == 429 {
-        return Some(HttpRetryVerdict::throttled());
-    }
-    if RETRYABLE_STATUS_CODES.contains(&response.status) {
-        return Some(HttpRetryVerdict::unavailable());
-    }
-    None
-}
-
-fn dataverse_message_of(response: &HttpResponse) -> String {
-    let parsed: Option<Value> = serde_json::from_str(&response.body_text).ok();
-    let body = parsed.as_ref().and_then(Value::as_object);
-    let err_obj = body.and_then(|b| b.get("error")).and_then(Value::as_object);
-    let raw = err_obj
-        .and_then(|e| e.get("message"))
-        .and_then(Value::as_str)
-        .or_else(|| {
-            body.and_then(|b| b.get("error_description"))
-                .and_then(Value::as_str)
-        })
-        .or_else(|| body.and_then(|b| b.get("message")).and_then(Value::as_str))
-        .or_else(|| body.and_then(|b| b.get("error")).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if parsed.is_none() {
-                read_body_text(&response.body_text)
-            } else {
-                String::new()
-            }
-        });
-    first_line_of(&raw)
-}
-
 fn dataverse_error_code_of(response: &HttpResponse) -> Option<String> {
     let parsed: Value = serde_json::from_str(&response.body_text).ok()?;
     let code = parsed
@@ -797,12 +759,6 @@ fn logical_name_filter(names: &[String]) -> String {
         .join(" or ")
 }
 
-#[derive(Clone)]
-struct CachedToken {
-    value: String,
-    expires_at_ms: i64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IsolateMode {
     OneByOne,
@@ -814,7 +770,7 @@ struct DataverseApi {
     connection: DataverseConnection,
     retry: DataSourceHttpRetry,
     tenant_id: Option<String>,
-    access_token: Option<CachedToken>,
+    access_token: Option<EntraToken>,
 }
 
 impl DataverseApi {
@@ -822,7 +778,7 @@ impl DataverseApi {
         let tenant_id = connection.tenant_id.clone();
         Self {
             connection,
-            retry: DataSourceHttpRetry::new(transport, classify_dataverse_answer, "Dataverse"),
+            retry: DataSourceHttpRetry::new(transport, classify_answer, "Dataverse"),
             tenant_id,
             access_token: None,
         }
@@ -868,7 +824,7 @@ impl DataverseApi {
         let status_code = response.status;
         let error_code = dataverse_error_code_of(response);
         let request_id = dataverse_request_id_of(response);
-        let msg = dataverse_message_of(response);
+        let msg = message_of(response);
         let secrets = self.secrets();
         let (message, reason) = describe_failed_answer(&FailedAnswer {
             provider: "Dataverse",
@@ -927,7 +883,7 @@ impl DataverseApi {
             self.tenant_id = Some(tenant.clone());
             return Ok(tenant);
         }
-        if RETRYABLE_STATUS_CODES.contains(&exchange.response.status) {
+        if MAY_PASS.contains(&exchange.response.status) {
             return Err(self.failure(
                 &exchange.response,
                 "asking which tenant the environment is in",
@@ -951,76 +907,17 @@ impl DataverseApi {
             EngineError::plain("The Dataverse connection needs a valid Dataverse environment URL.")
         })?;
         let tenant_id = self.get_tenant_id().await?;
-        let token_url = format!(
-            "https://{authority}/{}/oauth2/v2.0/token",
-            utf8_percent_encode(&tenant_id, URI_COMPONENT)
+        let credential = EntraCredential::app(
+            &tenant_id,
+            &self.connection.client_id,
+            &self.connection.client_secret,
         );
-        let client_id = self.connection.client_id.clone();
-        let client_secret = self.connection.client_secret.clone();
         let scope = format!("{}/.default", self.environment_url());
-
-        let exchange = self
-            .retry
-            .exchange(true, false, |_| {
-                let token_url = token_url.clone();
-                let client_id = client_id.clone();
-                let client_secret = client_secret.clone();
-                let scope = scope.clone();
-                async move {
-                    let mut req =
-                        HttpRequest::new(Method::POST, token_url, DATAVERSE_REQUEST_TIMEOUT)
-                            .header("Accept", "application/json");
-                    req.body = Some(HttpBody::Form(vec![
-                        ("grant_type".to_string(), "client_credentials".to_string()),
-                        ("client_id".to_string(), client_id),
-                        ("client_secret".to_string(), client_secret),
-                        ("scope".to_string(), scope),
-                    ]));
-                    Ok(req)
-                }
-            })
+        let token = credential
+            .token_through(&mut self.retry, authority, &scope)
             .await?;
-
-        let parsed: Value =
-            serde_json::from_str(&exchange.response.body_text).unwrap_or(Value::Null);
-        let token = read_text_bounded(parsed.get("access_token"), 20_000);
-        if exchange.response.status >= 400 || token.is_empty() {
-            let raw_msg = dataverse_message_of(&exchange.response);
-            let fallback = if raw_msg.is_empty() {
-                "no token was given".to_string()
-            } else {
-                raw_msg
-            };
-            let redacted = redact_answer(&fallback, &self.secrets());
-            let clamped = js::substring(&redacted, MAX_PROVIDER_MESSAGE_LENGTH);
-            let is_outage = RETRYABLE_STATUS_CODES.contains(&exchange.response.status);
-            let verb = if is_outage {
-                "could not sign the app in"
-            } else {
-                "refused the app"
-            };
-            return Err(EngineError::plain(with_attempts(
-                &format!(
-                    "Microsoft Entra ID {verb} ({}): {}",
-                    exchange.response.status,
-                    as_sentence(&clamped)
-                ),
-                exchange.attempts,
-            )));
-        }
-        let lifetime = parsed
-            .get("expires_in")
-            .and_then(|v| {
-                v.as_i64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-            })
-            .filter(|&n| n > 0)
-            .unwrap_or(3600);
-        self.access_token = Some(CachedToken {
-            value: token.clone(),
-            expires_at_ms: Utc::now().timestamp_millis() + lifetime * 1000,
-        });
-        Ok(token)
+        self.access_token = Some(token.clone());
+        Ok(token.value)
     }
 
     fn is_own_page(&self, link: &str) -> bool {
@@ -1809,8 +1706,8 @@ mod tests {
             extract_tenant_from_challenge(&format!("Bearer authorization_uri=\"https://login.microsoftonline.com/{guid}/oauth2/authorize\"")).as_deref(),
             Some(guid)
         );
-        assert!(classify_dataverse_answer(&answer(429, &json!({}))).is_some());
-        assert!(classify_dataverse_answer(&answer(503, &json!({}))).is_some());
+        assert!(classify_answer(&answer(429, &json!({}))).is_some());
+        assert!(classify_answer(&answer(503, &json!({}))).is_some());
 
         assert_eq!(
             read_dataverse_column_type(&json!({"AttributeTypeName":{"Value":"StringType"}})),
