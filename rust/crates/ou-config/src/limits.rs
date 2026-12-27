@@ -95,6 +95,8 @@ fn narrowed(
 /// projects (`ALLOWED_*_IN_FREE_PLAN`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FreePlanLimits {
+    /// `ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`: active monitors (default 10).
+    pub active_monitors: u64,
     /// `ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN`: status pages (default 1).
     pub status_pages: u64,
     /// `ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN`: subscribers of its status
@@ -106,6 +108,7 @@ impl Default for FreePlanLimits {
     /// Node's defaults.
     fn default() -> Self {
         Self {
+            active_monitors: 10,
             status_pages: 1,
             subscribers: 100,
         }
@@ -123,6 +126,7 @@ impl FreePlanLimits {
             u64::try_from(env.parse_int(key, fallback, Some(0), None, warnings)).unwrap_or(default)
         };
         Self {
+            active_monitors: crate::free_plan_active_monitor_limit(env, warnings),
             status_pages: read(
                 "ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN",
                 defaults.status_pages,
@@ -217,17 +221,20 @@ mod tests {
         assert_eq!(
             FreePlanLimits::default(),
             FreePlanLimits {
+                active_monitors: 10,
                 status_pages: 1,
                 subscribers: 100
             }
         );
         assert_eq!(
             read(&[
+                ("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "25"),
                 ("ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN", "3"),
                 ("ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN", "0"),
             ]),
             (
                 FreePlanLimits {
+                    active_monitors: 25,
                     status_pages: 3,
                     subscribers: 0
                 },
@@ -236,10 +243,11 @@ mod tests {
         );
         assert_eq!(
             read(&[
+                ("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "ten"),
                 ("ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN", "-1"),
                 ("ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN", "many"),
             ]),
-            (FreePlanLimits::default(), 2)
+            (FreePlanLimits::default(), 3)
         );
     }
 }

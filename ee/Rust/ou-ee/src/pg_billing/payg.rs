@@ -219,6 +219,28 @@ impl PgPayAsYouGoService {
         use_cache: bool,
         now: DateTime<Utc>,
     ) -> Result<PaygVerdict, String> {
+        self.evaluate_verdict_with_policy(
+            project_id,
+            is_billing_enabled,
+            provider,
+            use_cache,
+            use_cache,
+            now,
+        )
+        .await
+    }
+
+    /// Evaluates the pay-as-you-go verdict with explicit `use_cache` and `allow_stale_denial`
+    /// semantics, matching Node's `PayAsYouGoBillingService.canUsePayAsYouGo`.
+    async fn evaluate_verdict_with_policy(
+        &self,
+        project_id: Uuid,
+        is_billing_enabled: bool,
+        provider: Option<&dyn BillingProvider>,
+        use_cache: bool,
+        allow_stale_denial: bool,
+        now: DateTime<Utc>,
+    ) -> Result<PaygVerdict, String> {
         if !is_billing_enabled {
             return Ok(PaygVerdict::PaidPlan);
         }
@@ -227,14 +249,16 @@ impl PgPayAsYouGoService {
             if let Some(cache) = self.cache.as_ref() {
                 if let Ok(Some(raw)) = cache.get(&Self::verdict_key(project_id)).await {
                     if let Some(verdict) = parse_cached_verdict(&raw, gen_before) {
-                        return Ok(verdict);
+                        if verdict.is_allowed() || allow_stale_denial {
+                            return Ok(verdict);
+                        }
                     }
                 }
             }
         }
 
         let verdict = self
-            .compute_verdict(project_id, provider, use_cache, now)
+            .compute_verdict(project_id, provider, use_cache, allow_stale_denial, now)
             .await?;
 
         if let Some(cache) = self.cache.as_ref() {
@@ -261,6 +285,7 @@ impl PgPayAsYouGoService {
         project_id: Uuid,
         provider: Option<&dyn BillingProvider>,
         trust_kept_payment_method: bool,
+        allow_stale_denial: bool,
         now: DateTime<Utc>,
     ) -> Result<PaygVerdict, String> {
         type SetupRow = (
@@ -343,6 +368,7 @@ impl PgPayAsYouGoService {
             if let (Some(has_pm), Some(read_at)) = (kept_has_pm, kept_read_at) {
                 if now.signed_duration_since(read_at).num_seconds()
                     <= KEPT_PAYMENT_METHOD_MAX_AGE_SECS
+                    && (has_pm || allow_stale_denial)
                 {
                     return Ok(if has_pm {
                         PaygVerdict::PaymentMethod
@@ -400,6 +426,30 @@ impl PgPayAsYouGoService {
     ) -> Result<bool, String> {
         let verdict = self
             .evaluate_verdict(project_id, is_billing_enabled, provider, false, now)
+            .await?;
+        Ok(verdict.is_allowed())
+    }
+
+    /// User-facing CRUD gate (`PayAsYouGoBillingService.requirePayAsYouGo` with
+    /// `useCache: true, allowStaleDenial: false`): reuses fresh positive cached or kept answers
+    /// without duplicating live provider calls, while bypassing stale denials so newly added
+    /// payment methods take effect immediately.
+    pub async fn require_pay_as_you_go(
+        &self,
+        project_id: Uuid,
+        is_billing_enabled: bool,
+        provider: Option<&dyn BillingProvider>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let verdict = self
+            .evaluate_verdict_with_policy(
+                project_id,
+                is_billing_enabled,
+                provider,
+                true,
+                false,
+                now,
+            )
             .await?;
         Ok(verdict.is_allowed())
     }
