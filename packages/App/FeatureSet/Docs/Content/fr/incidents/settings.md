@@ -490,7 +490,7 @@ Un incident pour lequel personne n'a été alerté n'a pas de valeur : **Pas enc
 
 Chaque mesure est recalculée de zéro chaque fois que les données sous-jacentes changent — une entrée de chronologie d'état créée, modifiée ou supprimée, `Impact Started At`, `Declared At` ou `Postmortem Posted At` corrigé sur l'incident, ou le départ de sa première alerte. Rien n'est rapiécé par incréments ; il n'y a donc aucune valeur périmée à réparer.
 
-Le champ **Commence le** d'une entrée de chronologie d'état est modifiable. Si un incident a été pris en compte à 09:12 mais que l'entrée indique 09:29, corrigez l'entrée et chaque mesure qui en découle suit.
+Le champ **Commence le** d'une entrée de chronologie d'état est modifiable. Si un incident a été pris en compte à 09:12 mais que l'entrée indique 09:29, corrigez l'entrée et chaque mesure qui en découle suit. L'entrée précédente se termine alors à la nouvelle heure, qui doit se situer entre les débuts des entrées précédente et suivante.
 
 ### Graphiques, API et Terraform
 
