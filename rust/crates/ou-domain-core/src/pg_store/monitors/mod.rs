@@ -23,6 +23,7 @@ use crate::state::{
 };
 use crate::DomainError;
 use async_trait::async_trait;
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::{
     announce_update, announce_upsert, find_table, make_update, InteractionProps, OwnUpdate,
     PgService, PgServiceConfig, SqlxPgExecutor,
@@ -196,12 +197,13 @@ impl MonitorStore for PgCoreStore {
         &self,
         project_id: &str,
     ) -> Result<Vec<MonitorStatusRecord>, DomainError> {
-        let rows = sqlx::query(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id", "projectId", "name", "color", "isOperationalState",
                "isOfflineState", "priority" FROM "MonitorStatus"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "priority" ASC, "_id" ASC"#,
-        )
+               ORDER BY {}"#,
+            in_list_order("MonitorStatus")
+        )))
         .bind(id_of(project_id))
         .fetch_all(&self.pool)
         .await

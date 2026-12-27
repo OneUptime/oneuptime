@@ -73,6 +73,15 @@ pub enum Order {
     Descending,
 }
 
+/// The order the rows read come in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOrder {
+    /// By these columns, then by `_id`.
+    By(&'static [(&'static str, Order)]),
+    /// As the list people keep in order shows them ([`ou_db_pg::list_order::in_list_order`]).
+    AsListed,
+}
+
 /// What a row read must hold: the clauses of Node's query, each as
 /// Node's `QueryHelper` writes it.
 #[derive(Debug, Clone, PartialEq)]
@@ -132,8 +141,8 @@ pub struct ContentRead {
     pub selection: &'static Selection,
     /// What the rows read hold.
     pub filters: Vec<Filter>,
-    /// Their order, before the `_id` Node orders ties by.
-    pub order: &'static [(&'static str, Order)],
+    /// Their order.
+    pub order: ReadOrder,
     /// How many it reads at most; `None` for all of them (Node's `findAllBy`).
     pub limit: Option<u32>,
 }
@@ -149,8 +158,17 @@ impl ContentRead {
         Self {
             selection,
             filters,
-            order,
+            order: ReadOrder::By(order),
             limit: Some(LIMIT_PER_PROJECT),
+        }
+    }
+
+    /// The same of a list people keep in order - states, statuses, rules, a page's groups and
+    /// resources - as the list shows them.
+    pub fn of_list(selection: &'static Selection, filters: Vec<Filter>) -> Self {
+        Self {
+            order: ReadOrder::AsListed,
+            ..Self::of(selection, filters, &[])
         }
     }
 }

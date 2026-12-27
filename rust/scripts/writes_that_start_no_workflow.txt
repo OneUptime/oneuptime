@@ -121,6 +121,7 @@ rust/crates/ou-domain-core/src/pg_store/users/account_changes.rs
 
 rust/crates/ou-domain-core/src/project_defaults/leave_project.rs
   refresh_rosters: UPDATE OnCallDutyPolicySchedule - only without a roster refresher, which the server sets; store_roster writes the roster
+  leave_layers: UPDATE {TABLE} - the table is OnCallDutyPolicyScheduleLayerUser, which has no workflows
 
 rust/crates/ou-domain-core/src/projects_served_again.rs
   resume_statement: UPDATE {} - Node: ProjectsServedAgain.resumeTable, raw SQL

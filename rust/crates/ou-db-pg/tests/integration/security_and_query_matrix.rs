@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use ou_cache::LocalCacheBackend;
+use ou_db_pg::list_order::{from_end_of_list, in_list_order};
 use ou_db_pg::{
     compile_branches_where, compute_move_in_list, find_column, find_table, parse_list_changes,
     ColumnWithholdingPlan, DatabaseRequestType, DbError, HeldPermissions, InMemoryPgExecutor,
@@ -3004,16 +3005,80 @@ fn query_count_by_group_forbids_id_secret_hashed_encrypted_and_unique(
     Ok(())
 }
 
+/// A list people keep in order is read as it is shown when a read asks for no order or for its
+/// number, and from its end up when it asks for the number the other way round. A read that says
+/// itself which of two at one number is first, or asks for another order, is given that.
 #[test]
-fn query_default_sort_uses_list_order_column_and_id_tiebreaker(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let spg = find_table("StatusPageGroup").ok_or("StatusPageGroup")?;
-    let (_, sql_asc) = ou_db_pg::compile_sort(spg, "t0", None)?;
-    assert_eq!(sql_asc, "t0.\"order\" ASC, t0.\"_id\" ASC");
-
-    let net_rule = find_table("NetworkDeviceNamingRule").ok_or("NetworkDeviceNamingRule")?;
-    let (_, sql_desc) = ou_db_pg::compile_sort(net_rule, "t0", None)?;
-    assert_eq!(sql_desc, "t0.\"priority\" DESC, t0.\"_id\" ASC");
+fn a_list_is_read_in_its_order_from_either_end() -> Result<(), Box<dyn std::error::Error>> {
+    let (rule, group) = ("NetworkDeviceNamingRule", "StatusPageGroup");
+    let severity = "AlertSeverity";
+    let shown = r#""order" ASC, "createdAt" ASC, "_id" ASC"#;
+    for (table, sort, order) in [
+        (severity, json!({}), shown),
+        (severity, json!({ "order": "ASC" }), shown),
+        (
+            severity,
+            json!({ "order": "DESC" }),
+            r#""order" DESC, "createdAt" DESC, "_id" DESC"#,
+        ),
+        (
+            severity,
+            json!({ "name": "ASC", "order": "ASC" }),
+            r#""name" ASC, "order" ASC, "createdAt" ASC, "_id" ASC"#,
+        ),
+        (
+            severity,
+            json!({ "createdAt": "DESC", "order": "ASC" }),
+            r#""createdAt" DESC, "order" ASC, "_id" ASC"#,
+        ),
+        (
+            severity,
+            json!({ "_id": "DESC", "order": "ASC" }),
+            r#""_id" DESC, "order" ASC"#,
+        ),
+        (
+            severity,
+            json!({ "name": "ASC" }),
+            r#""name" ASC, "_id" ASC"#,
+        ),
+        // A list that counts down.
+        (
+            rule,
+            json!({}),
+            r#""priority" DESC, "createdAt" ASC, "_id" ASC"#,
+        ),
+        (
+            rule,
+            json!({ "priority": "ASC" }),
+            r#""priority" ASC, "createdAt" DESC, "_id" DESC"#,
+        ),
+        // One of the five that go by their IDs.
+        (group, json!({}), r#""order" ASC, "_id" ASC"#),
+        (
+            group,
+            json!({ "order": "DESC" }),
+            r#""order" DESC, "_id" DESC"#,
+        ),
+    ] {
+        let of_table = find_table(table).ok_or(table)?;
+        let (_, sql) = ou_db_pg::compile_sort(of_table, "t0", sort.as_object())?;
+        assert_eq!(sql.replace("t0.", ""), order, "{table} by {sort}");
+    }
+    // What a statement of its own is given to put after ORDER BY is the same.
+    for (table, sort) in [
+        (severity, json!({ "order": "DESC" })),
+        (rule, json!({ "priority": "ASC" })),
+        (group, json!({ "order": "DESC" })),
+    ] {
+        let of_table = find_table(table).ok_or(table)?;
+        let (_, down) = ou_db_pg::compile_sort(of_table, "t0", None)?;
+        assert_eq!(in_list_order(table), down.replace("t0.", ""));
+        let (_, up) = ou_db_pg::compile_sort(of_table, "t0", sort.as_object())?;
+        assert_eq!(from_end_of_list(table), up.replace("t0.", ""));
+    }
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
+    let (_, newest_first) = ou_db_pg::compile_sort(monitor, "t0", None)?;
+    assert_eq!(in_list_order("Monitor"), newest_first.replace("t0.", ""));
     Ok(())
 }
 

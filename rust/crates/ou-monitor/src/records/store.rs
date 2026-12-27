@@ -5,6 +5,7 @@ use super::series_pass::{
 use super::series_rollup::{new_rollup_fingerprint, resolved_root_cause};
 use super::*;
 use crate::stored_check::CheckToKeep;
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::on_call_run_feed::ON_CALL_RUN_SCHEDULED_MESSAGE;
 use ou_model_hooks::service_references::monitor_depends_on_sql;
 use ou_model_hooks::DashboardUrl;
@@ -98,8 +99,10 @@ pub(crate) async fn read_project_states(
 ) -> Result<ProjectStates, RecordsError> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState"
-           FROM "{}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        kind.state_table()
+           FROM "{}" WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY {}"#,
+        kind.state_table(),
+        in_list_order(kind.state_table())
     )))
     .bind(project_id)
     .fetch_all(pool)

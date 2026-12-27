@@ -21,6 +21,7 @@
 use crate::state::DomainError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore, SemaphoreError};
+use ou_db_pg::list_order::in_list_order;
 use ou_notifications::user_notification_rule_defaults::default_ladder_waits_for_channel;
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_runtime::own_telemetry::with_queueing_trace;
@@ -440,9 +441,10 @@ async fn severity_cells(
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id", COALESCE("isArchived", FALSE) FROM "{}"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, "_id" ASC
+           ORDER BY {}
            LIMIT $2"#,
-        kind.table()
+        kind.table(),
+        in_list_order(kind.table())
     )))
     .bind(project_id)
     .bind(LIMIT_PER_PROJECT)

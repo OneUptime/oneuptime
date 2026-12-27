@@ -658,9 +658,10 @@ async fn who_is_on_call_is_worked_out_again_once_nothing_puts_the_leaver_on_call
         schedules.push(put(&mut conn, "OnCallDutyPolicySchedule", given).await?);
     }
     let layer = Uuid::new_v4();
-    for (order, person) in [&ada, &leaver, &bo].into_iter().enumerate() {
+    // Ada and Bo share a number: whoever was added first, the layer has them in the order of these.
+    for (id, order, person) in [(3, 2, &ada), (2, 1, &leaver), (1, 2, &bo)] {
         let given = json!({
-            "projectId": project, "userId": person.id, "order": order + 1,
+            "_id": Uuid::from_u128(id), "projectId": project, "userId": person.id, "order": order,
             "onCallDutyPolicyScheduleId": schedules[0],
             "onCallDutyPolicyScheduleLayerId": layer,
         });
@@ -697,7 +698,7 @@ async fn who_is_on_call_is_worked_out_again_once_nothing_puts_the_leaver_on_call
     .bind(layer)
     .fetch_all(&pool)
     .await?;
-    assert_eq!(order, [(ada.id, 1), (bo.id, 2)]);
+    assert_eq!(order, [(bo.id, 1), (ada.id, 2)]);
     let mut kept: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "_id" FROM "OnCallDutyPolicyUserOverride" ORDER BY "startsAt""#,
     )

@@ -39,6 +39,7 @@ use crate::security_data_hooks::security_block_rules::{
 use crate::security_protected_entities::{find_protecting_rule, protected_rules};
 use crate::security_signals::entities::{ENTITY_HOST, ENTITY_IP_ADDRESS, ENTITY_USER};
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_pg::list_order::in_list_order;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::INDIGO_500;
 use ou_security::log_parsers::client_address_trust::canonical_address;
@@ -418,12 +419,13 @@ impl Toolkit<'_> {
             }
             ActionKind::DeclareIncident => {
                 // The most severe there is. An incident pages people: it always waits for one.
-                let severity: Option<Uuid> = sqlx::query_scalar(
+                let severity: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     r#"SELECT "_id" FROM "IncidentSeverity"
                         WHERE "projectId" = $1 AND "isArchived" IS NOT TRUE AND "deletedAt" IS NULL
-                        ORDER BY "order" ASC
+                        ORDER BY {}
                         LIMIT 1"#,
-                )
+                    in_list_order("IncidentSeverity")
+                )))
                 .bind(project_id)
                 .fetch_optional(&self.deps.pool)
                 .await

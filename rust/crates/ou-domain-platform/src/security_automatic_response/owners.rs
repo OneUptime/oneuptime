@@ -9,6 +9,7 @@
 //! run that finished, are an email each, which is queued with that ([`letters`]).
 
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::project_people::{users_holding, ProjectPerson, PROJECT_OWNER};
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_domain_incidents::escalation::{
@@ -115,11 +116,12 @@ async fn raise_alert(
     title: &str,
     description_in_markdown: &str,
 ) -> Result<Uuid, String> {
-    let severity: Option<Uuid> = sqlx::query_scalar(
+    let severity: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id" FROM "AlertSeverity"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", FALSE) = FALSE
-           ORDER BY "order" ASC LIMIT 1"#,
-    )
+           ORDER BY {} LIMIT 1"#,
+        in_list_order("AlertSeverity")
+    )))
     .bind(project_id)
     .fetch_optional(&deps.pool)
     .await

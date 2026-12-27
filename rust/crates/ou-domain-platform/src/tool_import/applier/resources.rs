@@ -167,13 +167,14 @@ impl ApplyRun<'_> {
             return Ok(defaults.clone());
         }
         let project = uuid(&self.input.project_id)?;
-        let statuses = sqlx::query(
+        let statuses = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id"::text AS id, COALESCE("isOperationalState", false) AS is_online,
                       COALESCE("isOfflineState", false) AS is_offline
                  FROM "MonitorStatus"
                 WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                ORDER BY "priority" ASC NULLS LAST, "_id" ASC"#,
-        )
+                ORDER BY {}"#,
+            in_list_order("MonitorStatus")
+        )))
         .bind(project)
         .fetch_all(self.input.pool)
         .await
@@ -188,7 +189,8 @@ impl ApplyRun<'_> {
             format!(
                 r#"SELECT "_id"::text FROM "{table}"
                     WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                    ORDER BY "order" ASC NULLS LAST, "_id" ASC"#
+                    ORDER BY {}"#,
+                in_list_order(table)
             )
         };
         let incident_severities: Vec<String> =

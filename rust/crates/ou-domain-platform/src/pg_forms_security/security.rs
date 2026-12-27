@@ -8,6 +8,7 @@ use crate::state::{
     SecurityCaseRecord, SecurityPlaybookRunRecord, StoreResult,
 };
 use chrono::{DateTime, Utc};
+use ou_db_pg::list_order::in_list_order;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
@@ -25,11 +26,12 @@ pub(super) async fn resolve_or_create_case_status(
 ) -> Result<Uuid, sqlx::Error> {
     let trimmed = desired_name.trim();
     if !trimmed.is_empty() {
-        if let Some(found) = sqlx::query_scalar::<_, Uuid>(
+        if let Some(found) = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id" FROM "SecurityCaseStatus"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND lower("name") = lower($2)
-               ORDER BY "order" ASC, "_id" ASC LIMIT 1"#,
-        )
+               ORDER BY {} LIMIT 1"#,
+            in_list_order("SecurityCaseStatus")
+        )))
         .bind(project_id)
         .bind(trimmed)
         .fetch_optional(&mut **tx)
@@ -38,11 +40,12 @@ pub(super) async fn resolve_or_create_case_status(
             return Ok(found);
         }
     }
-    if let Some(fallback) = sqlx::query_scalar::<_, Uuid>(
+    if let Some(fallback) = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id" FROM "SecurityCaseStatus"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, "_id" ASC LIMIT 1"#,
-    )
+           ORDER BY {} LIMIT 1"#,
+        in_list_order("SecurityCaseStatus")
+    )))
     .bind(project_id)
     .fetch_optional(&mut **tx)
     .await?
@@ -79,11 +82,12 @@ pub(super) async fn resolve_or_create_case_priority(
 ) -> Result<Uuid, sqlx::Error> {
     let trimmed = desired_name.trim();
     if !trimmed.is_empty() {
-        if let Some(found) = sqlx::query_scalar::<_, Uuid>(
+        if let Some(found) = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id" FROM "SecurityCasePriority"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND lower("name") = lower($2)
-               ORDER BY "order" ASC, "_id" ASC LIMIT 1"#,
-        )
+               ORDER BY {} LIMIT 1"#,
+            in_list_order("SecurityCasePriority")
+        )))
         .bind(project_id)
         .bind(trimmed)
         .fetch_optional(&mut **tx)
@@ -92,11 +96,12 @@ pub(super) async fn resolve_or_create_case_priority(
             return Ok(found);
         }
     }
-    if let Some(fallback) = sqlx::query_scalar::<_, Uuid>(
+    if let Some(fallback) = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id" FROM "SecurityCasePriority"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, "_id" ASC LIMIT 1"#,
-    )
+           ORDER BY {} LIMIT 1"#,
+        in_list_order("SecurityCasePriority")
+    )))
     .bind(project_id)
     .fetch_optional(&mut **tx)
     .await?

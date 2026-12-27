@@ -298,6 +298,99 @@ async fn a_pages_lists_name_its_services_in_the_order_of_the_page() -> TestResul
     .await
 }
 
+/// Two at one number reach the page the older first, as the Dashboard lists them: the rules that
+/// colour its days, of which the first one reached paints a day, its statuses and its states. Its
+/// groups and resources at one place come in the order of their IDs, as their numbers say.
+#[tokio::test]
+async fn of_two_at_one_number_the_older_reaches_the_page_first() -> TestResult {
+    postgres(async {
+        let (state, store) = common::twin_platform();
+        let router = common::router(state);
+        let (project, page_id) = (new_id(), new_id());
+        store
+            .seed_status_page(page(&page_id, &project, "Acme Status"))
+            .await?;
+        // The older of each two has the higher ID.
+        let (older, newer) = ("f0000000", "10000000");
+        for (id, days) in [(newer, 1), (older, 9)] {
+            let id = format!("{id}{}", &new_id()[8..]);
+            let row = |more: Value| {
+                let mut row = json!({
+                    "_id": id, "projectId": project,
+                    "createdAt": iso(Utc::now() - Duration::days(days)),
+                });
+                if let (Some(row), Some(more)) = (row.as_object_mut(), more.as_object()) {
+                    row.extend(more.clone());
+                }
+                row
+            };
+            for (table, more) in [
+                (
+                    "StatusPageHistoryChartBarColorRule",
+                    json!({
+                        "statusPageId": page_id, "order": 1, "barColor": "#2ecc71",
+                        "uptimePercentGreaterThanOrEqualTo": 99,
+                    }),
+                ),
+                (
+                    "MonitorStatus",
+                    json!({ "name": id, "color": "#2ecc71", "priority": 1 }),
+                ),
+                (
+                    "IncidentState",
+                    json!({ "name": id, "color": "#2ecc71", "order": 1 }),
+                ),
+                (
+                    "ScheduledMaintenanceState",
+                    json!({ "name": id, "color": "#2ecc71", "order": 1 }),
+                ),
+                (
+                    "StatusPageGroup",
+                    json!({ "statusPageId": page_id, "name": id, "order": 1 }),
+                ),
+                (
+                    "StatusPageResource",
+                    json!({ "statusPageId": page_id, "displayName": id, "order": 1 }),
+                ),
+            ] {
+                store.seed_row(table, row(more)).await?;
+            }
+        }
+        for (list, key, expected) in [
+            (
+                "overview",
+                "statusPageHistoryChartBarColorRules",
+                [older, newer],
+            ),
+            ("overview", "monitorStatuses", [older, newer]),
+            ("overview", "scheduledMaintenanceStates", [older, newer]),
+            (
+                "scheduled-maintenance-events",
+                "scheduledMaintenanceStates",
+                [older, newer],
+            ),
+            ("incidents", "incidentStates", [older, newer]),
+            ("episodes", "incidentStates", [older, newer]),
+            ("overview", "resourceGroups", [newer, older]),
+            ("overview", "statusPageResources", [newer, older]),
+            ("incidents", "statusPageResources", [newer, older]),
+        ] {
+            let path = format!("/api/status-page/{list}/{page_id}");
+            let answer = send(&router, Method::POST, &path, &[], None).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{list}");
+            let answer = answer.json()?;
+            let rows = answer[key].as_array().ok_or_else(|| format!("no {key}"))?;
+            let ids: Vec<&str> = rows
+                .iter()
+                .filter_map(|row| row["_id"].as_str()?.get(..8))
+                .collect();
+            assert_eq!(ids, expected, "{key} of {list}");
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_private_pages_contents_are_refused_to_a_reader_it_does_not_let_in() -> TestResult {
     postgres(async {

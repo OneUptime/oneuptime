@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use ou_db_pg::hooks::CreateBy;
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::record_privacy::{self, private_record_write_reason};
 use ou_db_pg::{DatabaseRequestType, DbError, InteractionProps, PgRow};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -185,12 +186,13 @@ impl OnCallPager {
                 .await
             }
             None => {
-                sqlx::query_scalar(
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     r#"SELECT "_id" FROM "AlertSeverity"
                        WHERE "projectId" = $1 AND "deletedAt" IS NULL
                          AND COALESCE("isArchived", FALSE) = FALSE
-                       ORDER BY "order" ASC LIMIT 1"#,
-                )
+                       ORDER BY {} LIMIT 1"#,
+                    in_list_order("AlertSeverity")
+                )))
                 .bind(project)
                 .fetch_optional(&self.pool)
                 .await

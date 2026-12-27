@@ -285,7 +285,7 @@ pub(super) async fn resources_of_page(
     page_id: Uuid,
 ) -> Result<Vec<NodeRow>, PlatformError> {
     let of_the_page = vec![Filter::Is("statusPageId", page_id)];
-    let read = ContentRead::of(&AFFECTED_RESOURCE, of_the_page, PLACE_ON_PAGE);
+    let read = ContentRead::of_list(&AFFECTED_RESOURCE, of_the_page);
     Ok(without_archived_monitors(
         state.store.read_content(&read).await?,
     ))

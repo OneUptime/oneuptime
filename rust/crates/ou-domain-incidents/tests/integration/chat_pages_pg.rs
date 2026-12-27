@@ -565,6 +565,16 @@ async fn a_page_from_the_form_opens_an_alert_and_starts_its_policy() -> TestResu
     );
     assert_eq!(w.count("Alert").await?, 0);
 
+    // The alert is as severe as the project knows: of two at the top of the list, the older one.
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           SELECT $1, 1, "projectId", 'Newer', 'newer', "color", "order" FROM "AlertSeverity"
+           WHERE "_id" = $2"#,
+    )
+    .bind(Uuid::from_u128(1))
+    .bind(Kind::Alert.severity(Severity::Critical))
+    .execute(&w.pool)
+    .await?;
     let title = "Checkout is failing for everybody";
     assert_eq!(
         chat.submit(&form, &["Primary"], title).await?,

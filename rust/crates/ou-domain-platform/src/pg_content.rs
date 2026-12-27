@@ -2,9 +2,10 @@
 //! [`ContentRead`] as one statement, every row read as one JSON object of
 //! what its selection names, related rows inside it.
 
-use crate::node_rows::{ContentRead, Filter, NodeRow, Order, Related, Selection};
+use crate::node_rows::{ContentRead, Filter, NodeRow, Order, ReadOrder, Related, Selection};
 use crate::pg_store::{failed, PgPlatformStore};
 use crate::state::StoreResult;
+use ou_db_pg::list_order::in_list_order;
 use sqlx::{Postgres, QueryBuilder, Row};
 
 impl PgPlatformStore {
@@ -21,10 +22,17 @@ impl PgPlatformStore {
             push_filter(&mut query, filter);
         }
         query.push(" ORDER BY ");
-        for (column, order) in read.order {
-            query.push(format!("t0.{} {}, ", ident(column), direction(*order)));
+        match read.order {
+            ReadOrder::By(columns) => {
+                for (column, order) in columns {
+                    query.push(format!("t0.{} {}, ", ident(column), direction(*order)));
+                }
+                query.push("t0.\"_id\" ASC");
+            }
+            ReadOrder::AsListed => {
+                query.push(in_list_order(read.selection.table));
+            }
         }
-        query.push("t0.\"_id\" ASC");
         if let Some(limit) = read.limit {
             query.push(" LIMIT ");
             query.push_bind(i64::from(limit));
