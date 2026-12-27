@@ -413,6 +413,7 @@ export default class LlmProvider extends BaseModel {
     update: [],
   })
   @TableColumn({
+    manyToOneRelationColumn: "projectId",
     type: TableColumnType.Entity,
     required: false,
     modelType: Project,
@@ -456,7 +457,11 @@ export default class LlmProvider extends BaseModel {
     read: [Permission.ProjectOwner],
     update: [],
   })
-  @TableColumn({ type: TableColumnType.Entity, modelType: User })
+  @TableColumn({
+    manyToOneRelationColumn: "createdByUserId",
+    type: TableColumnType.Entity,
+    modelType: User,
+  })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({

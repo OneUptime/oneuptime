@@ -16,7 +16,7 @@ import Permission from "../../Types/Permission";
   update: [],
 })
 @TableMetadata({
-  tableName: "DataMigration",
+  tableName: "DataMigrations",
   singularName: "Data Migration",
   pluralName: "Data Migrations",
   icon: IconProp.Database,
