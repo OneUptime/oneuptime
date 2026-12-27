@@ -904,3 +904,37 @@ async fn run_clickhouse_checks_and_freshness(
     let reported_checks = (!work.checks.is_empty()).then_some(check_results);
     (extra_warnings, reported_checks, freshness_ages)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn query_retries_transient_connection_failure_and_reports_unreachable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+
+        let connection =
+            read_clickhouse_connection(&format!("http://default:secret@127.0.0.1:{port}/default"))
+                .map_err(|e| format!("parse clickhouse conn failed: {e}"))?;
+        let mut client = ClickHouseHttpClient::new(
+            connection,
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+        )
+        .await
+        .map_err(|e| format!("client init failed: {e}"))?;
+
+        let err = client
+            .query("SELECT 1", &[], "running health check")
+            .await
+            .err()
+            .ok_or("expected unreachable error")?;
+        assert!(err.contains("ClickHouse could not be reached"));
+        assert!(err.contains("running health check"));
+        Ok(())
+    }
+}

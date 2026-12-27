@@ -240,6 +240,7 @@ struct DatabricksApiClient {
     http: GuardedHttpClient,
     oauth_token: Option<(String, i64)>,
     poll_wait: Duration,
+    statement_deadline: Duration,
 }
 
 impl DatabricksApiClient {
@@ -256,6 +257,7 @@ impl DatabricksApiClient {
             http: GuardedHttpClient::new(trusted_cas, policy, REQUEST_TIMEOUT),
             oauth_token: None,
             poll_wait,
+            statement_deadline: STATEMENT_DEADLINE,
         }
     }
 
@@ -471,7 +473,7 @@ impl DatabricksApiClient {
             if stmt_id.is_empty() {
                 return Err("Databricks did not return a statement_id.".to_string());
             }
-            if started.elapsed() > STATEMENT_DEADLINE {
+            if started.elapsed() > self.statement_deadline {
                 let _ = self
                     .send_api(
                         Method::POST,
@@ -756,4 +758,229 @@ async fn collect_databricks_at(
         work,
         secrets,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::serve;
+    use axum::{
+        extract::Path,
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    fn test_connection() -> DatabricksConnection {
+        DatabricksConnection {
+            host: "adb-123456.7.azuredatabricks.net".to_string(),
+            token: Some("dapi-test-token".to_string()),
+            client_id: None,
+            client_secret: None,
+            catalog: "prod_cat".to_string(),
+            warehouse_id: Some("abc123456789".to_string()),
+        }
+    }
+
+    #[test]
+    fn from_url_parses_pat_and_oauth_urls() -> Result<(), String> {
+        let pat = read_databricks_connection(
+            "databricks://token:dapi12345@adb-123456.7.azuredatabricks.net/prod_cat?http_path=/sql/1.0/warehouses/abc123456789",
+        )?;
+        assert_eq!(pat.host, "adb-123456.7.azuredatabricks.net");
+        assert_eq!(pat.token.as_deref(), Some("dapi12345"));
+        assert!(pat.client_id.is_none());
+        assert_eq!(pat.catalog, "prod_cat");
+        assert_eq!(pat.warehouse_id.as_deref(), Some("abc123456789"));
+
+        let oauth = read_databricks_connection(
+            "databricks://sp-client:sp-secret@adb-123456.7.azuredatabricks.net?ConnCatalog=analytics&httpPath=/sql/1.0/warehouses/xyz987654321",
+        )?;
+        assert!(oauth.token.is_none());
+        assert_eq!(oauth.client_id.as_deref(), Some("sp-client"));
+        assert_eq!(oauth.client_secret.as_deref(), Some("sp-secret"));
+        assert_eq!(oauth.catalog, "analytics");
+        assert_eq!(oauth.warehouse_id.as_deref(), Some("xyz987654321"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn send_api_reports_http_errors_redirects_and_non_json(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/json-err",
+                get(|| async {
+                    (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "message": "Permission denied" })),
+                    )
+                }),
+            )
+            .route(
+                "/plain-err",
+                get(|| async { (StatusCode::BAD_GATEWAY, "gateway down") }),
+            )
+            .route(
+                "/redirect",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(axum::http::header::LOCATION, "https://example.com")],
+                    )
+                        .into_response()
+                }),
+            )
+            .route("/not-json", get(|| async { (StatusCode::OK, "plain") }));
+
+        let addr = serve(app).await?;
+        let mut client = DatabricksApiClient::new(
+            test_connection(),
+            format!("http://{addr}"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        );
+
+        let err_json = client
+            .send_api(Method::GET, "/json-err", None, "listing schemas")
+            .await
+            .err()
+            .ok_or("expected 403")?;
+        assert!(err_json.contains("HTTP 403"));
+        assert!(err_json.contains("Permission denied"));
+
+        let err_plain = client
+            .send_api(Method::GET, "/plain-err", None, "listing schemas")
+            .await
+            .err()
+            .ok_or("expected 502")?;
+        assert!(err_plain.contains("HTTP 502"));
+        assert!(err_plain.contains("gateway down"));
+
+        let err_redir = client
+            .send_api(Method::GET, "/redirect", None, "listing schemas")
+            .await
+            .err()
+            .ok_or("expected 302")?;
+        assert!(err_redir.contains("redirect"));
+
+        let err_non_json = client
+            .send_api(Method::GET, "/not-json", None, "listing schemas")
+            .await
+            .err()
+            .ok_or("expected non-json")?;
+        assert!(err_non_json.contains("non-JSON"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_sql_fetches_chunks_reports_failures_and_cancels_on_deadline(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cancels = Arc::new(AtomicUsize::new(0));
+        let cancels_bg = Arc::clone(&cancels);
+        let chunks = Arc::new(AtomicUsize::new(0));
+        let chunks_bg = Arc::clone(&chunks);
+
+        let app = Router::new()
+            .route(
+                "/api/2.0/sql/statements",
+                post(|Json(body): Json<Value>| async move {
+                    let sql = body
+                        .get("statement")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if sql.contains("CHUNKED") {
+                        assert_eq!(
+                            body.get("parameters")
+                                .and_then(Value::as_array)
+                                .map(Vec::len),
+                            Some(1)
+                        );
+                        Json(json!({
+                            "statement_id": "stmt-chunks",
+                            "status": { "state": "SUCCEEDED" },
+                            "manifest": { "schema": { "columns": [{ "name": "id" }] } },
+                            "result": { "data_array": [["1"]], "next_chunk_index": 1 }
+                        }))
+                    } else if sql.contains("TIMEOUT") {
+                        Json(json!({
+                            "statement_id": "stmt-slow",
+                            "status": { "state": "RUNNING" }
+                        }))
+                    } else {
+                        Json(json!({
+                            "statement_id": "stmt-fail",
+                            "status": {
+                                "state": "FAILED",
+                                "error": { "message": "Syntax error" }
+                            }
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/2.0/sql/statements/{id}/result/chunks/{chunk}",
+                get(move |Path((id, chunk)): Path<(String, String)>| {
+                    let hits = Arc::clone(&chunks_bg);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(id, "stmt-chunks");
+                        assert_eq!(chunk, "1");
+                        Json(json!({ "data_array": [["2"], ["3"]] }))
+                    }
+                }),
+            )
+            .route(
+                "/api/2.0/sql/statements/{id}/cancel",
+                post(move |Path(id): Path<String>| {
+                    let hits = Arc::clone(&cancels_bg);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(id, "stmt-slow");
+                        Json(json!({}))
+                    }
+                }),
+            );
+
+        let addr = serve(app).await?;
+        let mut client = DatabricksApiClient::new(
+            test_connection(),
+            format!("http://{addr}"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        );
+
+        let rows = client
+            .query_sql("SELECT CHUNKED", &["p1".to_string()], "chunked query")
+            .await
+            .map_err(|e| format!("chunked query failed: {e}"))?;
+        assert_eq!(chunks.load(Ordering::SeqCst), 1);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2].get("id"), Some(&json!("3")));
+
+        let fail_err = client
+            .query_sql("SELECT BAD", &[], "failed query")
+            .await
+            .err()
+            .ok_or("expected FAILED error")?;
+        assert!(fail_err.contains("FAILED"));
+        assert!(fail_err.contains("Syntax error"));
+
+        client.statement_deadline = Duration::ZERO;
+        let timeout_err = client
+            .query_sql("SELECT TIMEOUT", &[], "slow query")
+            .await
+            .err()
+            .ok_or("expected timeout error")?;
+        assert!(timeout_err.contains("did not finish in time"));
+        assert_eq!(cancels.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
 }

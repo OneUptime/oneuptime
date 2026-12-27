@@ -2506,4 +2506,175 @@ mod tests {
 
         Ok(())
     }
+
+    #[tokio::test]
+    async fn read_in_groups_halving_isolation_and_due_column_retry_recovery(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let conn = read_dataverse_connection(
+            r#"{"url":"https://org.crm.dynamics.com","tenantId":"11111111-1111-1111-1111-111111111111","clientId":"22222222-2222-2222-2222-222222222222","clientSecret":"test-secret"}"#,
+        )
+        .map_err(EngineError::into_message)?;
+
+        // 1. InHalves where both halves fail without naming a table skips the whole chunk.
+        let both_fail: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                Ok(answer(
+                    200,
+                    &json!({"access_token": "tok", "expires_in": 3600}),
+                ))
+            } else {
+                Ok(answer(
+                    403,
+                    &json!({"error": {"message": "Principal is missing prvRead privilege"}}),
+                ))
+            }
+        });
+        let mut api_both = DataverseApi::new(conn.clone(), both_fail).without_sleep();
+        let res_both = api_both
+            .count_rows(&[
+                "alpha".to_string(),
+                "beta".to_string(),
+                "gamma".to_string(),
+                "delta".to_string(),
+            ])
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(res_both.result.is_empty());
+        assert_eq!(res_both.skipped.len(), 1);
+        assert_eq!(res_both.skipped[0].logical_names.len(), 4);
+
+        // 2. InHalves where left names a bad table and retry succeeds, while right names one and
+        //    leaves one failing single table.
+        let split_named: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                return Ok(answer(
+                    200,
+                    &json!({"access_token": "tok", "expires_in": 3600}),
+                ));
+            }
+            let has_a = req.url.contains("alpha");
+            let has_b = req.url.contains("beta");
+            let has_g = req.url.contains("gamma");
+            let has_d = req.url.contains("delta");
+            if has_a && has_b && has_g && has_d {
+                Ok(answer(
+                    400,
+                    &json!({"error": {"message": "Generic batch failure"}}),
+                ))
+            } else if has_a && has_b {
+                Ok(answer(
+                    403,
+                    &json!({"error": {"message": "The table 'beta' cannot be read."}}),
+                ))
+            } else if has_a && !has_b {
+                Ok(answer(
+                    200,
+                    &json!({"EntityRecordCountCollection": {"Keys": ["alpha"], "Values": [42]}}),
+                ))
+            } else if has_g && has_d {
+                Ok(answer(
+                    403,
+                    &json!({"error": {"message": "The table 'gamma' cannot be read."}}),
+                ))
+            } else {
+                Ok(answer(
+                    403,
+                    &json!({"error": {"message": "Table access denied"}}),
+                ))
+            }
+        });
+        let mut api_split = DataverseApi::new(conn.clone(), split_named).without_sleep();
+        let res_split = api_split
+            .count_rows(&[
+                "alpha".to_string(),
+                "beta".to_string(),
+                "gamma".to_string(),
+                "delta".to_string(),
+            ])
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(res_split.result.get("alpha"), Some(&42));
+        let skipped_names: Vec<&str> = res_split
+            .skipped
+            .iter()
+            .flat_map(|s| s.logical_names.iter().map(String::as_str))
+            .collect();
+        assert!(skipped_names.contains(&"beta"));
+        assert!(skipped_names.contains(&"gamma"));
+        assert!(skipped_names.contains(&"delta"));
+
+        // 3. Due column retry succeeds and forgets the table's earlier refusal.
+        let due_col_ok: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                Ok(answer(
+                    200,
+                    &json!({"access_token": "tok", "expires_in": 3600}),
+                ))
+            } else if req.url.contains("$expand") {
+                Ok(answer(
+                    200,
+                    &json!({"value": [{
+                        "LogicalName": "account",
+                        "Attributes": [{
+                            "LogicalName": "name",
+                            "AttributeTypeName": {"Value": "StringType"},
+                            "RequiredLevel": {"Value": "ApplicationRequired"}
+                        }]
+                    }]}),
+                ))
+            } else if req.url.contains("EntityDefinitions") {
+                Ok(answer(
+                    200,
+                    &json!({"value": [
+                        {"LogicalName": "account", "EntitySetName": "accounts", "TableType": "Standard", "IsCustomEntity": false}
+                    ]}),
+                ))
+            } else if req.url.contains("RetrieveTotalRecordCount") {
+                Ok(answer(
+                    200,
+                    &json!({"EntityRecordCountCollection": {"Keys": ["account"], "Values": [7]}}),
+                ))
+            } else {
+                Ok(answer(200, &json!({"value": []})))
+            }
+        });
+        let mut reader = DataverseReader::of(
+            DataverseApi::new(conn, Arc::clone(&due_col_ok)).without_sleep(),
+            due_col_ok,
+        );
+        let fp = reader.compute_fingerprint(
+            &[json!({"LogicalName": "account", "EntitySetName": "accounts"})],
+            &[],
+        );
+        let due_refused = SkippedTables {
+            fingerprint: fp,
+            tables: vec![SkippedTable {
+                table: "account".to_string(),
+                read: SkippedTableRead::Columns,
+                reason: "prev".to_string(),
+                since: "2020-01-01T00:00:00Z".to_string(),
+                next_try_at: "2020-01-02T00:00:00Z".to_string(),
+                refusals: 1,
+            }],
+        };
+        let read = reader
+            .read(&DataverseReadOptions {
+                skipped_tables: Some(&due_refused),
+                reads_columns: true,
+                ..options()
+            })
+            .await
+            .map_err(EngineError::into_message)?;
+        let acct = read
+            .tables
+            .iter()
+            .find(|t| t.name == "account")
+            .ok_or("account missing")?;
+        assert_eq!(acct.columns.as_ref().map(Vec::len), Some(1));
+        assert!(read
+            .skipped_tables
+            .as_ref()
+            .is_none_or(|s| s.tables.is_empty()));
+        Ok(())
+    }
 }
