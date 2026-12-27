@@ -8,9 +8,10 @@ use std::collections::HashMap;
 
 mod timelines;
 
+pub(in crate::hooks) use timelines::TimelineDeleteSpec;
 pub(super) use timelines::{
     go_on_with_paging, timeline_on_before_delete, timeline_on_delete_success, EpisodeTimelineHooks,
-    StateRemoved, TimelineDeleteSpec, SCHEDULED_MAINTENANCE_DELETE_SPEC,
+    StateRemoved, SCHEDULED_MAINTENANCE_DELETE_SPEC,
 };
 
 /// The type of the entries that the feed of an episode opens with.
@@ -120,14 +121,14 @@ impl EpisodeNames {
         }
     }
 
-    const fn delete_spec(&self) -> TimelineDeleteSpec {
+    pub(super) const fn delete_spec(&self) -> TimelineDeleteSpec {
         TimelineDeleteSpec {
             timeline_table: self.timeline_table,
             record_column: self.record_column,
             state_column: self.timeline_state_keys[0],
             parent_table: self.table,
             parent_state_column: self.state_keys[0],
-            state_table: Some(self.state_table),
+            state_table: self.state_table,
             kind: self.kind,
             updates_resolved_at: true,
         }

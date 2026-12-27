@@ -490,7 +490,7 @@ En hendelse der ingen ble tilkalt, har ingen verdi: **Ikke startet ennå** mens 
 
 Hver måling regnes ut på nytt fra bunnen av hver gang dataene under den endres — en oppføring i tilstandstidslinjen som opprettes, redigeres eller slettes, `Impact Started At`, `Declared At` eller `Postmortem Posted At` som rettes på hendelsen, eller at den første tilkallingen for den sendes. Ingenting lappes trinnvis, så det finnes ingen utdatert verdi å reparere.
 
-Feltet **Begynner den** på en oppføring i tilstandstidslinjen kan redigeres. Ble en hendelse bekreftet klokken 09:12, men oppføringen sier 09:29, retter du oppføringen, og hver måling som er avledet av den, flytter seg med.
+Feltet **Begynner den** på en oppføring i tilstandstidslinjen kan redigeres. Ble en hendelse bekreftet klokken 09:12, men oppføringen sier 09:29, retter du oppføringen, og hver måling som er avledet av den, flytter seg med. Oppføringen før slutter da på det nye tidspunktet, som må ligge mellom begynnelsen av oppføringen før og oppføringen etter.
 
 ### Diagrammer, API og Terraform
 

@@ -1,13 +1,16 @@
-//! The incidents, alerts, episodes and maintenance events that are in another state than the last
-//! line of their timeline says (#17760). A state change that was cut in the middle left them so
-//! before its writes were one transaction, and a line whose delete is cut, or a state that an
-//! update wrote without its line, still does. Such an incident is resolved by its timeline, and goes
-//! on paging; so a job looks for them.
+//! The incidents, alerts, episodes and maintenance events that do not agree with their timeline.
+//!
+//! One is in another state than the last line says (#17760). A state change that was cut in the
+//! middle left it so before its writes were one transaction, and a line whose delete is cut, or a
+//! state that an update wrote without its line, still does. Such an incident is resolved by its
+//! timeline, and goes on paging; so a job looks for them.
+//!
+//! Another has a line that does not end where the next one starts (#20582): the start of that one
+//! was corrected before the end went with it, or a delete between the two was cut. The time it was
+//! in each state is wrong then, and the job looks for these, too.
 
-use super::state_on_update::{
-    StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
-    SCHEDULED_MAINTENANCE_STATE,
-};
+use super::records::{put_ends_right, TimelineDeleteSpec, TIMELINES};
+use super::state_on_update::StateWrittenByUpdate;
 use super::{millis_text, table};
 use chrono::{DateTime, Utc};
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PgService};
@@ -17,15 +20,6 @@ use ou_workers::executors::support::failed;
 use serde_json::{json, Value};
 use sqlx::{postgres, AssertSqlSafe, FromRow, PgPool, Row};
 use uuid::Uuid;
-
-/// The kinds of records with a state, each by its table.
-const RECORDS: [(&str, StateWrittenByUpdate); 5] = [
-    ("Incident", INCIDENT_STATE),
-    ("Alert", ALERT_STATE),
-    ("IncidentEpisode", INCIDENT_EPISODE_STATE),
-    ("AlertEpisode", ALERT_EPISODE_STATE),
-    ("ScheduledMaintenance", SCHEDULED_MAINTENANCE_STATE),
-];
 
 /// While a record or its timeline was written this many minutes ago or less, the other may still
 /// be on its way.
@@ -64,16 +58,52 @@ impl FromRow<'_, postgres::PgRow> for Apart {
     }
 }
 
+/// What came of the records that a run found.
+#[derive(Debug, Default)]
+struct Repairs {
+    put_right: u64,
+    left: u64,
+}
+
+impl Repairs {
+    /// Counts and logs what came of a record whose timeline says something else in what `wrong`
+    /// names.
+    fn count(&mut self, table: &str, record_id: Uuid, wrong: &str, came: Result<(), DbError>) {
+        match came {
+            Ok(()) => {
+                self.put_right += 1;
+                tracing::warn!(
+                    table,
+                    %record_id,
+                    wrong,
+                    "a record and its timeline did not agree, and are put right"
+                );
+            }
+            Err(error) => {
+                self.left += 1;
+                tracing::error!(
+                    table,
+                    %record_id,
+                    wrong,
+                    %error,
+                    "a record and its timeline do not agree, and could not be put right"
+                );
+            }
+        }
+    }
+}
+
 /// Puts each of these records in the state its timeline says, or writes the line that is missing,
-/// with all that follows on it, and answers how many. One that fails is logged, the rest go on, and
-/// the run fails.
+/// and has each line of its timeline end where the next one starts, with all that follows on it.
+/// Answers how many it put right. One that fails is logged, the rest go on, and the run fails.
 pub(crate) async fn put_states_right(
     service: &PgService,
     pool: &PgPool,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
-    let (mut put_right, mut left) = (0, 0);
-    for (record_table, state) in RECORDS {
+    let mut repairs = Repairs::default();
+    for (timeline, state) in TIMELINES {
+        let record_table = timeline.parent_table;
         let mut after = None;
         while !deadline.has_passed() {
             let records = next_records(pool, record_table, after).await?;
@@ -83,31 +113,22 @@ pub(crate) async fn put_states_right(
             after = Some(last);
             for apart in apart_among(pool, record_table, state, &records).await? {
                 let record_id = apart.record_id;
-                match put_one_right(service, state, apart).await {
-                    Ok(()) => {
-                        put_right += 1;
-                        tracing::warn!(
-                            table = record_table,
-                            %record_id,
-                            "a record was in another state than its timeline said, and is put right"
-                        );
-                    }
-                    Err(error) => {
-                        left += 1;
-                        tracing::error!(
-                            table = record_table,
-                            %record_id,
-                            %error,
-                            "a record is in another state than its timeline says, and could not be put right"
-                        );
-                    }
+                let came = put_one_right(service, state, apart).await;
+                repairs.count(record_table, record_id, "its state", came);
+            }
+            for record_id in with_wrong_ends_among(pool, timeline, &records).await? {
+                if deadline.has_passed() {
+                    break;
                 }
+                let came = put_ends_right(service, timeline, record_id).await;
+                repairs.count(record_table, record_id, "when a state ended", came);
             }
         }
     }
+    let Repairs { put_right, left } = repairs;
     if left > 0 {
         return Err(HandlerError::Failed(format!(
-            "{left} record(s) are in another state than their timeline says; {put_right} were put right."
+            "{left} record(s) do not agree with their timeline; {put_right} were put right."
         )));
     }
     Ok(put_right)
@@ -131,6 +152,58 @@ async fn next_records(
     .map_err(failed)
 }
 
+/// That nobody has written at the timeline of `record` for `$2` minutes: what follows on a write
+/// may still be on its way.
+fn is_quiet(timeline_table: &str, record_column: &str, record: &str) -> String {
+    format!(
+        r#"NOT EXISTS (
+               SELECT 1 FROM "{timeline_table}" q
+               WHERE q."{record_column}" = {record}
+                 AND GREATEST(q."createdAt", q."deletedAt") >= NOW() - make_interval(mins => $2))"#
+    )
+}
+
+/// The records whose timeline has a line that does not end where the next one starts. One whose
+/// last line has ended is left alone: a start that was corrected to a time past the later ones made
+/// it the last, and nobody but the person who did knows when it was.
+///
+/// Up to March 2025 an end was written some milliseconds beside the next start. That is no gap
+/// anyone sees.
+async fn with_wrong_ends_among(
+    pool: &PgPool,
+    timeline: TimelineDeleteSpec,
+    records: &[Uuid],
+) -> Result<Vec<Uuid>, HandlerError> {
+    let TimelineDeleteSpec {
+        timeline_table,
+        record_column,
+        ..
+    } = timeline;
+    let is_quiet = is_quiet(timeline_table, record_column, "l.record_id");
+    sqlx::query_scalar(AssertSqlSafe(format!(
+        r#"SELECT l.record_id
+           FROM (SELECT t."{record_column}" AS record_id, t."endsAt",
+                        LEAD(t."_id") OVER of_record AS next_id,
+                        LEAD(t."startsAt") OVER of_record AS next_starts_at
+                 FROM "{timeline_table}" t
+                 WHERE t."{record_column}" = ANY($1) AND t."deletedAt" IS NULL
+                 WINDOW of_record AS (PARTITION BY t."{record_column}"
+                                      ORDER BY t."startsAt" NULLS FIRST, t."createdAt")) l
+           WHERE {is_quiet}
+           GROUP BY l.record_id
+           HAVING bool_or(l.next_id IS NULL AND l."endsAt" IS NULL)
+              AND bool_or(l.next_starts_at IS NOT NULL
+                          AND (l."endsAt" BETWEEN l.next_starts_at - INTERVAL '1 second'
+                                              AND l.next_starts_at + INTERVAL '1 second') IS NOT TRUE)
+           ORDER BY l.record_id"#
+    )))
+    .bind(records)
+    .bind(UNDER_WAY_MINUTES)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)
+}
+
 async fn apart_among(
     pool: &PgPool,
     record_table: &str,
@@ -145,6 +218,7 @@ async fn apart_among(
         timeline_state_column,
         ..
     } = state;
+    let is_quiet = is_quiet(timeline_table, record_column, r#"r."_id""#);
     // States only move down the project's list: a record further along than its timeline went on
     // without a line, unless the line was there and is deleted.
     sqlx::query_as(AssertSqlSafe(format!(
@@ -167,11 +241,7 @@ async fn apart_among(
              AND r."{current}" <> l."{timeline_state_column}"
              AND l."endsAt" IS NULL
              AND r."updatedAt" < NOW() - make_interval(mins => $2)
-             AND NOT EXISTS (
-                 SELECT 1 FROM "{timeline_table}" t
-                 WHERE t."{record_column}" = r."_id"
-                   AND GREATEST(t."createdAt", t."deletedAt")
-                       >= NOW() - make_interval(mins => $2))"#
+             AND {is_quiet}"#
     )))
     .bind(records)
     .bind(UNDER_WAY_MINUTES)

@@ -256,7 +256,7 @@ Hver endring har to handlinger:
 
 **Tidslinje** og **Tabell** i kortets overskrift bytter mellom tidslinjen og tabellen siden var før: en rad per endring med **Begynner den**, **Slutter den** og **Varighet**, filtre, lagrede visninger og massehandlinger. Valget ditt lagres i nettleseren, for alle statustidslinjer. Varsler, episoder og vedlikeholdshendelser tegner sine tilstandstidslinjer på samme måte. En monitors og en nettverkslokasjons **Statustidslinje** åpner i stedet på den siste måneden, valgt som et hvilket som helst annet tidsintervall, med perioden før og etter ett klikk unna.
 
-I dashbordet kan tidslinjerader legges til og slettes, men ikke redigeres; en hendelse beholder alltid minst én rad. Via API-et kan `startsAt` for en rad rettes, og hver måling som regnes ut fra tidslinjen, følger med.
+I dashbordet kan tidslinjerader legges til og slettes, men ikke redigeres; en hendelse beholder alltid minst én rad. Via API-et kan `startsAt` for en rad rettes, og hver måling som regnes ut fra tidslinjen, følger med. Raden før slutter da på det nye tidspunktet, som må ligge mellom begynnelsen av raden før og raden etter.
 
 > [!WARNING]
 > Å slette feil rad omskriver hendelsens historikk, så bruk det som et verktøy for rettelser og ikke som en vane for opprydding.
