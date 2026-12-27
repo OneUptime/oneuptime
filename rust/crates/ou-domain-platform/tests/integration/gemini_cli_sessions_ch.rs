@@ -19,6 +19,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const TRACES: (&str, &str) = ("/otlp/v1/traces", TABLES[0]);
+const LOGS: (&str, &str) = ("/otlp/v1/logs", TABLES[1]);
 const METRICS: (&str, &str) = ("/otlp/v1/metrics", TABLES[2]);
 
 fn nanoseconds(at: DateTime<Utc>) -> String {
@@ -84,7 +85,7 @@ impl Session {
         let model_call = |input: u64, output: u64| {
             json!({
                 "gen_ai.request.model": "gemini-2.5-flash-lite",
-                "gen_ai.prompt.name": format!("{}########0", self.id),
+                "gen_ai.prompt.name": self.question_id(0),
                 "gen_ai.usage.input_tokens": input,
                 "gen_ai.usage.output_tokens": output,
             })
@@ -107,6 +108,40 @@ impl Session {
         .collect();
         spans[7]["status"] = json!({ "code": 2, "message": "Quota exceeded" });
         json!({ "resource": self.resource(), "scopeSpans": [{ "spans": spans }] })
+    }
+
+    /// What each call that is made for its question `number` has as the name of its prompt.
+    fn question_id(&self, number: usize) -> String {
+        format!("{}########{number}", self.id)
+    }
+
+    /// The log events of its questions, each asked so many seconds into the session, within the
+    /// trace it began or outside of any.
+    fn logged_questions(&self, trace: &str, questions: &[(i64, &str)]) -> Value {
+        let records: Vec<Value> = questions
+            .iter()
+            .enumerate()
+            .map(|(number, (at, question))| {
+                let time = nanoseconds(self.asked + Duration::seconds(*at));
+                let length = question.len();
+                let attributes = json!({
+                    "session.id": self.id,
+                    "event.name": "gemini_cli.user_prompt",
+                    "prompt_length": length,
+                    "prompt_id": self.question_id(number),
+                    "prompt": question,
+                });
+                json!({
+                    "timeUnixNano": time,
+                    "observedTimeUnixNano": time,
+                    "traceId": trace,
+                    "body": { "stringValue": format!("User prompt. Length: {length}.") },
+                    "attributes": key_values(attributes.as_object().unwrap_or(&Map::new())),
+                })
+            })
+            .collect();
+        let logs = json!([{ "logRecords": records }]);
+        json!({ "resourceLogs": [{ "resource": self.resource(), "scopeLogs": logs }] })
     }
 
     /// The tokens it has used so far, as its SDK counts them: since the session began.
@@ -158,7 +193,7 @@ async fn send(ch: &ClickHouseClient, project: Uuid, sessions: &[Session]) -> Tes
     Ok(())
 }
 
-/// Somebody who may read the project's traces and not its metrics.
+/// Somebody who may read the project's traces, and neither its metrics nor its logs.
 struct ReadsTraces(Uuid);
 
 #[async_trait]
@@ -285,8 +320,7 @@ fn said(role: &str, parts: &Value) -> Value {
 
 /// A session with the prompts on: a question, for which the model has a file read that is longer
 /// than what Gemini CLI sends of a chat, and another question.
-fn session_with_prompts() -> Value {
-    let session = Session::of("session-4", None, 0);
+fn session_with_prompts(session: &Session) -> Value {
     let poem = "A line of the poem. ".repeat(520);
     // Where the model asks for the file, and where it is read, the tool's name is in the id.
     let asked = |id: &str| json!({ "id": id, "name": "read_file", "args": { "path": "poem.txt" } });
@@ -301,7 +335,7 @@ fn session_with_prompts() -> Value {
             "responseParts": [{ "functionResponse": read(long_id) }],
         },
     });
-    let model_call = |history: &[Value], pieces: Value| {
+    let model_call = |question: usize, history: &[Value], pieces: Value| {
         let answer: Value = pieces
             .as_array()
             .into_iter()
@@ -311,6 +345,7 @@ fn session_with_prompts() -> Value {
             .collect();
         json!({
             "gen_ai.request.model": "gemini-2.5-flash-lite",
+            "gen_ai.prompt.name": session.question_id(question),
             "gen_ai.system_instructions": json!("Be brief.\nBe kind.").to_string(),
             "gen_ai.input.messages": sent(&json!(history)),
             "gen_ai.output.messages": sent(&answer),
@@ -330,6 +365,7 @@ fn session_with_prompts() -> Value {
         said("user", &json!([{ "text": "Who wrote it?" }])),
     ];
     let first = model_call(
+        0,
         &chat[..1],
         json!([
             { "text": "I have ", "thought": true },
@@ -341,10 +377,12 @@ fn session_with_prompts() -> Value {
         ]),
     );
     let second = model_call(
+        0,
         &chat[..3],
         json!([{ "text": "It is about" }, { "text": " " }, { "text": "the sea." }]),
     );
     let third = model_call(
+        1,
         &chat,
         json!([{ "text": "It does " }, { "text": "not say." }]),
     );
@@ -376,11 +414,28 @@ fn session_with_prompts() -> Value {
     json!({ "resource": session.resource(), "scopeSpans": [{ "spans": spans }] })
 }
 
+/// Each step of a conversation: its type, what it says or the tool it is of, and whether its end
+/// is missing.
+fn steps_of(conversation: &Value) -> Vec<(&str, &str, Option<bool>)> {
+    let steps = conversation["transcript"]["steps"].as_array();
+    steps
+        .into_iter()
+        .flatten()
+        .map(|step| {
+            let [kind, tool, text] =
+                ["type", "toolName", "text"].map(|key| step[key].as_str().unwrap_or_default());
+            let says = if tool.is_empty() { text } else { tool };
+            (kind, says, step["cutOff"].as_bool())
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn a_session_with_its_prompts_on_reads_as_the_chat_it_was() -> TestResult {
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
     let project = Uuid::new_v4();
-    let spans = json!({ "resourceSpans": [session_with_prompts()] });
+    let session = Session::of("session-4", None, 0);
+    let spans = json!({ "resourceSpans": [session_with_prompts(&session)] });
     assert_eq!(send_request(&ch, project, TRACES, &spans).await?, 8);
 
     let path = "/telemetry/llm/conversation";
@@ -390,19 +445,9 @@ async fn a_session_with_its_prompts_on_reads_as_the_chat_it_was() -> TestResult 
         json!({ "key": "c:session-4" }),
     )
     .await?;
-    let steps = body["transcript"]["steps"].as_array().ok_or("no steps")?;
-    let shown: Vec<_> = steps
-        .iter()
-        .map(|step| {
-            let [kind, tool, text] =
-                ["type", "toolName", "text"].map(|key| step[key].as_str().unwrap_or_default());
-            let says = if tool.is_empty() { text } else { tool };
-            (kind, says, step["cutOff"].as_bool())
-        })
-        .collect();
     let question = "Today is Friday.\n\nWhat is \"poem.txt\" about?";
     assert_eq!(
-        shown,
+        steps_of(&body),
         [
             ("user", question, Some(false)),
             ("assistant", "Let me read it.", Some(false)),
@@ -415,10 +460,94 @@ async fn a_session_with_its_prompts_on_reads_as_the_chat_it_was() -> TestResult 
             ("assistant", "It does not say.", Some(false)),
         ]
     );
+    let steps = &body["transcript"]["steps"];
     assert_eq!(steps[1]["reasoning"], "I have to read it.");
     let result = steps[3]["text"].as_str().unwrap_or_default();
     assert!(result.contains("A line of the poem. A line") && !result.contains("TRUNCATED"));
     assert_eq!(body["transcript"]["instructions"], "Be brief.\nBe kind.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_question_that_only_the_log_has_is_shown_to_who_may_read_the_log() -> TestResult {
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let project = Uuid::new_v4();
+    let session = Session::of("session-4", None, 0);
+    let spans = json!({ "resourceSpans": [session_with_prompts(&session)] });
+    assert_eq!(send_request(&ch, project, TRACES, &spans).await?, 8);
+    let questions = [(0, "What is \"poem.txt\" about?"), (30, "Who wrote it?")];
+    let logs = session.logged_questions("", &questions);
+    assert_eq!(send_request(&ch, project, LOGS, &logs).await?, 2);
+
+    let path = "/telemetry/llm/conversation";
+    let about = json!({ "key": "c:session-4" });
+    let body = answer_of(&router_of(ch.clone(), project), path, about.clone()).await?;
+    assert_eq!(
+        steps_of(&body),
+        [
+            (
+                "user",
+                "Today is Friday.\n\nWhat is \"poem.txt\" about?",
+                Some(false)
+            ),
+            ("assistant", "Let me read it.", Some(false)),
+            ("tool_call", "read_file", Some(false)),
+            ("tool_result", "read_file", Some(true)),
+            ("assistant", "It is about the sea.", Some(false)),
+            ("user", "Who wrote it?", Some(false)),
+            ("assistant", "It does not say.", Some(false)),
+        ]
+    );
+
+    let state = AnalyticsApiState::new(ch, Arc::new(ReadsTraces(project)));
+    let body = answer_of(&analytics_router(Arc::new(state)), path, about).await?;
+    assert_eq!(
+        steps_of(&body)[4..],
+        [
+            ("history_cut_off", "", Some(false)),
+            ("assistant", "It is about the sea.", Some(false)),
+            ("history_cut_off", "", Some(false)),
+            ("assistant", "It does not say.", Some(false)),
+        ]
+    );
+    Ok(())
+}
+
+/// The payloads are on the spans only where `traces` is on, and the questions in the log without.
+#[tokio::test]
+async fn a_session_that_sends_no_chat_goes_by_the_questions_in_its_log() -> TestResult {
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let project = Uuid::new_v4();
+    let session = Session::of("session-7", None, 0);
+    let trace = Uuid::new_v4().simple().to_string();
+    let call = json!({
+        "gen_ai.request.model": "gemini-2.5-flash-lite",
+        "gen_ai.prompt.name": session.question_id(0),
+    });
+    let spans = [
+        session.span(&trace, (1, 0, "user_prompt", 0, 20), &json!({})),
+        session.span(&trace, (2, 1, "llm_call", 1, 5), &call),
+    ];
+    let spans = json!([{ "resource": session.resource(), "scopeSpans": [{ "spans": spans }] }]);
+    let spans = json!({ "resourceSpans": spans });
+    assert_eq!(send_request(&ch, project, TRACES, &spans).await?, 2);
+    let question = "Which test fails?";
+    let logs = session.logged_questions(&trace, &[(0, question)]);
+    assert_eq!(send_request(&ch, project, LOGS, &logs).await?, 1);
+
+    let router = router_of(ch, project);
+    let body = answer_of(&router, "/telemetry/llm/conversations", json!({})).await?;
+    assert_eq!(body["conversations"][0]["title"], question);
+    let about = json!({ "key": "c:session-7" });
+    let body = answer_of(&router, "/telemetry/llm/conversation", about).await?;
+    assert_eq!(
+        steps_of(&body),
+        [
+            ("user", question, Some(false)),
+            ("silent_answer", "", Some(false)),
+        ]
+    );
+    assert_eq!(body["transcript"]["contentRecorded"], true);
     Ok(())
 }
 

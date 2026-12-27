@@ -11,16 +11,18 @@ use super::attributes::{half_of_a_character, parse_json};
 /// had: `...[TRUNCATED: original length 52133]`.
 const MARK: &str = "[TRUNCATED";
 
-/// What there is of a text whose end was cut off: the list or the map it begins, or the text
-/// before the mark. Nothing when nothing says that it was cut off.
+/// What there is of a text whose end was cut off: the list, the map or the text in quotes it
+/// begins, or the text before the mark. Nothing when nothing says that it was cut off.
 pub(super) fn read_cut_off(text: &str) -> Option<Value> {
     let text = trim(text);
     let marked = before_the_mark(text);
-    let kept = marked.unwrap_or(text);
     // Without a mark, numbers in brackets can be all there was: `[1, 2`.
-    let can_be_json = kept.starts_with(['[', '{']) && (marked.is_some() || kept.contains('"'));
+    let can_be_json = match marked {
+        Some(kept) => kept.starts_with(['[', '{', '"']),
+        None => text.starts_with(['[', '{']) && text.contains('"'),
+    };
     can_be_json
-        .then(|| parse_json(&closed(kept)?))
+        .then(|| parse_json(&closed(marked.unwrap_or(text))?))
         .flatten()
         .or_else(|| marked.map(Value::from))
 }
@@ -31,9 +33,9 @@ fn before_the_mark(text: &str) -> Option<&str> {
         .then(|| before.strip_suffix("...").unwrap_or(before))
 }
 
-/// The list or the map that `text` begins, closed where the text stops. A text in it keeps what
-/// there is of it; half a name, or a name without its value, is left out. Nothing when `text`
-/// begins neither: `[BUG] It is slow` does not.
+/// The list, the map or the text in quotes that `text` begins, closed where it stops. A text in
+/// it keeps what there is of it; half a name, or a name without its value, is left out. Nothing
+/// when `text` begins none of them: `[BUG] It is slow` does not.
 fn closed(text: &str) -> Option<String> {
     // What closes each list and map that is open.
     let mut open: Vec<char> = Vec::new();
@@ -64,6 +66,10 @@ fn closed(text: &str) -> Option<String> {
                 let (length, is_closed) = text_in_quotes(text.get(at..)?);
                 at += length;
                 if is_closed {
+                    // More stands after a text of its own: a quote only opens what was said.
+                    if open.is_empty() {
+                        return None;
+                    }
                     at += 1;
                 } else if is_value {
                     return Some(format!("{}\"{}", text.get(..at)?, closing(&open)));
@@ -200,6 +206,14 @@ mod tests {
             (
                 "Look at th...[TRUNCATED: original length 12001]",
                 json!("Look at th"),
+            ),
+            (
+                r#""Be brief.\nSay \"hi\"...[TRUNCATED: original length 12001]"#,
+                json!("Be brief.\nSay \"hi\""),
+            ),
+            (
+                r#""Hi", "hey" or "hel...[TRUNCATED: original length 12001]"#,
+                json!("\"Hi\", \"hey\" or \"hel"),
             ),
             ("[BUG] Look at th...[TRUNCATED]", json!("[BUG] Look at th")),
         ] {

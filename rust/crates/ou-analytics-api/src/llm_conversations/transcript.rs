@@ -26,6 +26,18 @@ pub(super) struct LlmLogEventCall {
     pub(super) is_model_call: bool,
 }
 
+impl From<&LlmConversationCall> for LlmLogEventCall {
+    fn from(call: &LlmConversationCall) -> Self {
+        Self {
+            span_id: call.span_id.clone(),
+            trace_id: call.trace_id.clone(),
+            start_ms: call.start_ms,
+            end_ms: call.end_ms,
+            is_model_call: call.kind == LlmCallKind::Answer,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct LlmLogEventWindow {
     pub(super) start_ms: i64,
@@ -373,6 +385,7 @@ pub(super) fn read_log_events_content(records: &[LlmLogEventRecord]) -> LlmCallC
 
 pub(super) fn merge_call_content(span: LlmCallContent, logs: LlmCallContent) -> LlmCallContent {
     LlmCallContent {
+        prompt_name: span.prompt_name,
         system_instructions: if !span.system_instructions.is_empty() {
             span.system_instructions
         } else {
@@ -548,6 +561,11 @@ pub(super) fn title_from_log_records(records: &[LlmLogEventRecord]) -> String {
         .values()
         .map(|records| newest_question(&read_log_events_content(records).input))
         .find(|question| !question.is_empty())
+        .or_else(|| {
+            let logged = records.iter().filter_map(LoggedQuestion::of_record);
+            let first = logged.min_by_key(|question| question.at_ms)?;
+            Some(first_line_title(&first.text, LLM_TRANSCRIPT_TITLE_LENGTH))
+        })
         .unwrap_or_default()
 }
 
@@ -847,6 +865,8 @@ pub(super) struct TranscriptBuilder {
     pub(super) shown_tool_result_ids: HashSet<String>,
     /// The last message of each chat history that was cut off.
     pub(super) cut_off_histories: HashSet<String>,
+    /// The id and the time of each logged question of which a call was seen.
+    pub(super) logged_questions: HashSet<(String, i64)>,
     pub(super) instructions_seen: HashSet<String>,
     pub(super) instructions: String,
     /// What an app told the AI before a question of which nothing arrived.
@@ -905,7 +925,7 @@ impl TranscriptBuilder {
     /// Says that the rest of a call's chat history is missing, which ends with `last`: once for
     /// each place where it was cut off, and again when the history shows nothing new after an
     /// answer, as what was said to the AI since then is missing with it.
-    fn note_cut_off_history(
+    pub(super) fn note_cut_off_history(
         &mut self,
         last: &LlmMessage,
         shown_before: usize,
@@ -1323,8 +1343,11 @@ fn complete_answers(calls: &mut [LlmConversationCall]) {
 }
 
 /// Builds a deduplicated, chronologically ordered transcript from one conversation's
-/// calls (`LlmConversationTranscriptUtil.build`).
-pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
+/// calls (`LlmConversationTranscriptUtil.build`) and the questions their client logged.
+pub fn build_transcript(
+    calls_input: &[LlmConversationCall],
+    questions: &[LoggedQuestion],
+) -> LlmTranscript {
     let mut calls: Vec<LlmConversationCall> = calls_input.to_vec();
     calls.sort_by(|a, b| {
         a.start_ms
@@ -1458,9 +1481,11 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
         }
 
         let mut occurrences: HashMap<String, usize> = HashMap::new();
+        let mut new_messages: Vec<&LlmMessage> = Vec::new();
         let shown_before = builder.steps.len();
         for msg in &call.content.input {
             if builder.take_if_new(msg, &mut occurrences) {
+                new_messages.push(msg);
                 let mut at_ms = meta.start_ms;
                 if !call.trace_id.is_empty()
                     && is_question(msg)
@@ -1477,9 +1502,7 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
             }
         }
 
-        if let Some(last) = call.content.input.last().filter(|last| last.cut_off) {
-            builder.note_cut_off_history(last, shown_before, &meta);
-        }
+        builder.complete_history(call, &new_messages, questions, shown_before, &meta);
 
         let answer = call.content.output.first();
         let answer_from = builder.steps.len();
@@ -1610,7 +1633,7 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
         models,
         users,
         service_ids,
-        content_recorded,
+        content_recorded: content_recorded || !builder.logged_questions.is_empty(),
     }
 }
 
@@ -2062,13 +2085,16 @@ mod tests {
             },
         };
 
-        let transcript = build_transcript(&[
-            agent_call,
-            model_call_1,
-            tool_call_ok,
-            tool_call_fail,
-            model_call_2,
-        ]);
+        let transcript = build_transcript(
+            &[
+                agent_call,
+                model_call_1,
+                tool_call_ok,
+                tool_call_fail,
+                model_call_2,
+            ],
+            &[],
+        );
         assert_eq!(transcript.instructions, "Updated system prompt");
         assert!(transcript
             .steps
@@ -2250,14 +2276,17 @@ mod tests {
                 ..LlmCallContent::default()
             },
         };
-        let edge_tx = build_transcript(&[
-            failed_wrapper,
-            ok_child_embed,
-            failed_retrieval,
-            empty_parts_answer,
-            silent_answer,
-            failed_non_text_answer,
-        ]);
+        let edge_tx = build_transcript(
+            &[
+                failed_wrapper,
+                ok_child_embed,
+                failed_retrieval,
+                empty_parts_answer,
+                silent_answer,
+                failed_non_text_answer,
+            ],
+            &[],
+        );
         assert!(edge_tx
             .steps
             .iter()
