@@ -141,17 +141,6 @@ impl SsrfGuardedOidcHttpFetcher {
             retry: RetryConfig::default(),
         }
     }
-
-    /// Validates a URL and resolved IPs against `self.policy` (exposed for direct egress checks).
-    pub fn validate_target(
-        &self,
-        raw_url: &str,
-        resolved_ips: &[IpAddr],
-    ) -> Result<Url, AuthError> {
-        self.policy
-            .validate_url_and_ips(raw_url, resolved_ips)
-            .map_err(AuthError::from)
-    }
 }
 
 #[async_trait]

@@ -1072,22 +1072,24 @@ mod tests {
         assert!(resolve_allowed_id_token_algorithms(Some(&["HS256".to_string()])).is_empty());
 
         // SSRF egress guard blocks loopback & cloud IMDS
-        let ssrf_fetcher = SsrfGuardedOidcHttpFetcher::default();
-        assert!(ssrf_fetcher
-            .validate_target("http://169.254.169.254/latest/meta-data", &[])
-            .is_err());
-        assert!(ssrf_fetcher
-            .validate_target(
+        let policy = SsrfGuardedOidcHttpFetcher::default().policy;
+        let elsewhere = [IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))];
+        for (url, addresses, is_reached) in [
+            ("http://169.254.169.254/latest/meta-data", &[][..], false),
+            (
                 "http://127.0.0.1:8080/.well-known/openid-configuration",
-                &[]
-            )
-            .is_err());
-        assert!(ssrf_fetcher
-            .validate_target(
+                &[],
+                false,
+            ),
+            (
                 "https://idp.example.com/.well-known/openid-configuration",
-                &[IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]
-            )
-            .is_ok());
+                &elsewhere,
+                true,
+            ),
+        ] {
+            let answer = policy.validate_url_and_ips(url, addresses);
+            assert_eq!(answer.is_ok(), is_reached, "{url}");
+        }
 
         let rng = SystemRandom::new();
         let now = Utc

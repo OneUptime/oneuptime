@@ -7,8 +7,6 @@ use crate::recorded_recharges::{Asked, RecordedRecharges};
 use crate::support::*;
 use axum::http::StatusCode;
 use chrono::{DateTime, TimeZone, Utc};
-use ou_auth::crypto_tokens::TokenSigningKey;
-use ou_auth::invitation_sso_sign_in::verify_expiring_invitation_token;
 use ou_base_api::ProjectAuthState;
 use ou_billing::{
     BillingError, BillingProvider, BillingSubscription, ExtendTrialRequest, Invoice, InvoiceCharge,
@@ -2247,19 +2245,18 @@ async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResu
         qp.get("email").map(String::as_str),
         Some("outsider@else.test")
     );
+    // The sign-up takes the link's token for seven days, for this account and address only.
+    assert_eq!(qp.len(), 2, "{link}");
     let token = qp.get("token").ok_or("missing token")?;
-    let expires: i64 = qp.get("expires").ok_or("missing expires")?.parse()?;
-    let signature = qp.get("signature").ok_or("missing signature")?;
-    let signing_key =
-        TokenSigningKey::from_encryption_secret(Some(&fx.state.config.encryption_secret));
-    assert!(verify_expiring_invitation_token(
-        &signing_key,
-        token,
-        PROJECT,
-        expires,
-        signature,
-        fx.now_ms() / 1_000,
-    ));
+    let seven_days_ms = 7 * 24 * 60 * 60 * 1_000;
+    assert_eq!(
+        fx.store.registration_token(token).await?,
+        Some((
+            OUTSIDER.to_string(),
+            "outsider@else.test".to_string(),
+            fx.now_ms() + seven_days_ms
+        ))
+    );
 
     // Also works by { projectId, email } (ServerEmailLog "Get Invitation Link" flow).
     let by_email = fx

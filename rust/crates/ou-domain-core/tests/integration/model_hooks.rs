@@ -6,6 +6,10 @@
 
 use crate::recorded_recharges::{Asked, RecordedRecharges};
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_auth::sso_hooks::{
+    register_sso_model_hooks, NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE,
+    REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE,
+};
 use ou_billing::{
     BillingError, BillingProvider, BillingSettings, BillingSubscription, Invoice, InvoiceCharge,
     InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
@@ -25,8 +29,7 @@ use ou_domain_core::billing_projects::DIRECT_PLAN_UPDATE_REFUSED_MESSAGE;
 use ou_domain_core::hooks::{
     register_model_hooks, register_model_hooks_with_billing, register_model_hooks_with_deps,
     register_model_hooks_with_relays, CoreHookDeps, ProjectBillingConfig, ProjectHooks,
-    FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE, NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE,
-    REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE, VIEW_DELETE_REFUSED_MESSAGE,
+    FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE, VIEW_DELETE_REFUSED_MESSAGE,
     VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
 };
 use ou_domain_core::monitors_probes::{
@@ -1879,8 +1882,8 @@ impl AccessChangeAnnouncer for RecordingAccessAnnouncer {
     }
 }
 
-/// `ProjectHooks` refuses turning on `requireSsoForLogin` (or pinning a provider)
-/// when no enabled SSO provider can sign people in to the project, accepts it once
+/// Turning on `requireSsoForLogin` (or pinning a provider) is refused
+/// when no enabled SSO provider can sign people in to the project, accepted once
 /// an enabled provider reaches the project (project-level or global), and announces
 /// `SignInRulesChanged` / `ProjectBlockChanged` so `PgAuthResolver` immediately
 /// drops stale cached project standing.
@@ -1893,6 +1896,7 @@ async fn project_hooks_enforce_sso_lockout_guard_and_announce_access_changes() -
 
     let mut hooks = PgHookRegistry::new();
     register_model_hooks_with_relays(&mut hooks, PermissionRefreshRelay::new(), access_relay)?;
+    register_sso_model_hooks(&mut hooks)?;
     let svc = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -2054,7 +2058,8 @@ async fn project_hooks_enforce_sso_lockout_guard_and_announce_access_changes() -
         }]
     );
 
-    // 6. Restricted GlobalSSO does not reach the project until an enabled GlobalSSOProject attaches it.
+    // 6. A restricted GlobalSSO attached to another project does not reach this project
+    // until an enabled GlobalSSOProject attaches it too.
     let global_sso_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "GlobalSSO"
@@ -2065,6 +2070,24 @@ async fn project_hooks_enforce_sso_lockout_guard_and_announce_access_changes() -
                    'https://idp.example.com/global', 'https://idp.example.com', 'cert', true, true, 1)"#,
     )
     .bind(global_sso_id)
+    .execute(&pool)
+    .await?;
+    let other_project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Other', $2)"#,
+    )
+    .bind(other_project_id)
+    .bind(format!("other-{}", other_project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "GlobalSSOProject" ("_id", "globalSsoId", "projectId", "isEnabled", "version")
+           VALUES ($1, $2, $3, true, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(global_sso_id)
+    .bind(other_project_id)
     .execute(&pool)
     .await?;
 

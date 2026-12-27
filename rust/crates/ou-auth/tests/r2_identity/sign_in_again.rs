@@ -19,7 +19,7 @@ use ou_auth::oidc::{
     OidcStateCookiePayload,
 };
 use ou_auth::passkeys::FailingChallengeStore;
-use ou_auth::reauthentication::record_reauthentication_confirmation;
+use ou_auth::reauthentication::reauthentication_confirmed_key;
 use ou_auth::request_origin::{
     create_saml_sign_in_again_request_id, read_saml_sign_in_again_request_id,
     SAML_SIGN_IN_AGAIN_REQUEST_PREFIX,
@@ -424,6 +424,18 @@ async fn webauthn_registration_checks_valkey_reauthentication_and_fails_closed()
     assert_eq!(sessions.len(), 1);
     let session_id = sessions[0].id.clone();
 
+    // As the page that confirmed it's them writes it (`ou_domain_core::reauthentication`).
+    async fn confirm_session(
+        app: &App,
+        session_id: &str,
+        user_id: &str,
+        confirmed_at: i64,
+    ) -> TestResult {
+        let kept = json!({ "userId": user_id, "confirmedAt": confirmed_at }).to_string();
+        let key = reauthentication_confirmed_key(session_id);
+        let ten_minutes = std::time::Duration::from_secs(600);
+        Ok(app.state.challenges.set(&key, kept, ten_minutes).await?)
+    }
     async fn ask_options(
         app: &App,
         cookies: &str,
@@ -447,21 +459,15 @@ async fn webauthn_registration_checks_valkey_reauthentication_and_fails_closed()
 
     // 2. Expired confirmation (>10 minutes ago) -> 400 Bad Request with refusalCode.
     let expired_ms = Utc::now().timestamp_millis() - (11 * 60 * 1000);
-    record_reauthentication_confirmation(
-        app.state.challenges.as_ref(),
-        &session_id,
-        &ada.id,
-        expired_ms,
-    )
-    .await?;
+    confirm_session(&app, &session_id, &ada.id, expired_ms).await?;
     let (st, body) = ask_options(&app, &cookies).await?;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["refusalCode"], "reauthentication_required");
     assert_eq!(body["reauthenticationPurpose"], "OwnSignIn");
 
     // 3. Confirmation for a different user -> 400 Bad Request with refusalCode.
-    record_reauthentication_confirmation(
-        app.state.challenges.as_ref(),
+    confirm_session(
+        &app,
         &session_id,
         "other-user-id",
         Utc::now().timestamp_millis(),
@@ -473,13 +479,7 @@ async fn webauthn_registration_checks_valkey_reauthentication_and_fails_closed()
     assert_eq!(body["reauthenticationPurpose"], "OwnSignIn");
 
     // 4. Fresh confirmation in Valkey/ChallengeStore -> 200 OK with options!
-    record_reauthentication_confirmation(
-        app.state.challenges.as_ref(),
-        &session_id,
-        &ada.id,
-        Utc::now().timestamp_millis(),
-    )
-    .await?;
+    confirm_session(&app, &session_id, &ada.id, Utc::now().timestamp_millis()).await?;
     let (st, ans) = ask_options(&app, &cookies).await?;
     assert_eq!(st, StatusCode::OK, "{ans}");
     assert!(ans["options"]["challenge"].is_string());

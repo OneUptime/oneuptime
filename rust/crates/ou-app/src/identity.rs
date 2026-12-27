@@ -18,6 +18,7 @@ use ou_auth::attempt_limits::AttemptLimits;
 use ou_auth::attribution::SignUpAttribution;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::failed_sign_ins::{FailedSignInCache, FailedSignIns};
+use ou_auth::first_admin;
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHttpFetcher};
 use ou_auth::passkeys::CacheChallengeStore;
@@ -50,15 +51,8 @@ use crate::keys::encryption_secret;
 use crate::licensing::LicensingRelay;
 use crate::new_accounts::NewAccounts;
 
-/// What the installation's own setup token is derived for (Node's
-/// `DERIVED_SETUP_TOKEN_LABEL`).
-pub const SETUP_TOKEN_LABEL: &str = "oneuptime-first-admin-setup-token";
-
-/// How many bytes of the derived key the setup token is (Node's `DERIVED_SETUP_TOKEN_BYTES`).
-const SETUP_TOKEN_BYTES: usize = 16;
-
-/// The longest setup token taken from the environment (Node's `SETUP_TOKEN_MAX_LENGTH`).
-const SETUP_TOKEN_MAX_LENGTH: usize = 512;
+/// The setting that holds the server's own setup token.
+const SETUP_TOKEN_SETTING: &str = "ONEUPTIME_SETUP_TOKEN";
 
 /// The sign-in configuration Node reads from its environment, signing with
 /// `signing_key`.
@@ -111,28 +105,10 @@ pub fn first_account_setup_token(env: &EnvSource, auth: &AuthConfig) -> Option<S
     Some(setup_token(env, &auth.token_signing_key))
 }
 
-/// `ONEUPTIME_SETUP_TOKEN` without the whitespace around it, when it is set
-/// to a value of the server's own (Node's `FirstAdminSetupToken.getConfiguredToken`):
-/// none when it is unset, blank, a value the repository ships, or longer than
-/// any sign-up could send.
-pub fn configured_setup_token(env: &EnvSource) -> Option<String> {
-    env.get("ONEUPTIME_SETUP_TOKEN")
-        .filter(|value| !ou_config::setup::is_shipped_secret_value(Some(value)))
-        .map(|value| value.trim().to_string())
-        .filter(|token| !token.is_empty() && token.encode_utf16().count() <= SETUP_TOKEN_MAX_LENGTH)
-}
-
-/// The server's setup token, as a server signing with `signing_key` takes it
-/// (Node's `FirstAdminSetupToken.getToken`): the configured one, or the one
-/// derived from the key.
+/// The server's setup token, as a server signing with `signing_key` takes it: the one
+/// `ONEUPTIME_SETUP_TOKEN` sets, or one derived from the key ([`first_admin::setup_token`]).
 pub fn setup_token(env: &EnvSource, signing_key: &TokenSigningKey) -> String {
-    configured_setup_token(env).unwrap_or_else(|| {
-        let key = signing_key.derive_key(SETUP_TOKEN_LABEL);
-        key.iter()
-            .take(SETUP_TOKEN_BYTES)
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    })
+    first_admin::setup_token(env.get(SETUP_TOKEN_SETTING), signing_key)
 }
 
 /// The setup token a process knows from its environment alone, without the
@@ -141,8 +117,9 @@ pub fn setup_token(env: &EnvSource, signing_key: &TokenSigningKey) -> String {
 /// ENCRYPTION_SECRET when it is the operator's own. None when the server
 /// signs with the installation's own key instead.
 pub fn setup_token_from_env(env: &EnvSource) -> Option<String> {
-    if let Some(token) = configured_setup_token(env) {
-        return Some(token);
+    let configured = env.get(SETUP_TOKEN_SETTING);
+    if let Some(token) = first_admin::configured_setup_token(configured) {
+        return Some(token.to_string());
     }
     let key = TokenSigningKey::from_encryption_secret(Some(&encryption_secret(env)));
     key.is_encryption_secret_used()

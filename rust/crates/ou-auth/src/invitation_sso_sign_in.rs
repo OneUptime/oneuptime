@@ -36,9 +36,6 @@ pub const MAX_EMAILED_SSO_PROJECTS: usize = 20;
 /// once the registration token claims the account (`SIGN_UP_INVITATION_PROJECT_KEY`, #13904).
 pub const SIGN_UP_INVITATION_PROJECT_KEY: &str = "invitationProjectId";
 
-/// Purpose string for HMAC-signed, expiring team invitation links (#13904).
-pub const SIGNED_INVITATION_LINK_PURPOSE: &str = "team-member-invitation-link";
-
 /// What a link's signature is made for: nothing else is signed with it
 /// (`INVITATION_SSO_SIGN_IN_PURPOSE`).
 pub const INVITATION_SSO_SIGN_IN_PURPOSE: &str = "invitation-project-sso-sign-in";
@@ -540,45 +537,6 @@ async fn check_sign_up_invitation_sso(
     }))
 }
 
-/// Computes an HMAC-SHA256 signature binding an invitation token, project ID,
-/// and Unix expiry timestamp under `key` (#13904).
-pub fn sign_expiring_invitation_token(
-    key: &TokenSigningKey,
-    token: &str,
-    project_id: &str,
-    expires_at_unix: i64,
-) -> String {
-    let payload = format!(
-        "{SIGNED_INVITATION_LINK_PURPOSE}:{}:{}:{expires_at_unix}",
-        token.trim().to_ascii_lowercase(),
-        project_id.trim().to_ascii_lowercase(),
-    );
-    hex::encode(ou_crypto::derive_purpose_key(key.active_key(), &payload))
-}
-
-/// Verifies an HMAC-signed, expiring invitation link token in constant time (#13904).
-pub fn verify_expiring_invitation_token(
-    key: &TokenSigningKey,
-    token: &str,
-    project_id: &str,
-    expires_at_unix: i64,
-    signature: &str,
-    now_unix: i64,
-) -> bool {
-    let token = js_trim(token);
-    let project_id = js_trim(project_id);
-    let signature = js_trim(signature);
-    if !is_hyphenated_uuid(token)
-        || !is_hyphenated_uuid(project_id)
-        || !is_signature_shape(signature)
-        || expires_at_unix <= now_unix
-    {
-        return false;
-    }
-    let expected = sign_expiring_invitation_token(key, token, project_id, expires_at_unix);
-    bool::from(expected.as_bytes().ct_eq(signature.as_bytes()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,55 +567,6 @@ mod tests {
             magic_link_token: None,
             magic_link_expires_at: None,
         }
-    }
-
-    #[test]
-    fn signed_expiring_invitation_token_rejects_tampering_wrong_project_and_expiry() {
-        let key = TokenSigningKey::from_encryption_secret(Some("active-secret-key-for-tests-1234"));
-        let other_key =
-            TokenSigningKey::from_encryption_secret(Some("different-secret-key-for-tests-99"));
-        let token = "11111111-1111-4111-8111-111111111111";
-        let project = "22222222-2222-4222-8222-222222222222";
-        let other_project = "33333333-3333-4333-8333-333333333333";
-        let now = 1_700_000_000;
-        let exp = now + 7 * 86_400;
-
-        let sig = sign_expiring_invitation_token(&key, token, project, exp);
-        assert!(verify_expiring_invitation_token(
-            &key, token, project, exp, &sig, now
-        ));
-        // Tampered expiry
-        assert!(!verify_expiring_invitation_token(
-            &key,
-            token,
-            project,
-            exp + 1,
-            &sig,
-            now
-        ));
-        // Wrong project
-        assert!(!verify_expiring_invitation_token(
-            &key,
-            token,
-            other_project,
-            exp,
-            &sig,
-            now
-        ));
-        // Expired
-        assert!(!verify_expiring_invitation_token(
-            &key, token, project, exp, &sig, exp
-        ));
-        // Tampered signature
-        let mut bad = sig.clone();
-        bad.replace_range(0..1, if bad.starts_with('a') { "b" } else { "a" });
-        assert!(!verify_expiring_invitation_token(
-            &key, token, project, exp, &bad, now
-        ));
-        // Wrong signing key
-        assert!(!verify_expiring_invitation_token(
-            &other_key, token, project, exp, &sig, now
-        ));
     }
 
     #[tokio::test]

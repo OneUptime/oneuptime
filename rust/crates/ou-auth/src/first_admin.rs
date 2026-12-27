@@ -4,6 +4,7 @@
 
 use crate::crypto_tokens::TokenSigningKey;
 use crate::AuthError;
+use ou_config::setup::is_shipped_secret_value;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -42,18 +43,21 @@ pub const SETUP_TOKEN_MISSING_MESSAGE: &str = "This OneUptime server has no acco
 /// (`FIRST_ADMIN_SETUP_MESSAGES.setupTokenWrong`).
 pub const SETUP_TOKEN_WRONG_MESSAGE: &str = "This sign-up link does not hold this server's setup token, so no account was created. Open the link the install printed, or print it again on the server: npm run status-check on Docker Compose, helm status on Kubernetes.";
 
-/// The setup token the server takes (`FirstAdminSetupToken.getToken`):
-/// `configured` (the `ONEUPTIME_SETUP_TOKEN` setting), trimmed, unless it
-/// is empty, a shipped placeholder or longer than
-/// [`SETUP_TOKEN_MAX_LENGTH`]; otherwise the first
+/// The setup token the server was given, `configured` (the `ONEUPTIME_SETUP_TOKEN` setting)
+/// without the whitespace around it (`FirstAdminSetupToken.getConfiguredToken`): none when it is
+/// unset, blank, a value the repository ships, or longer than any sign-up could send.
+pub fn configured_setup_token(configured: Option<&str>) -> Option<&str> {
+    configured
+        .filter(|value| !is_shipped_secret_value(Some(value)))
+        .map(str::trim)
+        .filter(|token| fits(token))
+}
+/// The setup token the server takes (`FirstAdminSetupToken.getToken`): the
+/// [`configured_setup_token`], or else the first
 /// [`DERIVED_SETUP_TOKEN_BYTES`] bytes of the token signing key's
 /// derivation for the setup token, in hex.
 pub fn setup_token(configured: Option<&str>, key: &TokenSigningKey) -> String {
-    let configured = configured
-        .filter(|value| !ou_http_kit::is_shipped_secret_value(Some(value)))
-        .map(str::trim)
-        .filter(|token| fits(token));
-    match configured {
+    match configured_setup_token(configured) {
         Some(token) => token.to_string(),
         None => {
             hex::encode(&key.derive_key(DERIVED_SETUP_TOKEN_LABEL)[..DERIVED_SETUP_TOKEN_BYTES])

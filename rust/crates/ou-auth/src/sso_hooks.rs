@@ -861,34 +861,6 @@ impl CreateLimit for NewProjectRule {
     }
 }
 
-/// Checks whether setting `require_sso` / `required_provider_id` on `project_id` is safe.
-pub async fn assert_project_sso_requirement_valid(
-    pool: &PgPool,
-    project_id: Uuid,
-    require_sso: bool,
-    required_provider_id: Option<Uuid>,
-) -> Result<(), DbError> {
-    if !require_sso {
-        return Ok(());
-    }
-    let world = SsoWorld::load(pool).await?;
-    let ways = world.ways_into_project(project_id);
-    if let Some(required_id) = required_provider_id {
-        if !ways.contains(&required_id) {
-            return Err(DbError::BadData(
-                REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE.to_string(),
-            ));
-        }
-        return Ok(());
-    }
-    if ways.is_empty() {
-        return Err(DbError::BadData(
-            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string(),
-        ));
-    }
-    Ok(())
-}
-
 /// Checks whether turning on server-wide `GlobalConfig.requireSsoForLogin` would lock out any project.
 pub async fn assert_server_require_sso_valid(pool: &PgPool) -> Result<(), DbError> {
     let world = SsoWorld::load(pool).await?;

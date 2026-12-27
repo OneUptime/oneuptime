@@ -22,7 +22,6 @@ use crate::request_origin::REAUTHENTICATION_WINDOW_IN_MINUTES;
 use crate::AuthError;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
 
 /// Cache key prefix where `Reauthentication` keeps a session's in-place
 /// confirmation (`reauthentication:confirmed:<sessionId>`, #13891).
@@ -34,26 +33,6 @@ pub fn reauthentication_confirmed_key(session_id: &str) -> String {
         "{REAUTHENTICATION_CONFIRMED_KEY_PREFIX}{}",
         session_id.trim().to_ascii_lowercase()
     )
-}
-
-/// Records an in-place reauthentication confirmation in `store` for
-/// `REAUTHENTICATION_WINDOW_IN_MINUTES` (10 min), in the exact JSON format
-/// shared with Node and `ou-domain-core` (`#13891`).
-pub async fn record_reauthentication_confirmation(
-    store: &dyn ChallengeStore,
-    session_id: &str,
-    user_id: &str,
-    now_ms: i64,
-) -> Result<(), AuthError> {
-    let key = reauthentication_confirmed_key(session_id);
-    let value = json!({
-        "userId": user_id,
-        "confirmedAt": now_ms,
-    })
-    .to_string();
-    let ttl =
-        Duration::from_secs(u64::try_from(REAUTHENTICATION_WINDOW_IN_MINUTES * 60).unwrap_or(600));
-    store.set(&key, value, ttl).await
 }
 
 /// Checks whether `session_id` has an active in-place reauthentication
@@ -290,6 +269,7 @@ fn issued_challenge(
 mod tests {
     use super::*;
     use crate::passkeys::{FailingChallengeStore, InMemoryChallengeStore};
+    use std::time::Duration;
 
     #[tokio::test]
     async fn reauthentication_confirmation_checks_window_user_and_fails_closed(
@@ -297,7 +277,10 @@ mod tests {
         let store = InMemoryChallengeStore::new();
         let now = 1_730_000_000_000_i64;
         assert!(!is_reauthentication_confirmed(&store, "sess-1", "user-1", now).await?);
-        record_reauthentication_confirmation(&store, "SESS-1", "user-1", now).await?;
+        // As the page that confirmed it's them writes it (`ou_domain_core::reauthentication`).
+        let kept = json!({ "userId": "User-1", "confirmedAt": now }).to_string();
+        let key = reauthentication_confirmed_key("SESS-1");
+        store.set(&key, kept, Duration::from_secs(600)).await?;
         assert!(is_reauthentication_confirmed(&store, "sess-1", "user-1", now + 60_000).await?);
         // Wrong user is refused.
         assert!(!is_reauthentication_confirmed(&store, "sess-1", "user-2", now + 60_000).await?);

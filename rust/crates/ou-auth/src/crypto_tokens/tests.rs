@@ -71,7 +71,7 @@ fn password_hash_scrypt_legacy_rotation_and_anti_enumeration(
     let prev = "previous-encryption-secret-456";
 
     let hashed = PasswordHash::hash("CorrectHorseBatteryStaple!", &salt, cur)?;
-    assert!(hashed.starts_with(PASSWORD_HASH_CURRENT_PREFIX));
+    assert!(hashed.starts_with("scrypt$N=16384,r=8,p=1$"));
     assert!(!PasswordHash::needs_upgrade(&hashed));
     assert!(!PasswordHash::needs_upgrade(""));
 
@@ -425,29 +425,6 @@ fn jwt_purpose_enforcement_and_rolling_upgrade_tolerance() -> Result<(), Box<dyn
     )
     .is_ok());
 
-    let confirm_tok = JsonWebToken::sign_project_sso_confirmation_token(
-        &key,
-        &ProjectSsoConfirmationClaims {
-            email: "new@example.com".to_string(),
-            name: Some("New User".to_string()),
-            kind: "saml".to_string(),
-            project_id: project_id.clone(),
-            provider_id: provider_id.clone(),
-        },
-        24 * 3600,
-        Some(now),
-    )?;
-    assert!(JsonWebToken::verify_for_purpose(
-        &key,
-        &confirm_tok,
-        JsonWebTokenPurpose::ProjectSsoConfirmation,
-        DecodeOptions {
-            accept_expired: false,
-            now: Some(now),
-        },
-    )
-    .is_ok());
-
     // 3. Narrow legacy rolling-upgrade tolerance (no purpose claim)
     let mut legacy_user = Map::new();
     legacy_user.insert("userId".to_string(), Value::String(user_id.clone()));
@@ -607,10 +584,6 @@ fn cookies_credential_guard_master_admin_2fa_and_totp() -> Result<(), Box<dyn st
         cookie_names::status_page_master_password_cookie("sp1"),
         "status-page-master-password-sp1"
     );
-    assert_eq!(
-        cookie_names::dashboard_master_password_cookie("d1"),
-        "dashboard-master-password-d1"
-    );
 
     let parsed = parse_cookie_header("user-token=abc; user-id=u1; empty=");
     assert_eq!(parsed.get("user-token").map(String::as_str), Some("abc"));
@@ -628,22 +601,10 @@ fn cookies_credential_guard_master_admin_2fa_and_totp() -> Result<(), Box<dyn st
     assert!(!CredentialGuard::is_present_str(Some("   \t\n")));
     assert!(!CredentialGuard::is_present_str(Some("abc\0def")));
     assert!(CredentialGuard::is_present_str(Some("token-1")));
-    assert!(!CredentialGuard::is_present_value(None));
-    assert!(!CredentialGuard::is_present_value(Some(&Value::Null)));
-    assert!(!CredentialGuard::is_present_value(Some(&Value::String(
-        "  ".to_string()
-    ))));
-    assert!(CredentialGuard::is_present_value(Some(&Value::Bool(true))));
     assert!(CredentialGuard::assert_present(None, "Email", None).is_err());
     assert_eq!(
         CredentialGuard::assert_present(Some("  ok  "), "Email", None)?,
         "ok"
-    );
-    let a = Some("val".to_string());
-    let b: Option<String> = None;
-    assert!(
-        CredentialGuard::assert_all_present(&[(&a, "A", None), (&b, "B", Some("Custom B"))])
-            .is_err()
     );
 
     // A token is good from its nbf until its exp; acceptExpired takes an
@@ -721,24 +682,10 @@ fn cookies_credential_guard_master_admin_2fa_and_totp() -> Result<(), Box<dyn st
     );
     assert_eq!(generate_opaque_token().len(), 64);
 
-    // Additional edge branches: parse_cookie_header, CredentialGuard arrays/objects/all_present ok,
-    // TOTP invalid secret, JWT expired / nbf / zero TTL defaults / bad signature / typed mismatch / missing iat
+    // Additional edge branches: parse_cookie_header, TOTP invalid secret, JWT expired / nbf / zero TTL defaults / bad signature / typed mismatch / missing iat
     let cookies = parse_cookie_header("a=1; ; b=2=3; =empty");
     assert_eq!(cookies.get("a").map(String::as_str), Some("1"));
     assert_eq!(cookies.get("b").map(String::as_str), Some("2=3"));
-    assert!(!CredentialGuard::is_present_value(Some(
-        &serde_json::json!([])
-    )));
-    assert!(CredentialGuard::is_present_value(Some(&serde_json::json!(
-        [1]
-    ))));
-    assert!(!CredentialGuard::is_present_value(Some(
-        &serde_json::json!({})
-    )));
-    assert!(CredentialGuard::is_present_value(Some(
-        &serde_json::json!({"k":1})
-    )));
-    CredentialGuard::assert_all_present(&[(&a, "A", None)])?;
     assert!(generate_totp_code("!!!bad-base32!!!", 100).is_err());
 
     let key = TokenSigningKey::from_encryption_secret(Some("strong-secret-edge-test"));

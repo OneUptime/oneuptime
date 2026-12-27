@@ -467,26 +467,14 @@ pub(super) async fn invitation_link(
         format!("{origin}/accounts")
     } else {
         let token = Uuid::new_v4().to_string();
-        let now_ms = state.now_ms();
-        let expires_at_ms =
-            now_ms.saturating_add(INVITATION_SSO_SIGN_IN_EXPIRY_DAYS.saturating_mul(86_400_000));
+        let lives_for_ms = REGISTRATION_LINK_EXPIRY_DAYS.saturating_mul(86_400_000);
+        let expires_at_ms = state.now_ms().saturating_add(lives_for_ms);
         state
             .store
             .save_registration_token(&user.id, &email, &token, expires_at_ms)
             .await?;
-        let expires_at_unix = expires_at_ms / 1_000;
-        let signing_key =
-            TokenSigningKey::from_encryption_secret(Some(&state.config.encryption_secret));
-        let signature = sign_expiring_invitation_token(
-            &signing_key,
-            &token,
-            &member.project_id,
-            expires_at_unix,
-        );
         let encoded_email = utf8_percent_encode(&email, NON_ALPHANUMERIC);
-        format!(
-            "{origin}/accounts/register?email={encoded_email}&token={token}&expires={expires_at_unix}&signature={signature}"
-        )
+        format!("{origin}/accounts/register?email={encoded_email}&token={token}")
     };
 
     Ok(no_store_json(

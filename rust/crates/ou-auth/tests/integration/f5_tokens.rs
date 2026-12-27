@@ -108,7 +108,6 @@ fn every_purpose_has_its_wire_name() {
             "form-private-user-session-sign-out",
         ),
         (P::Reseller, "reseller"),
-        (P::ProjectSsoConfirmation, "project-sso-confirmation"),
     ];
     for (purpose, name) in names {
         assert_eq!(purpose.as_str(), name);

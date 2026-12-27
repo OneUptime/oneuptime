@@ -89,11 +89,6 @@ pub mod cookie_names {
         format!("dashboard-private-user-sign-out-{dashboard_id}")
     }
 
-    /// Dashboard master password cookie: `dashboard-master-password-<dashboardId>`.
-    pub fn dashboard_master_password_cookie(dashboard_id: &str) -> String {
-        format!("dashboard-master-password-{dashboard_id}")
-    }
-
     /// Dashboard sign-out cookie path: `/public-dashboard-api/private-user/logout/<dashboardId>`.
     pub fn dashboard_sign_out_path(dashboard_id: &str) -> String {
         format!("{DASHBOARD_SIGN_OUT_PATH_PREFIX}/{dashboard_id}")

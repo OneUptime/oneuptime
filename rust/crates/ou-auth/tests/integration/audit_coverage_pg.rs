@@ -19,7 +19,7 @@ use ou_auth::router::{
     InvitationRecord, OidcProviderConfig, SamlProviderConfig, SsoManagedBy, UserRecord,
 };
 use ou_auth::server_sending::ServerEmailConfig;
-use ou_auth::sso_hooks::{assert_project_sso_requirement_valid, register_sso_model_hooks};
+use ou_auth::sso_hooks::register_sso_model_hooks;
 use ou_auth::sso_provider_writes::register_sign_in_rule_announcements;
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_db_pg::metadata::find_table;
@@ -293,15 +293,6 @@ async fn pg_sso_provider_writes_announcements_and_lockout_hooks() -> TestResult 
     bad_att.insert("teams".into(), json!([team_other.to_string()]));
     let bad_att_res = service.create(gsp_table, bad_att, &root, Vec::new()).await;
     assert!(matches!(bad_att_res, Err(DbError::BadData(_))));
-
-    // assert_project_sso_requirement_valid.
-    assert_project_sso_requirement_valid(&pool, proj_id, false, None).await?;
-    assert_project_sso_requirement_valid(&pool, proj_id, true, Some(Uuid::parse_str(&gsso_id)?))
-        .await?;
-    assert!(matches!(
-        assert_project_sso_requirement_valid(&pool, proj_id, true, Some(Uuid::new_v4())).await,
-        Err(DbError::BadData(_))
-    ));
 
     // ProjectSsoLockoutHooks create with requireSsoForLogin: true + required provider (reachable vs unreachable).
     let proj_table = find_table("Project").ok_or("Project")?;

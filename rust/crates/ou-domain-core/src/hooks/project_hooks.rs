@@ -265,145 +265,6 @@ pub(super) fn read_text_field(row: &PgRow, key: &str) -> Option<String> {
     }
 }
 
-/// Returns the lowercase UUIDs of every enabled SSO provider (`ProjectSSO`,
-/// `ProjectOIDC`, `GlobalSSO`, `GlobalOIDC`) that can sign people in to
-/// `project_id` (or to a brand-new project when `project_id` is `None`).
-pub(super) async fn reaching_sso_provider_ids(
-    service: &ou_db_pg::PgService,
-    project_id: Option<&str>,
-) -> Result<HashSet<String>, DbError> {
-    let mut ids: HashSet<String> = HashSet::new();
-    let id_select: Map<String, Value> = [("_id".to_string(), Value::Bool(true))]
-        .into_iter()
-        .collect();
-    let root = InteractionProps::root_no_hooks();
-
-    if let Some(pid) = project_id {
-        for table_name in ["ProjectSSO", "ProjectOIDC"] {
-            if let Some(table) = find_table(table_name) {
-                let mut query = Map::new();
-                query.insert("projectId".to_string(), Value::String(pid.to_string()));
-                query.insert("isEnabled".to_string(), Value::Bool(true));
-                let rows = service
-                    .find_by(table, query, Some(&id_select), None, 0, 1_000, &root, false)
-                    .await?
-                    .rows;
-                for row in rows {
-                    if let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) {
-                        ids.insert(id.to_ascii_lowercase());
-                    }
-                }
-            }
-        }
-    }
-
-    let global_select: Map<String, Value> = [
-        ("_id".to_string(), Value::Bool(true)),
-        ("restrictToAttachedProjects".to_string(), Value::Bool(true)),
-    ]
-    .into_iter()
-    .collect();
-
-    for (global_table_name, link_table_name, link_col) in [
-        ("GlobalSSO", "GlobalSSOProject", "globalSsoId"),
-        ("GlobalOIDC", "GlobalOIDCProject", "globalOidcId"),
-    ] {
-        let Some(global_table) = find_table(global_table_name) else {
-            continue;
-        };
-        let mut query = Map::new();
-        query.insert("isEnabled".to_string(), Value::Bool(true));
-        let rows = service
-            .find_by(
-                global_table,
-                query,
-                Some(&global_select),
-                None,
-                0,
-                1_000,
-                &root,
-                false,
-            )
-            .await?
-            .rows;
-        let mut restricted: HashSet<String> = HashSet::new();
-        for row in rows {
-            let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
-                continue;
-            };
-            let is_restricted = row
-                .get("restrictToAttachedProjects")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if is_restricted {
-                restricted.insert(id.to_ascii_lowercase());
-            } else {
-                ids.insert(id.to_ascii_lowercase());
-            }
-        }
-
-        if !restricted.is_empty() {
-            if let (Some(pid), Some(link_table)) = (project_id, find_table(link_table_name)) {
-                let mut lq = Map::new();
-                lq.insert("projectId".to_string(), Value::String(pid.to_string()));
-                lq.insert("isEnabled".to_string(), Value::Bool(true));
-                let link_select: Map<String, Value> = [(link_col.to_string(), Value::Bool(true))]
-                    .into_iter()
-                    .collect();
-                let links = service
-                    .find_by(
-                        link_table,
-                        lq,
-                        Some(&link_select),
-                        None,
-                        0,
-                        1_000,
-                        &root,
-                        false,
-                    )
-                    .await?
-                    .rows;
-                for link in links {
-                    if let Some(gid) = link.get(link_col).and_then(ou_db_pg::relation_id::read) {
-                        let key = gid.to_ascii_lowercase();
-                        if restricted.contains(&key) {
-                            ids.insert(key);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(ids)
-}
-
-/// Validates that requiring SSO (or pinning a required provider) will not lock
-/// everyone out of the project (`SsoRequirementChanges.ts`).
-pub(super) async fn assert_project_sso_requirement_valid(
-    service: &ou_db_pg::PgService,
-    project_id: Option<&str>,
-    require_sso: bool,
-    required_provider_id: Option<&str>,
-) -> Result<(), DbError> {
-    if !require_sso {
-        return Ok(());
-    }
-    let reaching = reaching_sso_provider_ids(service, project_id).await?;
-    if let Some(req_id) = required_provider_id {
-        if !reaching.contains(&req_id.to_ascii_lowercase()) {
-            return Err(DbError::BadData(
-                REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE.to_string(),
-            ));
-        }
-    } else if reaching.is_empty() {
-        return Err(DbError::BadData(
-            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string(),
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn read_i64_field(row: &PgRow, key: &str) -> Option<i64> {
     row.get(key).and_then(|v| {
         v.as_i64()
@@ -414,9 +275,9 @@ pub(super) fn read_i64_field(row: &PgRow, key: &str) -> Option<i64> {
 
 #[async_trait]
 impl ModelHooks for ProjectHooks {
-    /// Refuses creating a project with `requireSsoForLogin: true` when no enabled
-    /// unrestricted global SSO provider can sign people in to it
-    /// (`ProjectService.onBeforeCreate` -> `SsoRequirementChanges.beforeProjectCreate`).
+    /// Checks the new project's settings and fills in what every project starts with
+    /// (`ProjectService.onBeforeCreate`). Whether it may require single sign-on is
+    /// `ou_auth::sso_hooks`' to say.
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
@@ -514,27 +375,6 @@ impl ModelHooks for ProjectHooks {
                 }
             }
         }
-        if !create_by.props.is_root && !create_by.props.ignore_hooks {
-            let require_sso = create_by
-                .data
-                .get("requireSsoForLogin")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let required_provider = create_by
-                .data
-                .get("requireSsoWithSsoProviderId")
-                .and_then(ou_db_pg::relation_id::read);
-            if require_sso || required_provider.is_some() {
-                assert_project_sso_requirement_valid(
-                    ctx.service,
-                    None,
-                    require_sso,
-                    required_provider.as_deref(),
-                )
-                .await?;
-            }
-        }
-
         // Apply new-project defaults (INC-/IE-/ALT-/AE-/SM-/CASE- prefixes, 8 AI switches ON,
         // enableSecurityRiskCases = true, securityTrustPrivateAddresses = false,
         // requireUniqueNames = true).
@@ -716,10 +556,6 @@ impl ModelHooks for ProjectHooks {
             return Err(DbError::BadData(
                 DIRECT_PLAN_UPDATE_REFUSED_MESSAGE.to_string(),
             ));
-        }
-
-        if !update_by.props.is_root && !update_by.props.ignore_hooks {
-            validate_sso_requirement_on_update(ctx, &mut update_by).await?;
         }
 
         Ok(OnUpdate::new(update_by))
@@ -1046,70 +882,6 @@ impl ModelHooks for ProjectHooks {
             .await;
         Ok(())
     }
-}
-
-async fn validate_sso_requirement_on_update(
-    ctx: HookContext<'_>,
-    update_by: &mut UpdateBy,
-) -> Result<(), DbError> {
-    let sets_require_sso_true =
-        update_by.data.get("requireSsoForLogin") == Some(&Value::Bool(true));
-    let sets_required_provider = update_by
-        .data
-        .get("requireSsoWithSsoProviderId")
-        .and_then(ou_db_pg::relation_id::read)
-        .is_some();
-
-    if !sets_require_sso_true && !sets_required_provider {
-        return Ok(());
-    }
-
-    let sso_select: Map<String, Value> = [
-        ("_id".to_string(), Value::Bool(true)),
-        ("requireSsoForLogin".to_string(), Value::Bool(true)),
-        ("requireSsoWithSsoProviderId".to_string(), Value::Bool(true)),
-    ]
-    .into_iter()
-    .collect();
-    let projects = ctx
-        .service
-        .find_rows_and_hold_update_to_them(ctx.table, update_by, &sso_select)
-        .await?;
-
-    let explicit_require_sso = update_by
-        .data
-        .get("requireSsoForLogin")
-        .and_then(Value::as_bool);
-    let has_provider_key = update_by.data.contains_key("requireSsoWithSsoProviderId");
-    let explicit_provider = update_by
-        .data
-        .get("requireSsoWithSsoProviderId")
-        .and_then(ou_db_pg::relation_id::read);
-
-    for row in &projects {
-        let Some(project_id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
-            continue;
-        };
-        let effective_require_sso = explicit_require_sso.unwrap_or_else(|| {
-            row.get("requireSsoForLogin")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        });
-        let effective_provider = if has_provider_key {
-            explicit_provider.clone()
-        } else {
-            row.get("requireSsoWithSsoProviderId")
-                .and_then(ou_db_pg::relation_id::read)
-        };
-        assert_project_sso_requirement_valid(
-            ctx.service,
-            Some(&project_id),
-            effective_require_sso,
-            effective_provider.as_deref(),
-        )
-        .await?;
-    }
-    Ok(())
 }
 
 /// Auto Recharge of a balance as `data` turns it on, or saves it again while it is on, with its
