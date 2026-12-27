@@ -250,17 +250,30 @@ impl VercelMonitors<'_> {
             .as_deref()
             .map(|name| first_chars(name, MAX_PROJECT_NAME_LENGTH));
         // Made once, also when the same webhook is delivered twice at once; one Vercel names
-        // again takes the name and domain it gives now.
+        // again takes the name and domain it gives now. Reviving a soft-deleted connection
+        // clears any stale monitorId and domain from the prior connection.
         let connection: Connection = sqlx::query_as(concat!(
             r#"INSERT INTO "VercelMarketplaceConnection" (_id, version, "marketplaceSubscriptionId",
                    "projectId", "vercelProjectId", "vercelProjectName", "productionDomain",
                    "createdByActorType")
                VALUES ($1, 1, $2, $3, $4, $5, $6, 'System')
                ON CONFLICT ("marketplaceSubscriptionId", "vercelProjectId") DO UPDATE
-               SET "productionDomain" = COALESCE(EXCLUDED."productionDomain",
-                                                 "VercelMarketplaceConnection"."productionDomain"),
-                   "vercelProjectName" = COALESCE(EXCLUDED."vercelProjectName",
-                                                  "VercelMarketplaceConnection"."vercelProjectName"),
+               SET "monitorId" = CASE
+                       WHEN "VercelMarketplaceConnection"."deletedAt" IS NOT NULL THEN NULL
+                       ELSE "VercelMarketplaceConnection"."monitorId"
+                   END,
+                   "productionDomain" = CASE
+                       WHEN "VercelMarketplaceConnection"."deletedAt" IS NOT NULL
+                           THEN EXCLUDED."productionDomain"
+                       ELSE COALESCE(EXCLUDED."productionDomain",
+                                     "VercelMarketplaceConnection"."productionDomain")
+                   END,
+                   "vercelProjectName" = CASE
+                       WHEN "VercelMarketplaceConnection"."deletedAt" IS NOT NULL
+                           THEN EXCLUDED."vercelProjectName"
+                       ELSE COALESCE(EXCLUDED."vercelProjectName",
+                                     "VercelMarketplaceConnection"."vercelProjectName")
+                   END,
                    "deletedAt" = NULL, "updatedAt" = NOW()
                RETURNING "#,
             connection_columns!()
@@ -299,11 +312,7 @@ impl VercelMonitors<'_> {
             return Ok(());
         };
         if let Some(monitor) = connection.monitor_id {
-            let mut query = Map::new();
-            query.insert("_id".to_string(), json!(monitor.to_string()));
-            let delete = DeleteBy::new(query, InteractionProps::root());
-            let table = find_table("Monitor").ok_or("this server has no monitors")?;
-            report_kept(monitor, self.records.delete_by(table, delete).await.err());
+            self.delete_monitor(monitor).await?;
         }
         sqlx::query(r#"DELETE FROM "VercelMarketplaceConnection" WHERE _id = $1"#)
             .bind(connection.id)
@@ -361,14 +370,15 @@ impl VercelMonitors<'_> {
 
     /// The connected project's monitor (`ensureMonitor`), made unless it is there already, its
     /// domain is not known yet, the resource's setting is off, or the server has Monitors
-    /// switched off. One that cannot be made is said in the log.
+    /// switched off. Serialized per connection with an advisory lock and guarded by a conditional
+    /// `UPDATE` so concurrent webhooks never create duplicate or orphaned monitors.
     async fn ensure_monitor(
         &self,
         purchase: &MarketplacePurchase,
         connection: Connection,
     ) -> Result<(), String> {
         let details = ResourceDetails::read(purchase);
-        let (None, Some(domain), Some(project_id), true) = (
+        let (None, Some(_), Some(project_id), true) = (
             connection.monitor_id,
             connection.production_domain.as_deref(),
             purchase.project_id,
@@ -376,7 +386,40 @@ impl VercelMonitors<'_> {
         ) else {
             return Ok(());
         };
-        let name = connection.vercel_project_name.as_deref().unwrap_or(domain);
+        let mut lock_conn = self.pool().acquire().await.map_err(said)?;
+        let lock_key = format!("vercel-marketplace-monitor:{}", connection.id);
+        sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
+            .bind(&lock_key)
+            .execute(&mut *lock_conn)
+            .await
+            .map_err(said)?;
+        let result = self
+            .ensure_monitor_locked(project_id, &details, connection.id)
+            .await;
+        let _ = sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+            .bind(&lock_key)
+            .execute(&mut *lock_conn)
+            .await;
+        result
+    }
+
+    async fn ensure_monitor_locked(
+        &self,
+        project_id: Uuid,
+        details: &ResourceDetails,
+        connection_id: Uuid,
+    ) -> Result<(), String> {
+        let connection = self
+            .connection_by_id(connection_id)
+            .await?
+            .filter(|connection| connection.monitor_id.is_none());
+        let Some((connection, domain)) = connection.and_then(|connection| {
+            let domain = connection.production_domain.clone()?;
+            Some((connection, domain))
+        }) else {
+            return Ok(());
+        };
+        let name = connection.vercel_project_name.as_deref().unwrap_or(&domain);
         let not_made = format!(
             "Could not make a monitor for {domain} (Vercel project {}) in project {project_id}",
             connection.vercel_project_id
@@ -385,26 +428,40 @@ impl VercelMonitors<'_> {
             tracing::error!("{not_made}: {off}");
             return Ok(());
         }
-        let monitor = match self.create_website_monitor(project_id, name, domain).await {
+        let monitor = match self.create_website_monitor(project_id, name, &domain).await {
             Ok(monitor) => monitor,
             Err(err) => {
                 tracing::error!("{not_made}: {err}");
                 return Ok(());
             }
         };
-        sqlx::query(
+        let updated = sqlx::query(
             r#"UPDATE "VercelMarketplaceConnection" SET "monitorId" = $2, "updatedAt" = NOW()
-               WHERE _id = $1"#,
+               WHERE _id = $1 AND "monitorId" IS NULL AND "deletedAt" IS NULL"#,
         )
         .bind(connection.id)
         .bind(monitor)
         .execute(self.pool())
         .await
         .map_err(said)?;
+        if updated.rows_affected() == 0 {
+            self.delete_monitor(monitor).await?;
+            return Ok(());
+        }
         if let Some(page) = details.status_page_id.as_deref() {
             self.add_to_status_page(project_id, page, monitor, name)
                 .await;
         }
+        Ok(())
+    }
+
+    /// Deletes a monitor through the server's record hooks (best effort if already gone).
+    async fn delete_monitor(&self, monitor: Uuid) -> Result<(), String> {
+        let mut query = Map::new();
+        query.insert("_id".to_string(), json!(monitor.to_string()));
+        let delete = DeleteBy::new(query, InteractionProps::root());
+        let table = find_table("Monitor").ok_or("this server has no monitors")?;
+        report_kept(monitor, self.records.delete_by(table, delete).await.err());
         Ok(())
     }
 
@@ -555,6 +612,14 @@ impl VercelMonitors<'_> {
         .fetch_optional(self.pool())
         .await
         .map_err(said)
+    }
+
+    async fn connection_by_id(&self, id: Uuid) -> Result<Option<Connection>, String> {
+        sqlx::query_as(select_connections!(r#""_id" = $1"#))
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(said)
     }
 
     async fn purchase(&self, id: Uuid) -> Result<Option<MarketplacePurchase>, String> {

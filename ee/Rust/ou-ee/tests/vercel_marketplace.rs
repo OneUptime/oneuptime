@@ -3677,6 +3677,266 @@ async fn turning_monitor_production_domains_on_watches_the_projects_connected_me
     Ok(())
 }
 
+/// Concurrent webhooks for the same Vercel connection serialize under the per-connection lock so
+/// only one monitor is ever created, and if a connection is claimed or removed before the
+/// conditional `UPDATE` attaches the monitor, the newly created monitor is deleted instead of
+/// being orphaned.
+#[tokio::test]
+async fn concurrent_monitor_creation_leaves_only_one_monitor_and_cleans_up_orphans() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let shop = cloud.add_with("Shop", "key-race", json!({})).await?;
+    let project = cloud.purchase(&shop).await?["projectId"].clone();
+
+    // Connect without a domain first, then fire concurrent deployment.succeeded and
+    // deployment.ready webhooks for the same production deployment.
+    connect(&cloud, &shop, "prj_race", "race", None).await?;
+    for _ in 0..2 {
+        cloud.vercel.answer_json(
+            200,
+            json!({ "domains": [{ "name": "race.acme.test", "verified": true }] }),
+        );
+    }
+    let payload = json!({
+        "target": "production",
+        "project": { "id": "prj_race" },
+        "integrations": [{
+            "installationId": INSTALLATION,
+            "resources": [{ "externalResourceId": shop["id"] }],
+        }],
+    });
+    let (s1, s2) = tokio::join!(
+        cloud.webhook("deployment.succeeded", payload.clone()),
+        cloud.webhook("deployment.ready", payload),
+    );
+    assert_eq!(s1?, StatusCode::OK);
+    assert_eq!(s2?, StatusCode::OK);
+    let monitors = monitors_in(&cloud, &project).await?;
+    assert_eq!(
+        monitors.len(),
+        1,
+        "only one monitor must survive: {monitors:?}"
+    );
+    assert_eq!(
+        connection_of(&cloud, "prj_race").await?["monitorId"],
+        monitors[0]["_id"]
+    );
+
+    // Also race two concurrent project-connected webhooks for another project with a domain.
+    let (c1, c2) = tokio::join!(
+        connect(
+            &cloud,
+            &shop,
+            "prj_conn_race",
+            "conn",
+            Some("conn.acme.test")
+        ),
+        connect(
+            &cloud,
+            &shop,
+            "prj_conn_race",
+            "conn",
+            Some("conn.acme.test")
+        ),
+    );
+    assert_eq!(c1?, StatusCode::OK);
+    assert_eq!(c2?, StatusCode::OK);
+    let monitors = monitors_in(&cloud, &project).await?;
+    assert_eq!(monitors.len(), 2, "{monitors:?}");
+
+    // Deterministic advisory-lock contention: hold the connection's advisory lock while a
+    // webhook arrives, attach a monitorId before unlocking, and verify the waiting webhook sees
+    // the already-attached monitor on re-read and creates no duplicate.
+    connect(&cloud, &shop, "prj_lock_wait", "locked", None).await?;
+    let lock_conn_id = connection_of(&cloud, "prj_lock_wait").await?["_id"]
+        .as_str()
+        .ok_or("connection id")?
+        .to_string();
+    let lock_key = format!("vercel-marketplace-monitor:{lock_conn_id}");
+    let mut holder = pool.acquire().await?;
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
+        .bind(&lock_key)
+        .execute(&mut *holder)
+        .await?;
+    let existing_monitor_id = monitors[0]["_id"].as_str().ok_or("monitor id")?;
+    let (wait_status, unlock_res) = tokio::join!(
+        connect(
+            &cloud,
+            &shop,
+            "prj_lock_wait",
+            "locked",
+            Some("locked.acme.test"),
+        ),
+        async {
+            for _ in 0..200 {
+                let waiting: bool = sqlx::query_scalar(
+                    r#"SELECT EXISTS(
+                           SELECT 1 FROM pg_locks
+                           WHERE locktype = 'advisory' AND NOT granted
+                       )"#,
+                )
+                .fetch_one(&pool)
+                .await?;
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            sqlx::query(
+                r#"UPDATE "VercelMarketplaceConnection" SET "monitorId" = $1::uuid
+                   WHERE "vercelProjectId" = 'prj_lock_wait'"#,
+            )
+            .bind(existing_monitor_id)
+            .execute(&pool)
+            .await?;
+            sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+                .bind(&lock_key)
+                .execute(&mut *holder)
+                .await?;
+            Ok::<_, sqlx::Error>(())
+        }
+    );
+    assert_eq!(wait_status?, StatusCode::OK);
+    unlock_res?;
+    assert_eq!(monitors_in(&cloud, &project).await?.len(), 2);
+
+    // Deterministic conditional-UPDATE orphan cleanup: soft-delete the connection while the
+    // monitor is being inserted so `UPDATE ... WHERE monitorId IS NULL AND deletedAt IS NULL`
+    // affects 0 rows and deletes the just-created monitor.
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION test_soft_delete_conn_on_monitor_insert() RETURNS trigger AS $$
+           BEGIN
+               UPDATE "VercelMarketplaceConnection"
+               SET "deletedAt" = NOW()
+               WHERE "vercelProjectId" = 'prj_orphan_race' AND "deletedAt" IS NULL;
+               RETURN NEW;
+           END;
+           $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER test_soft_delete_conn_trig
+           AFTER INSERT ON "Monitor"
+           FOR EACH ROW EXECUTE FUNCTION test_soft_delete_conn_on_monitor_insert()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let status = connect(
+        &cloud,
+        &shop,
+        "prj_orphan_race",
+        "orphan",
+        Some("orphan.acme.test"),
+    )
+    .await?;
+    sqlx::query(r#"DROP TRIGGER IF EXISTS test_soft_delete_conn_trig ON "Monitor""#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"DROP FUNCTION IF EXISTS test_soft_delete_conn_on_monitor_insert()"#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let monitors = monitors_in(&cloud, &project).await?;
+    assert_eq!(
+        monitors.len(),
+        2,
+        "orphaned monitor must be deleted: {monitors:?}"
+    );
+    let orphan_row = connection_of(&cloud, "prj_orphan_race").await?;
+    assert_eq!(orphan_row["monitorId"], Value::Null);
+    Ok(())
+}
+
+/// Reconnecting a soft-deleted `VercelMarketplaceConnection` clears its stale `monitorId`,
+/// `productionDomain`, and `vercelProjectName` so a fresh monitor is created instead of
+/// keeping the old deleted monitor ID forever.
+#[tokio::test]
+async fn reconnecting_a_soft_deleted_connection_clears_stale_monitor_and_domain() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let shop = cloud.add_with("Shop", "key-revive", json!({})).await?;
+    let project = cloud.purchase(&shop).await?["projectId"].clone();
+
+    connect(
+        &cloud,
+        &shop,
+        "prj_revive",
+        "old-web",
+        Some("old.acme.test"),
+    )
+    .await?;
+    let initial = connection_of(&cloud, "prj_revive").await?;
+    let old_monitor_id = initial["monitorId"].clone();
+    assert!(old_monitor_id.is_string());
+
+    // Simulate a soft-deleted connection whose old monitor was removed.
+    sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = NOW() WHERE _id = $1::uuid"#)
+        .bind(old_monitor_id.as_str())
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "VercelMarketplaceConnection" SET "deletedAt" = NOW()
+           WHERE "vercelProjectId" = 'prj_revive'"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    // Reconnecting without a domain must clear stale monitorId, productionDomain, and name.
+    assert_eq!(
+        connect(&cloud, &shop, "prj_revive", "new-web", None).await?,
+        StatusCode::OK
+    );
+    let revived_nodomain = connection_of(&cloud, "prj_revive").await?;
+    assert_eq!(revived_nodomain["deletedAt"], Value::Null);
+    assert_eq!(revived_nodomain["monitorId"], Value::Null);
+    assert_eq!(revived_nodomain["productionDomain"], Value::Null);
+    assert_eq!(revived_nodomain["vercelProjectName"], json!("new-web"));
+    assert!(monitors_in(&cloud, &project).await?.is_empty());
+
+    // Soft-delete again with a stale monitorId and domain, then reconnect with a new domain:
+    // a brand-new monitor must be created for the new domain.
+    let stale_id = Uuid::new_v4();
+    sqlx::query(
+        r#"UPDATE "VercelMarketplaceConnection"
+           SET "deletedAt" = NOW(), "monitorId" = $1, "productionDomain" = 'stale.acme.test'
+           WHERE "vercelProjectId" = 'prj_revive'"#,
+    )
+    .bind(stale_id)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        connect(
+            &cloud,
+            &shop,
+            "prj_revive",
+            "fresh-web",
+            Some("fresh.acme.test"),
+        )
+        .await?,
+        StatusCode::OK
+    );
+    let revived = connection_of(&cloud, "prj_revive").await?;
+    assert_eq!(revived["deletedAt"], Value::Null);
+    assert_eq!(revived["productionDomain"], json!("fresh.acme.test"));
+    assert_eq!(revived["vercelProjectName"], json!("fresh-web"));
+    assert_ne!(revived["monitorId"], json!(stale_id.to_string()));
+    assert_ne!(revived["monitorId"], Value::Null);
+    let monitors = monitors_in(&cloud, &project).await?;
+    assert_eq!(monitors.len(), 1, "{monitors:?}");
+    assert_eq!(monitors[0]["_id"], revived["monitorId"]);
+    assert!(monitors[0]["monitorSteps"]
+        .to_string()
+        .contains("https://fresh.acme.test"));
+    Ok(())
+}
+
 /// No monitor is made where none can be: while the server has Monitors switched off, in a
 /// project without the statuses and severities a monitor's criteria need, for a resource that
 /// ended, or on a server without its records. While Status Pages is switched off, or the page
