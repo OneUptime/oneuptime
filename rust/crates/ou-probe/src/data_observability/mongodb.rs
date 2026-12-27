@@ -20,7 +20,10 @@ const MONGO_FIELD_SAMPLE_SIZE: i64 = 100;
 const MONGO_COLLECTION_CONCURRENCY: usize = 4;
 const MAX_COLUMNS_PER_COLLECTION_SAMPLE: usize = 500;
 const MAX_COLUMN_NAME_LEN: usize = 240;
+const MAX_COLUMN_TYPE_LEN: usize = 120;
 const SYSTEM_DATABASES: [&str; 3] = ["admin", "local", "config"];
+const MONGO_NUMBER_TYPES: [&str; 6] = ["int", "long", "double", "decimal", "integer", "number"];
+const MONGO_ABSENT_TYPES: [&str; 3] = ["null", "missing", "undefined"];
 
 /// Forbidden MongoDB aggregation stages / operators that write data, execute arbitrary JS,
 /// join foreign collections, or read server-wide administrative state.
@@ -232,6 +235,29 @@ pub(super) fn read_mongo_cell(bson: &Bson) -> Cell {
     }
 }
 
+/// Collapses BSON / JSON Schema type names into a normalized sorted column type string
+/// (`readMongoFieldType`), matching Node and server-side MongoDB collection.
+fn read_mongo_field_type(types: &[String]) -> String {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for raw in types {
+        let lower = raw.trim().to_ascii_lowercase();
+        if !lower.is_empty() && !MONGO_ABSENT_TYPES.contains(&lower.as_str()) {
+            let mapped = if MONGO_NUMBER_TYPES.contains(&lower.as_str()) {
+                "number".to_string()
+            } else {
+                lower
+            };
+            names.insert(mapped);
+        }
+    }
+    let joined = if names.is_empty() {
+        "null".to_string()
+    } else {
+        names.into_iter().collect::<Vec<_>>().join("|")
+    };
+    utf16_prefix(&joined, MAX_COLUMN_TYPE_LEN).to_string()
+}
+
 fn read_mongo_schema_fields(validator: Option<&Document>) -> Option<Vec<DatabaseAgentColumn>> {
     let schema = validator?.get_document("$jsonSchema").ok()?;
     let props = schema.get_document("properties").ok()?;
@@ -245,52 +271,71 @@ fn read_mongo_schema_fields(validator: Option<&Document>) -> Option<Vec<Database
         })
         .unwrap_or_default();
     let mut out = Vec::new();
-    for (idx, (name, val)) in props.iter().enumerate() {
+    for (name, val) in props.iter().filter(|(k, _)| !k.is_empty()) {
         if out.len() >= MAX_COLUMNS_PER_COLLECTION_SAMPLE {
             break;
         }
-        let data_type = val
+        let declared = val
             .as_document()
-            .and_then(|d| {
-                d.get_str("bsonType")
-                    .or_else(|_| d.get_str("type"))
-                    .ok()
-                    .map(str::to_ascii_lowercase)
-            })
-            .unwrap_or_else(|| "mixed".to_string());
+            .and_then(|d| d.get("bsonType").or_else(|| d.get("type")));
+        let types: Vec<String> = match declared {
+            Some(Bson::Array(arr)) => arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            Some(Bson::String(s)) => vec![s.clone()],
+            _ => vec!["mixed".to_string()],
+        };
+        let allows_null = types.iter().any(|t| t.trim().eq_ignore_ascii_case("null"));
+        let position = (out.len() + 1) as u64;
         out.push(DatabaseAgentColumn {
             name: utf16_prefix(name, MAX_COLUMN_NAME_LEN).to_string(),
-            data_type,
-            is_nullable: !required.contains(name),
-            position: (idx + 1) as u64,
+            data_type: read_mongo_field_type(&types),
+            is_nullable: !required.contains(name) || allows_null,
+            position,
         });
     }
     (!out.is_empty()).then_some(out)
 }
 
 fn read_mongo_sampled_fields(field_docs: &[Document]) -> Vec<DatabaseAgentColumn> {
-    let mut names: BTreeSet<String> = BTreeSet::new();
-    let mut types_by_name: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut types_by_name: HashMap<String, Vec<String>> = HashMap::new();
     for doc in field_docs {
         for (k, v) in doc {
-            names.insert(k.clone());
+            if k.is_empty() {
+                continue;
+            }
             let ty = match v {
                 Bson::Null | Bson::Undefined => "null",
                 Bson::Boolean(_) => "bool",
-                Bson::Int32(_) | Bson::Int64(_) | Bson::Double(_) => "number",
+                Bson::Int32(_) | Bson::Int64(_) | Bson::Double(_) | Bson::Decimal128(_) => "number",
                 Bson::String(_) => "string",
                 Bson::Array(_) => "array",
                 Bson::Document(_) => "object",
                 Bson::DateTime(_) => "date",
                 Bson::ObjectId(_) => "objectid",
+                Bson::Binary(_) => "bindata",
+                Bson::Timestamp(_) => "timestamp",
                 _ => "mixed",
             };
             types_by_name
                 .entry(k.clone())
                 .or_default()
-                .insert(ty.to_string());
+                .push(ty.to_string());
         }
     }
+    let mut names: Vec<String> = types_by_name.keys().cloned().collect();
+    names.sort_by(|a, b| {
+        if a == b {
+            std::cmp::Ordering::Equal
+        } else if a == "_id" {
+            std::cmp::Ordering::Less
+        } else if b == "_id" {
+            std::cmp::Ordering::Greater
+        } else {
+            a.cmp(b)
+        }
+    });
     let total_docs = field_docs.len();
     let mut out = Vec::new();
     for (idx, name) in names
@@ -298,22 +343,13 @@ fn read_mongo_sampled_fields(field_docs: &[Document]) -> Vec<DatabaseAgentColumn
         .take(MAX_COLUMNS_PER_COLLECTION_SAMPLE)
         .enumerate()
     {
-        let mut seen = types_by_name.remove(&name).unwrap_or_default();
-        let has_null = seen.remove("null");
+        let types = types_by_name.remove(&name).unwrap_or_default();
+        let has_null = types.iter().any(|t| t == "null");
         let present_count = field_docs.iter().filter(|d| d.contains_key(&name)).count();
         let is_nullable = has_null || present_count < total_docs;
-        let data_type = if seen.len() == 1 {
-            seen.into_iter()
-                .next()
-                .unwrap_or_else(|| "mixed".to_string())
-        } else if seen.is_empty() {
-            "null".to_string()
-        } else {
-            "mixed".to_string()
-        };
         out.push(DatabaseAgentColumn {
             name: utf16_prefix(&name, MAX_COLUMN_NAME_LEN).to_string(),
-            data_type,
+            data_type: read_mongo_field_type(&types),
             is_nullable,
             position: (idx + 1) as u64,
         });
@@ -733,4 +769,159 @@ pub(super) async fn collect_mongodb(
         work,
         secrets,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::mongodb::bson::{oid::ObjectId, spec::BinarySubtype, Binary, Decimal128, Timestamp};
+
+    #[test]
+    fn system_databases_and_cell_conversions_cover_all_bson_variants() {
+        assert!(is_mongo_system_database("admin"));
+        assert!(is_mongo_system_database(" LOCAL "));
+        assert!(is_mongo_system_database("Config"));
+        assert!(!is_mongo_system_database("orders"));
+
+        assert_eq!(read_mongo_cell(&Bson::Null), Cell::Null);
+        assert_eq!(read_mongo_cell(&Bson::Undefined), Cell::Null);
+        assert_eq!(read_mongo_cell(&Bson::Boolean(true)), Cell::Bool(true));
+        assert_eq!(read_mongo_cell(&Bson::Int32(42)), Cell::Int(42));
+        assert_eq!(
+            read_mongo_cell(&Bson::Int64(9_000_000_000)),
+            Cell::Int(9_000_000_000)
+        );
+        assert_eq!(read_mongo_cell(&Bson::Double(3.5)), Cell::Float(3.5));
+        assert_eq!(
+            read_mongo_cell(&Bson::String("ok".to_string())),
+            Cell::Text("ok".to_string())
+        );
+        let dt = ::mongodb::bson::DateTime::from_millis(1_700_000_000_000);
+        assert!(matches!(
+            read_mongo_cell(&Bson::DateTime(dt)),
+            Cell::Time(_)
+        ));
+        let oid = ObjectId::new();
+        assert_eq!(
+            read_mongo_cell(&Bson::ObjectId(oid)),
+            Cell::Text(oid.to_hex())
+        );
+        let uuid = uuid::Uuid::new_v4();
+        let uuid_bin = Binary {
+            subtype: BinarySubtype::Uuid,
+            bytes: uuid.as_bytes().to_vec(),
+        };
+        assert_eq!(
+            read_mongo_cell(&Bson::Binary(uuid_bin)),
+            Cell::Text(uuid.to_string())
+        );
+        let raw_bin = Binary {
+            subtype: BinarySubtype::Generic,
+            bytes: vec![1, 2, 3],
+        };
+        assert_eq!(
+            read_mongo_cell(&Bson::Binary(raw_bin)),
+            Cell::Bytes(vec![1, 2, 3])
+        );
+        assert!(matches!(
+            read_mongo_cell(&Bson::Array(vec![Bson::Int32(1)])),
+            Cell::Text(_)
+        ));
+    }
+
+    #[test]
+    fn json_schema_fields_handle_array_bson_types_numeric_normalization_and_nullability(
+    ) -> Result<(), &'static str> {
+        let validator = doc! {
+            "$jsonSchema": {
+                "required": ["email", "age"],
+                "properties": {
+                    "": { "bsonType": "string" },
+                    "email": { "bsonType": "string" },
+                    "age": { "bsonType": ["int", "null"] },
+                    "amount": { "bsonType": ["decimal", "double"] },
+                    "note": { "type": ["string", "date"] },
+                    "opaque": {}
+                }
+            }
+        };
+        let cols = read_mongo_schema_fields(Some(&validator)).ok_or("expected columns")?;
+        assert_eq!(cols.len(), 5);
+        assert_eq!(cols[0].name, "email");
+        assert_eq!(cols[0].data_type, "string");
+        assert!(!cols[0].is_nullable);
+        assert_eq!(cols[0].position, 1);
+
+        // Required field whose bsonType includes "null" is still nullable, and "int" normalizes to "number".
+        assert_eq!(cols[1].name, "age");
+        assert_eq!(cols[1].data_type, "number");
+        assert!(cols[1].is_nullable);
+        assert_eq!(cols[1].position, 2);
+
+        // Multiple numeric BSON types collapse to a single "number".
+        assert_eq!(cols[2].name, "amount");
+        assert_eq!(cols[2].data_type, "number");
+        assert!(cols[2].is_nullable);
+
+        // Multiple distinct non-null types join alphabetically with "|".
+        assert_eq!(cols[3].name, "note");
+        assert_eq!(cols[3].data_type, "date|string");
+        assert!(cols[3].is_nullable);
+
+        assert_eq!(cols[4].name, "opaque");
+        assert_eq!(cols[4].data_type, "mixed");
+
+        assert!(read_mongo_schema_fields(Some(&doc! { "status": { "$in": ["a"] } })).is_none());
+        assert!(read_mongo_schema_fields(None).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn sampled_fields_sort_id_first_normalize_decimal_and_join_mixed_types() {
+        let oid = ObjectId::new();
+        let dec = Decimal128::from_bytes([0; 16]);
+        let docs = vec![
+            doc! {
+                "_id": oid,
+                "Amount": Bson::Decimal128(dec),
+                "mixed": "hello",
+                "only_null": Bson::Null,
+                "raw": Binary { subtype: BinarySubtype::Generic, bytes: vec![9] },
+                "ts": Timestamp { time: 1, increment: 1 },
+            },
+            doc! {
+                "_id": oid,
+                "Amount": 10_i32,
+                "mixed": ::mongodb::bson::DateTime::from_millis(1_700_000_000_000),
+                "optional": true,
+            },
+        ];
+        let cols = read_mongo_sampled_fields(&docs);
+        let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+        // `_id` must come before uppercase `"Amount"`.
+        assert_eq!(
+            names,
+            vec![
+                "_id",
+                "Amount",
+                "mixed",
+                "only_null",
+                "optional",
+                "raw",
+                "ts"
+            ]
+        );
+        assert_eq!(cols[0].data_type, "objectid");
+        assert!(!cols[0].is_nullable);
+        assert_eq!(cols[1].data_type, "number");
+        assert!(!cols[1].is_nullable);
+        assert_eq!(cols[2].data_type, "date|string");
+        assert!(!cols[2].is_nullable);
+        assert_eq!(cols[3].data_type, "null");
+        assert!(cols[3].is_nullable);
+        assert_eq!(cols[4].data_type, "bool");
+        assert!(cols[4].is_nullable);
+        assert_eq!(cols[5].data_type, "bindata");
+        assert_eq!(cols[6].data_type, "timestamp");
+    }
 }
