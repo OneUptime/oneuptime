@@ -292,7 +292,7 @@ export default class SecurityPlaybookRun extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Status",
     description:
-      "Queued, Running, Waiting for Approval, Succeeded, Failed or Cancelled. Set it to Cancelled to stop a run that has not finished.",
+      "Queued, Running, Waiting for Approval, Waiting for OneUptime AI, Succeeded, Failed or Cancelled. Set it to Cancelled to stop a run that has not finished.",
     defaultValue: SecurityPlaybookRunStatus.Queued,
     isDefaultValueColumn: true,
   })

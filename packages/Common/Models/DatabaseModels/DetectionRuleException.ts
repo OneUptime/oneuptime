@@ -148,7 +148,11 @@ export default class DetectionRuleException extends BaseModel {
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
-    allowedValues: Object.values(SecurityEntityType),
+    allowedValues: [
+      SecurityEntityType.User,
+      SecurityEntityType.Host,
+      SecurityEntityType.IpAddress,
+    ],
     canReadOnRelationQuery: true,
     title: "Entity Type",
     description:

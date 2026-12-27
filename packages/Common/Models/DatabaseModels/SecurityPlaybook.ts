@@ -187,7 +187,7 @@ export default class SecurityPlaybook extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Trigger",
     description:
-      "When the playbook runs on its own: Case Opened, Detection Added (a new detection joins an open case), or Manual (only when somebody runs it).",
+      "When the playbook runs on its own: Case Opened, Detection Added (a new detection joins an open case), Triaged as Likely Malicious (OneUptime AI's triage reads the case so), or Manual (only when somebody runs it).",
     defaultValue: SecurityPlaybookTrigger.CaseOpened,
     isDefaultValueColumn: true,
   })
@@ -230,7 +230,7 @@ export default class SecurityPlaybook extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Detection Source",
     description:
-      "Run only on cases raised by this source: a Detection Rule, Threat Intel, a Connected Product or Entity Risk. Empty runs on every source.",
+      "Run only on cases raised by this source: Detection Rule, Threat Intel, Connected Product, Manual (somebody opened the case), Entity Risk or Data Security. Empty runs on every source.",
   })
   public detectionSource?: SecurityDetectionSource = undefined;
 

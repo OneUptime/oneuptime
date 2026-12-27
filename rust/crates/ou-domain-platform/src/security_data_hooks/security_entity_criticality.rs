@@ -7,10 +7,9 @@ use super::common::{
     SecurityDataHookDeps,
 };
 use crate::data_security::entity_criticality::is_as_data_security_left_it;
+use crate::security_entity_risk::score::RISK_ENTITY_TYPES;
 use crate::security_protected_entities::normalize_value;
-use crate::security_signals::entities::{
-    ENTITY_DATA_STORE, ENTITY_HOST, ENTITY_IP_ADDRESS, ENTITY_USER,
-};
+use crate::security_signals::entities::ENTITY_DATA_STORE;
 use async_trait::async_trait;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
@@ -26,13 +25,6 @@ use uuid::Uuid;
 
 /// The job that works a project's risk scores out again (`SECURITY_ENTITY_RISK_RECOMPUTE_JOB`).
 pub const SECURITY_ENTITY_RISK_RECOMPUTE_JOB: &str = "SecurityEntityRisk:RecomputeProject";
-/// The entities that have a risk score (`RISK_ENTITY_TYPES`).
-pub const RISK_ENTITY_TYPES: [&str; 4] = [
-    ENTITY_USER,
-    ENTITY_HOST,
-    ENTITY_IP_ADDRESS,
-    ENTITY_DATA_STORE,
-];
 /// How much an entity matters (`SecurityEntityCriticality`).
 const CRITICALITIES: [&str; 3] = ["Low", "High", "Extreme"];
 /// The longest name an entry may be for.

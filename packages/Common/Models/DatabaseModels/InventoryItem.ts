@@ -176,8 +176,8 @@ export default class InventoryItem extends DatabaseBaseModel {
     canReadOnRelationQuery: true,
     title: "Entity Type",
     description:
-      "The OpenTelemetry entity type (service, host, k8s.pod, container, ...).",
-    example: "k8s.pod",
+      "The OpenTelemetry entity type (service, host, k8s.pod, container, ...). A create takes external.service, external.database or appliance: OneUptime discovers entities of every other type itself.",
+    example: "external.service",
   })
   public entityType?: EntityType = undefined;
 
