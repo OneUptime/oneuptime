@@ -1328,8 +1328,6 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "an OpenStack alert template's names and descriptions, stored with the monitor made from it",
   "packages/Common/Types/Monitor/CloudAlertTemplates.ts":
     "a cloud alert template's names and descriptions, stored with the monitor made from it",
-  "packages/Common/Types/ToolImport/ToolImportMonitorBuilder.ts":
-    "a monitor built from another tool's import, its descriptions stored with it",
   "packages/Common/Types/Telemetry/InventoryLiveness.ts":
     "an interval in a SQL query",
   "packages/Common/Utils/SecurityCase/SecurityCaseMarkdown.ts":

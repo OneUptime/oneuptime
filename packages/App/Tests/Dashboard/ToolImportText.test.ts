@@ -27,7 +27,6 @@ import { TOOL_IMPORT_LOGOS } from "../../FeatureSet/Dashboard/src/Components/Too
 import { isProviderLogo } from "Common/Types/ProviderLogo/ProviderLogo";
 import CustomFieldType from "Common/Types/CustomField/CustomFieldType";
 import MonitorType from "Common/Types/Monitor/MonitorType";
-import { TOOL_IMPORT_MONITOR_TYPES } from "Common/Types/ToolImport/ToolImportMonitorBuilder";
 import {
   getToolImportSourceDefinition,
   ToolImportCredentialField,
@@ -920,7 +919,29 @@ describe("what the uptime and status page tools bring reads whole", () => {
   });
 
   test("every monitor type the import creates has a label", () => {
-    for (const type of TOOL_IMPORT_MONITOR_TYPES) {
+    const monitorsSource: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../rust/crates/ou-domain-platform/src/tool_import/monitors.rs",
+      ),
+      "utf8",
+    );
+    const block: RegExpMatchArray | null = monitorsSource.match(
+      /pub const TOOL_IMPORT_MONITOR_TYPES: \[&str; \d+\] = \[([\s\S]*?)\];/,
+    );
+
+    expect(block).not.toBeNull();
+
+    const monitorTypes: Array<MonitorType> = Array.from(
+      block![1]!.matchAll(/"([^"]+)"/g),
+      (match: RegExpMatchArray): MonitorType => {
+        return match[1] as MonitorType;
+      },
+    );
+
+    expect(monitorTypes.length).toBeGreaterThanOrEqual(8);
+
+    for (const type of monitorTypes) {
       expect({
         type,
         label: Boolean(TOOL_IMPORT_MONITOR_TYPE_LABELS[type]),

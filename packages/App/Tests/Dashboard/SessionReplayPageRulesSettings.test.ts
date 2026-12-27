@@ -1,11 +1,35 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import {
-  SESSION_REPLAY_NEVER_RECORD_PAGES_TITLE as SERVER_NEVER_RECORD_TITLE,
-  SESSION_REPLAY_READABLE_EVENT_PROPERTIES_TITLE as SERVER_READABLE_TITLE,
-  SESSION_REPLAY_RECORD_ONLY_PAGES_TITLE as SERVER_RECORD_ONLY_TITLE,
-} from "Common/Utils/Rum/SessionReplayPolicyValidation";
+
+const REPO_ROOT: string = path.resolve(__dirname, "../../../..");
+const RUM_APPLICATION_HOOKS: string = fs.readFileSync(
+  path.join(REPO_ROOT, "rust/crates/ou-model-hooks/src/rum_application.rs"),
+  "utf8",
+);
+
+function readRustTitle(pattern: RegExp, label: string): string {
+  const match: RegExpMatchArray | null = RUM_APPLICATION_HOOKS.match(pattern);
+
+  if (!match?.[1]) {
+    throw new Error(`Could not read ${label} from rum_application.rs`);
+  }
+
+  return match[1];
+}
+
+const SERVER_RECORD_ONLY_TITLE: string = readRustTitle(
+  /\(RECORD_ONLY_PAGES,[\s\S]*?page_paths::checked\(value,\s*"([^"]+)"\)/,
+  "record-only pages title",
+);
+const SERVER_NEVER_RECORD_TITLE: string = readRustTitle(
+  /\(NEVER_RECORD_PAGES,[\s\S]*?page_paths::checked\(value,\s*"([^"]+)"\)/,
+  "never-record pages title",
+);
+const SERVER_READABLE_TITLE: string = readRustTitle(
+  /fn checked_readable_keys[\s\S]*?const TITLE: &str = "([^"]+)";/,
+  "readable event properties title",
+);
 
 /*
  * THE REPLAY POLICY PAGE'S PAGE RULES AND READABLE EVENT PROPERTIES

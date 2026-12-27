@@ -34,7 +34,7 @@ import {
 import { getCliResourceName } from "../../Utils/DeveloperDocs/CliCommands";
 import { getMcpToolNames } from "../../Utils/DeveloperDocs/AiAssistantExamples";
 import { getTerraformTypeName } from "../../Utils/DeveloperDocs/TerraformSchema";
-import { findRetiredNames } from "../../Types/Docs/RetiredNames";
+import { findRetiredNames } from "../Helpers/RetiredNames";
 import OnCallDutyPolicyScheduleLayerUser from "../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
 import {
   getResourceTypeLabel,

@@ -41,9 +41,7 @@ const SKIPPED_DIRECTORIES: ReadonlyArray<string> = [
  * the names it retired (#6817), each with the path or name it no longer
  * writes, which the guards here would otherwise read as written.
  */
-const NOT_PRODUCT_TEXT: ReadonlyArray<string> = [
-  path.join("Common", "Types", "Docs", "RetiredNames.ts"),
-];
+const NOT_PRODUCT_TEXT: ReadonlyArray<string> = [];
 
 export const CODE_FILE: RegExp = /\.(ts|tsx)$/;
 export const TEMPLATE_FILE: RegExp = /\.(hbs|ejs)$/;

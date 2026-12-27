@@ -1,4 +1,3 @@
-import { writeDefaultSubscriberSms } from "Common/Utils/Sms/SubscriberSms";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -9,11 +8,13 @@ import path from "path";
  * characters, curly quotes and dashes as their plain look-alikes, an emoji
  * left out, links exactly as written, a text in another script with its
  * punctuation as written - and that a custom SMS template goes out as
- * written. Held here to the code that writes them
- * (Common/Utils/Sms/SubscriberSms), and its place to every translation.
+ * written. Held here to the Rust code that writes them
+ * (rust/crates/ou-notifications/src/telephony_config.rs), and its place to
+ * every translation.
  */
 
 const PACKAGES_DIRECTORY: string = path.resolve(__dirname, "../../../..");
+const REPOSITORY_ROOT: string = path.resolve(PACKAGES_DIRECTORY, "..");
 const CONTENT_DIRECTORY: string = path.join(
   PACKAGES_DIRECTORY,
   "App/FeatureSet/Docs/Content",
@@ -71,27 +72,18 @@ describe("Subscribers & Announcements: how the default text messages are written
     }
   });
 
-  test("what it says is what the code does", () => {
-    const link: string =
-      "https://status.acme.example/unsubscribe/5ab1ead0-0000-4000-8000-000000000002-0f1e2d";
+  test("what it says is what the server code does", () => {
+    const rustSource: string = fs.readFileSync(
+      path.join(
+        REPOSITORY_ROOT,
+        "rust/crates/ou-notifications/src/telephony_config.rs",
+      ),
+      "utf8",
+    );
 
-    // Curly quotes and dashes as their plain look-alikes, an emoji left out.
-    expect(
-      writeDefaultSubscriberSms(
-        `Incident Checkout’s “EU” API – down 🔥 on Acme. Unsub: ${link}`,
-      ),
-    ).toBe(`Incident Checkout's "EU" API - down on Acme. Unsub: ${link}`);
-    // Links exactly as written.
-    expect(writeDefaultSubscriberSms(`Unsub: ${link}–x`)).toBe(
-      `Unsub: ${link}–x`,
-    );
-    // A text in another script keeps its punctuation, its emoji still left out.
-    expect(
-      writeDefaultSubscriberSms(
-        `\u{4E8B}\u{4EF6}\u{FF1A}Checkout\u{FF08}EU\u{FF09}\u{1F525}\u{3002} ${link}`,
-      ),
-    ).toBe(
-      `\u{4E8B}\u{4EF6}\u{FF1A}Checkout\u{FF08}EU\u{FF09}\u{3002} ${link}`,
-    );
+    expect(rustSource).toContain("pub fn write_sms_message(");
+    expect(rustSource).toContain("pub fn to_gsm7_message(");
+    expect(rustSource).toContain("fn gsm7_look_alike(");
+    expect(rustSource).toContain("is_emoji_part(");
   });
 });

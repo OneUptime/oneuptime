@@ -1,4 +1,4 @@
-import GlossaryTerm from "./GlossaryTerm";
+import GlossaryTerm from "../../Types/Docs/GlossaryTerm";
 
 /*
  * THE NAMES ONEUPTIME NO LONGER USES (#6817: one name per thing).

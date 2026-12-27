@@ -3,14 +3,61 @@
  */
 
 import { Browser, Tab, findChromium, packagePath, sleep } from "./RealBrowser";
-import {
-  SESSION_REPLAY_CONFIG_CACHE_CONTROL,
-  SESSION_REPLAY_CONFIG_NO_STORE,
-  SESSION_REPLAY_CONFIG_VARY,
-  getSessionReplayConfigCacheControl,
-} from "Common/Types/Rum/SessionReplayConfigCaching";
 import { SESSION_REPLAY_USER_REF_HEADER } from "Common/Types/Rum/SessionReplay";
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
+import fs from "fs";
+import path from "path";
+
+const RUST_SESSION_REPLAY_MOD: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-ingest/src/session_replay/mod.rs",
+  ),
+  "utf8",
+);
+
+function readRustStrConst(name: string): string {
+  const match: RegExpMatchArray | null = RUST_SESSION_REPLAY_MOD.match(
+    new RegExp(`pub const ${name}: &str =\\s*"([^"]+)";`),
+  );
+
+  if (!match?.[1]) {
+    throw new Error(`Missing Rust constant ${name} in session_replay/mod.rs`);
+  }
+
+  return match[1];
+}
+
+const SESSION_REPLAY_CONFIG_CACHE_CONTROL: string = readRustStrConst(
+  "SESSION_REPLAY_CONFIG_CACHE_CONTROL",
+);
+const SESSION_REPLAY_CONFIG_NO_STORE: string = readRustStrConst(
+  "SESSION_REPLAY_CONFIG_NO_STORE",
+);
+const SESSION_REPLAY_CONFIG_VARY: string = readRustStrConst(
+  "SESSION_REPLAY_CONFIG_VARY",
+);
+
+function getSessionReplayConfigCacheControl(answer: {
+  recorderKind: string;
+  hasUserRef: boolean;
+  enabled: boolean;
+  directive: string;
+  isTargeted: boolean;
+  recorderArtifactHash: string | null | undefined;
+}): string {
+  const isKept: boolean =
+    answer.recorderKind === "dom" &&
+    !answer.hasUserRef &&
+    answer.enabled &&
+    answer.directive === "continue" &&
+    !answer.isTargeted &&
+    Boolean(answer.recorderArtifactHash);
+
+  return isKept
+    ? SESSION_REPLAY_CONFIG_CACHE_CONTROL
+    : SESSION_REPLAY_CONFIG_NO_STORE;
+}
 
 /*
  * Issue #12450, in a real Chromium: does the browser keep the policy the

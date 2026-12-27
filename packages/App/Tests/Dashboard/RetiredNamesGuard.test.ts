@@ -9,7 +9,7 @@ import {
   findRetiredNames,
   RETIRED_NAMES,
   RetiredName,
-} from "Common/Types/Docs/RetiredNames";
+} from "Common/Tests/Helpers/RetiredNames";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "Common/Types/PermissionDescriptions";

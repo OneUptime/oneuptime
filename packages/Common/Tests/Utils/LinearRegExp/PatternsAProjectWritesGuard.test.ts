@@ -74,12 +74,6 @@ const LISTED: ReadonlyArray<ListedFile> = [
       "a one-time code a check made from a monitor's TOTP secret, checked to be digits only first, to take it out of what the check reports",
   },
   {
-    file: "packages/Common/Utils/SecretPatternRules.ts",
-    count: 2,
-    builtFrom:
-      "the patterns of SecretPatterns.json, the repository's own list of the setting names that hold secrets and the secrets found in text, which the support bundles share (#12797): written by OneUptime, never by a project's people, and held by SecretPatterns.test.ts and TokenPatternsGuard",
-  },
-  {
     file: "packages/Common/Types/DataSecurity/ScanWarnings.ts",
     count: 1,
     builtFrom:
@@ -736,9 +730,9 @@ describe("the finder", () => {
     > = builtPatternsInServerCode();
 
     expect(byFile.size).toBeGreaterThan(10);
-    expect(byFile.has("packages/Common/Utils/SecretPatternRules.ts")).toBe(
-      true,
-    );
+    expect(
+      byFile.has("packages/Common/Types/DataSecurity/ScanWarnings.ts"),
+    ).toBe(true);
   });
 
   test("finds a string's match, matchAll or search handed a text, as a pattern", () => {

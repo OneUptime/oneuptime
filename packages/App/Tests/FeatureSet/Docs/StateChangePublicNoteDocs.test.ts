@@ -1,4 +1,3 @@
-import StateChangeSubscriberNotification from "Common/Types/StatusPage/StateChangeSubscriberNotification";
 import { drawnActionLabel } from "./DocsDashboardLabels";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -43,7 +42,17 @@ const NOTE_POSTED_ONCE_THE_CHANGE_IS_SAVED: Record<string, string> = {
   fa: "یادداشت پس از ذخیره شدن تغییر وضعیت منتشر می‌شود: در فید رویداد و در Slack و Microsoft Teams پس از آن تغییر می‌آید، و تغییر وضعیتی که ذخیره نشود هیچ یادداشتی منتشر نمی‌کند و به کسی خبر نمی‌دهد.",
 };
 
-const NOTE_KEY_IN_THE_API: string = `"miscDataProps": {"${StateChangeSubscriberNotification.publicNoteKey}": "..."}`;
+const LIFECYCLE_HOOKS_SOURCE: string = fs.readFileSync(
+  path.join(
+    REPO_ROOT,
+    "../rust/crates/ou-domain-incidents/src/hooks/lifecycle/mod.rs",
+  ),
+  "utf8",
+);
+const PUBLIC_NOTE_KEY_MATCH: RegExpMatchArray | null =
+  LIFECYCLE_HOOKS_SOURCE.match(/public_note:\s*read_non_empty\("([^"]+)"\)/);
+const PUBLIC_NOTE_KEY: string = PUBLIC_NOTE_KEY_MATCH?.[1] || "";
+const NOTE_KEY_IN_THE_API: string = `"miscDataProps": {"${PUBLIC_NOTE_KEY}": "..."}`;
 
 // The dialog's labels, in bold, as a guide in this language names them.
 function dialogLabels(language: string): Array<string> {
@@ -117,9 +126,10 @@ describe("the code the guides quote", () => {
   });
 
   test("the note travels under the key the dashboard sends", () => {
+    expect(PUBLIC_NOTE_KEY).toBe("publicNote");
     expect(
       readRepoFile("App/FeatureSet/Dashboard/src/Utils/BulkStateChange.ts"),
-    ).toContain(`? "${StateChangeSubscriberNotification.publicNoteKey}"`);
+    ).toContain(`? "${PUBLIC_NOTE_KEY}"`);
   });
 });
 

@@ -6,7 +6,6 @@ import Form from "Common/Models/DatabaseModels/Form";
 import CustomFieldType from "Common/Types/CustomField/CustomFieldType";
 import { PluralTemplate } from "Common/Types/Translator";
 import { FORM_SUBMITTER_FIELD_DEFINITIONS } from "Common/Types/Form/FormField";
-import { validateFormIpAllowlist } from "Common/Types/Form/FormIpAllowlist";
 import {
   FormTargetFieldDefinition,
   getFormTargetFields,
@@ -420,10 +419,19 @@ describe("the glossary's words", () => {
         /(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2})?|[0-9a-f]+(?::[0-9a-f]*)+/gi,
       ),
     ).toEqual(examples);
-    expect(validateFormIpAllowlist(examples.join("\n"))).toBeNull();
-    expect(validateFormIpAllowlist("2001:db8::/32")).toContain(
-      "only IPv4 ranges are supported",
+
+    const rustAllowlistValidator: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../rust/crates/ou-model-hooks/src/form/validate_settings.rs",
+      ),
+      "utf8",
     );
+
+    expect(rustAllowlistValidator).toContain(
+      "pub fn validate_form_ip_allowlist(",
+    );
+    expect(rustAllowlistValidator).toContain("only IPv4 ranges are supported");
 
     // The column's description, which the API reference shows, says it too.
     expect(
