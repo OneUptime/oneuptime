@@ -451,13 +451,9 @@ impl RestoreInterrupt {
     }
 
     /// Returns whether signals are currently masked inside a critical section.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn is_masked(&self) -> bool {
         self.inner.masked.load(Ordering::SeqCst)
-    }
-
-    /// Returns whether interrupt undo handling is currently armed.
-    pub fn is_armed(&self) -> bool {
-        self.inner.armed.load(Ordering::SeqCst)
     }
 
     /// Yields once to let pending OS signal tasks run, then consumes any pending interruption.
@@ -550,6 +546,7 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
 }
 
 /// Runs a restore with a caller-controlled [`RestoreInterrupt`] handle (for deterministic signal tests).
+#[cfg(any(test, feature = "testkit"))]
 pub async fn run_with_interrupt(
     args: &RestoreArgs,
     context: &Context<'_>,

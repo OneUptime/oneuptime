@@ -55,11 +55,6 @@ impl BillingService {
         self.settings.enabled
     }
 
-    /// Whether the server bills with a test key (Node's `isTestEnvironment`).
-    pub fn is_test_environment(&self) -> bool {
-        self.settings.test_environment
-    }
-
     /// The provider, when billing is on and the server has one (Node's
     /// `getProvider`): the calls that answer quietly without billing ask
     /// this.
@@ -135,6 +130,13 @@ impl fmt::Debug for BillingService {
 mod tests {
     use super::*;
     use crate::fake::Refusing;
+
+    impl BillingService {
+        /// Whether the server bills with a test key (Node's `isTestEnvironment`).
+        fn is_test_environment(&self) -> bool {
+            self.settings.test_environment
+        }
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

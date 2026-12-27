@@ -13,11 +13,9 @@ pub mod terraform;
 pub mod ts_sdk;
 
 pub use crossplane::{
-    find_stale_pins, generate_crossplane_provider, newest_compatible_release,
-    parse_go_mod_requires, render_stale_pins_markdown, CrossplaneCodegenError,
-    CrossplaneGenerateOptions, GeneratedCrossplaneProvider, SemVer, StalePin, CROSSPLANE_GO_MODULE,
-    CROSSPLANE_GO_VERSION, K8S_PIN_VERSION, MOVES_WITH_UPJET, UPJET_MODULE, UPJET_PIPELINE_STEPS,
-    UPJET_VERSION,
+    generate_crossplane_provider, CrossplaneCodegenError, CrossplaneGenerateOptions,
+    GeneratedCrossplaneProvider, CROSSPLANE_GO_MODULE, CROSSPLANE_GO_VERSION, K8S_PIN_VERSION,
+    MOVES_WITH_UPJET, UPJET_MODULE, UPJET_VERSION,
 };
 pub use files::{read_directory, FilesError, GeneratedFiles, Staleness, WriteSummary};
 pub use generate::{
@@ -26,17 +24,16 @@ pub use generate::{
 };
 pub use mcp::{generate_mcp_tool_schemas, mcp_tools_document, MCP_TOOLS_FILE};
 pub use openapi::{
-    category_for_table, deterministic_gzip, generate_openapi_spec, sha256_hex,
-    should_exclude_api_for_permissions, GeneratedOpenApiSpec, OpenApiBuildOptions, OpenApiError,
-    OpenApiHttpState, OpenApiVersion, OPENAPI_MAX_GZIP_BYTES, OPENAPI_MAX_JSON_BYTES,
-    SERVER_URL_PLACEHOLDER,
+    deterministic_gzip, generate_openapi_spec, sha256_hex, should_exclude_api_for_permissions,
+    GeneratedOpenApiSpec, OpenApiBuildOptions, OpenApiError, OpenApiHttpState, OpenApiVersion,
+    OPENAPI_MAX_GZIP_BYTES, OPENAPI_MAX_JSON_BYTES, SERVER_URL_PLACEHOLDER,
 };
 pub use terraform::{
     check_shard_sizes, discover_terraform_models, extract_pure_apache2_license, fnv1a32,
-    generate_terraform_provider, generated_file_path, shard_name, shard_names, shard_of,
-    to_go_pascal, to_snake_case, GeneratedTerraformProvider, TerraformAttribute,
-    TerraformCodegenError, TerraformGenerateOptions, TerraformModelSpec, MAX_SHARD_BYTES,
-    PROVIDER_PACKAGE_DIR, SHARD_COUNT, TERRAFORM_GO_MODULE,
+    generate_terraform_provider, shard_name, shard_names, shard_of, to_go_pascal, to_snake_case,
+    GeneratedTerraformProvider, TerraformAttribute, TerraformCodegenError,
+    TerraformGenerateOptions, TerraformModelSpec, MAX_SHARD_BYTES, PROVIDER_PACKAGE_DIR,
+    SHARD_COUNT, TERRAFORM_GO_MODULE,
 };
 pub use ts_sdk::{
     ch_ts_type, generate_ts_sdk, generate_ts_sdk_from_schema_ir, generate_ts_sdk_with_internal,

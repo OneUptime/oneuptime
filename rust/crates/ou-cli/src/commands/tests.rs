@@ -4,8 +4,8 @@ use super::*;
 use crate::dsym::fixtures::{MachO, APP_UUID};
 use crate::prompt::ScriptedPrompter;
 use crate::resources::{
-    coerce_field_value, field_flag_help, find_resource, parse_cli_field_value,
-    parse_dynamic_field_flags, person_fields_for, CliFieldFlagDescriptor, FieldFlagKind,
+    cli_field_flags, field_flag_help, find_resource, parse_cli_field_value, CliFieldFlagDescriptor,
+    FieldFlagKind, ParsedFieldFlags, PersonField,
 };
 use crate::telemetry::MAX_DSYM_FILES_PER_UPLOAD;
 use axum::{
@@ -21,6 +21,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tempfile::tempdir;
 use tokio::net::TcpListener;
+
+/// The columns of a resource that name people for a specific write operation (`Create` or `Update`).
+fn person_fields_for(resource: &ResourceDescriptor, op: FieldFlagOperation) -> Vec<PersonField> {
+    cli_field_flags(resource)
+        .into_iter()
+        .filter(|f| match op {
+            FieldFlagOperation::Create => f.in_create,
+            FieldFlagOperation::Update => f.in_update,
+        })
+        .filter_map(|f| f.person)
+        .collect()
+}
+
+/// Convenience wrapper for parsing create field flags.
+fn parse_dynamic_field_flags(
+    resource: &ResourceDescriptor,
+    parsed: &Parsed,
+) -> Result<ParsedFieldFlags, CliError> {
+    parse_dynamic_field_flags_for(resource, FieldFlagOperation::Create, parsed)
+}
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_string()).collect()
@@ -3344,13 +3364,6 @@ async fn account_logs_doctor_field_flags_cloud_cost_and_action_edge_cases(
         json!(["a", "b"])
     );
     assert!(parse_cli_field_value(&str_set_desc, &Given::Text("[1,2]".to_string())).is_err());
-    assert_eq!(coerce_field_value("Array", "x,y")?, json!(["x", "y"]));
-    assert_eq!(
-        coerce_field_value("Monitor Steps", r#"{"step":1}"#)?,
-        json!({ "step": 1 })
-    );
-    assert_eq!(coerce_field_value("Text", "hello")?, json!("hello"));
-    assert_eq!(coerce_field_value("Boolean", "")?, json!(true));
     assert!(field_flag_help(&str_set_desc, FieldFlagOperation::Create)
         .contains("Values separated by commas"));
 

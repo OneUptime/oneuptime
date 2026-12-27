@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::finding::{Finding, Level};
 use super::services::{log_details_of, log_lines_of, COMMAND_TIMEOUT};
-use crate::compose::{compose, file_name_of, words, NO_OVERLAY, OVERLAY_SETTING};
+use crate::compose::{compose, words, NO_OVERLAY, OVERLAY_SETTING};
 use crate::console::{listed, Console, NOTE, OK, STOP};
 use crate::files::rewrite_config;
 use crate::ingress::{
@@ -20,7 +20,9 @@ use crate::ingress::{
     PROXY_PROTOCOL_SETTING,
 };
 use crate::install::{compare_semver_strings, parse_release_version};
-use crate::memory_budget::{LOW_RAM_OVERRIDE, LOW_RAM_TURN_ON, PRODUCTS_SETTING};
+use crate::memory_budget::{
+    uses_low_ram_override, LOW_RAM_OVERRIDE, LOW_RAM_TURN_ON, PRODUCTS_SETTING,
+};
 use crate::runner::{Command, Finished, Runner};
 use crate::settings::{Environment, Settings};
 use crate::{CONFIG_FILE, GUIDES_ORIGIN};
@@ -382,21 +384,10 @@ pub fn last_end_of(
     }
 }
 
-fn uses_low_ram_override(compose_file: Option<&str>, separator: Option<&str>) -> bool {
-    let sep = separator
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(":");
-    compose_file
-        .unwrap_or_default()
-        .split(sep)
-        .any(|file| file_name_of(file) == LOW_RAM_OVERRIDE)
-}
-
 fn low_ram_profile_off_of(settings: &Settings) -> String {
     if uses_low_ram_override(
         settings.get("COMPOSE_FILE"),
-        settings.get("COMPOSE_PATH_SEPARATOR"),
+        &settings.trimmed("COMPOSE_PATH_SEPARATOR"),
     ) {
         format!("take {LOW_RAM_OVERRIDE} out of COMPOSE_FILE in {CONFIG_FILE}")
     } else {
@@ -414,7 +405,10 @@ pub fn memory_fix_of(
     compose_file: Option<&str>,
     compose_path_separator: Option<&str>,
 ) -> String {
-    let profile_on = uses_low_ram_override(compose_file, compose_path_separator);
+    let profile_on = uses_low_ram_override(
+        compose_file,
+        compose_path_separator.map(str::trim).unwrap_or_default(),
+    );
     let low_ram = profile_on && LOW_RAM_LIMITED_SERVICES.contains(&service);
     let limit_setting = memory_limit_setting(service);
     let setting = memory_setting(service);

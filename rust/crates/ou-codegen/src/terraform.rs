@@ -6,6 +6,7 @@
 use crate::files::{FilesError, GeneratedFiles};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::path::Path;
 use thiserror::Error;
 
@@ -84,11 +85,6 @@ pub fn shard_names() -> Vec<String> {
 pub fn shard_of(file_name: &str) -> String {
     let idx = (fnv1a32(file_name) as usize) % SHARD_COUNT;
     shard_name(idx)
-}
-
-/// Returns the provider-relative file path for a generated resource/data-source Go file.
-pub fn generated_file_path(file_name: &str) -> String {
-    format!("{PROVIDER_PACKAGE_DIR}/{}/{file_name}", shard_of(file_name))
 }
 
 /// Converts PascalCase / camelCase table or column identifiers to deterministic `snake_case`.
@@ -493,6 +489,7 @@ impl GeneratedTerraformProvider {
     }
 
     /// Writes all generated files deterministically to `output_dir`.
+    #[cfg(test)]
     pub fn write_to_dir(&self, output_dir: &Path) -> Result<(), TerraformCodegenError> {
         self.file_tree().write_to(output_dir)?;
         Ok(())
@@ -837,6 +834,11 @@ mod tests {
     use crate::openapi::{generate_openapi_spec, OpenApiBuildOptions};
     use serde_json::json;
     use tempfile::tempdir;
+
+    /// Returns the provider-relative file path for a generated resource/data-source Go file.
+    fn generated_file_path(file_name: &str) -> String {
+        format!("{PROVIDER_PACKAGE_DIR}/{}/{file_name}", shard_of(file_name))
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

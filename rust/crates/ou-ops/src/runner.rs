@@ -134,6 +134,7 @@ pub struct Finished {
 
 impl Finished {
     /// A command that exited with `status` and printed `stdout`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn exited(status: i32, stdout: &str) -> Self {
         Self {
             status: Some(status),

@@ -14,6 +14,12 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
 
+/// Maps a model's table name to its deterministic API resource category (`?group=`),
+/// delegating to the single source of truth in `ou_schema_ir::api_resource_category`.
+fn category_for_table(table_name: &str, _is_telemetry: bool) -> &'static str {
+    ou_schema_ir::api_resource_category(table_name)
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Columns the database gives a first value that is no default of the API's: OneUptime works it

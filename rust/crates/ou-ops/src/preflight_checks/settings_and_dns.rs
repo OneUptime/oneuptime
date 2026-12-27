@@ -422,58 +422,6 @@ pub fn setting_value_findings(
     findings
 }
 
-fn bytes_in_words(bytes: u64) -> String {
-    let units: [(u64, &str); 3] = [
-        (1_000_000_000_000, "TB"),
-        (1_000_000_000, "GB"),
-        (1_000_000, "MB"),
-    ];
-    for (size, unit) in units {
-        if bytes >= size {
-            let rounded = ((bytes as f64 / size as f64) * 10.0).round() / 10.0;
-            return format!("{rounded} {unit}");
-        }
-    }
-    format!("{bytes} bytes")
-}
-
-/// Checks agreement between configured budgets and server disk (`SettingValues.js::settingAgreementFindings`).
-pub fn setting_agreement_findings(settings: &Settings, disk: Option<&DiskInfo>) -> Vec<Finding> {
-    let Some(disk) = disk.filter(|d| d.free_bytes > 0) else {
-        return Vec::new();
-    };
-    let running_value = |name: &str| -> Option<String> {
-        let def = setting_definition(name)?;
-        let read = read_setting_value(def, settings.get(name));
-        match read.state {
-            SettingValueState::Valid | SettingValueState::Respelled => read.value,
-            _ => def.default_value.clone(),
-        }
-    };
-    let is_recording = running_value("SESSION_REPLAY_INGEST_ENABLED").as_deref() != Some("false");
-    let budget = running_value("SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY")
-        .and_then(|v| v.parse::<u64>().ok());
-    if let Some(budget) = budget.filter(|&b| is_recording && b >= disk.free_bytes) {
-        let mount = if disk.mount_point.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", disk.mount_point)
-        };
-        let mut finding = Finding::warn(
-            "session-replay-budget-exceeds-disk",
-            format!(
-                "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY lets one project's session recordings take {} a day, and the disk ClickHouse keeps them on{mount} has {} free: one day of them could fill it, and stop the databases on it.",
-                bytes_in_words(budget),
-                bytes_in_words(disk.free_bytes),
-            ),
-            format!("Set SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY in {CONFIG_FILE} to a small part of the disk's free space, in bytes, then run npm start."),
-        );
-        finding.component = Some("SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY".to_string());
-        return vec![finding];
-    }
-    Vec::new()
-}
-
 // ============================================================================
 // Preflight.js::dnsFindings
 // ============================================================================
@@ -585,6 +533,3 @@ pub fn preflight_message_of(finding: &Finding) -> String {
         None => finding.message.clone(),
     }
 }
-
-/// Reference link for Docker Compose guide (re-exported for convenience).
-pub const PREFLIGHT_DOCS_URL: &str = DOCS_URL;

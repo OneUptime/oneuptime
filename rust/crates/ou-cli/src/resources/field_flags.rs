@@ -184,73 +184,6 @@ pub fn parse_cli_field_value(
     }
 }
 
-/// Coerces a CLI string value for a column type (`Boolean`, `Number`, `Date`, `Entity Array`,
-/// `Array`, `JSON`, `Object ID`, etc.) using Node's `parseCliFieldValue` semantics.
-pub fn coerce_field_value(col_type: &str, raw: &str) -> Result<Value, CliError> {
-    let kind = match col_type {
-        "Boolean" => FieldFlagKind::Bool,
-        "Number"
-        | "Positive Number"
-        | "Small Positive Number"
-        | "Big Positive Number"
-        | "Small Number"
-        | "Big Number"
-        | "PositiveNumber"
-        | "SmallPositiveNumber"
-        | "BigPositiveNumber"
-        | "SmallNumber"
-        | "BigNumber" => FieldFlagKind::Number,
-        "Date" => FieldFlagKind::DateTime,
-        "Entity Array" | "EntityArray" => FieldFlagKind::IdSet,
-        "Array" => FieldFlagKind::StringSet,
-        "JSON" => FieldFlagKind::Json,
-        "Monitor Steps" | "MonitorSteps" => FieldFlagKind::MonitorSteps,
-        _ => FieldFlagKind::String,
-    };
-    let value_name = match kind {
-        FieldFlagKind::Bool => "[true|false]",
-        FieldFlagKind::Number => "<number>",
-        FieldFlagKind::DateTime => "<date>",
-        FieldFlagKind::IdSet => "<ids>",
-        FieldFlagKind::StringSet => "<values>",
-        FieldFlagKind::Json | FieldFlagKind::MonitorSteps => "<json>",
-        FieldFlagKind::String => match col_type {
-            "Object ID" | "ObjectID" | "Entity" => "<id>",
-            "Permission" => "<permission>",
-            _ => "<text>",
-        },
-    };
-    let normalized_type = match col_type {
-        "ObjectID" | "Entity" => "Object ID",
-        _ => col_type,
-    };
-    let desc = CliFieldFlagDescriptor {
-        column_name: "value",
-        flag: "--value".to_string(),
-        value_name,
-        kind,
-        column_type: match normalized_type {
-            "Object ID" => "Object ID",
-            "Permission" => "Permission",
-            _ => "",
-        },
-        is_required: false,
-        in_create: true,
-        in_update: true,
-        description: String::new(),
-        related_resource: None,
-        is_secret: false,
-        is_readable: true,
-        person: None,
-    };
-    let given = if kind == FieldFlagKind::Bool && ou_config::js::trim(raw).is_empty() {
-        Given::Flag
-    } else {
-        Given::Text(raw.to_string())
-    };
-    parse_cli_field_value(&desc, &given)
-}
-
 /// Validates and builds `miscDataProps` for `custom-role delete` choice flags.
 pub fn build_custom_role_delete_choices(
     deleted_id: &str,
@@ -1059,21 +992,6 @@ pub fn person_fields(resource: &ResourceDescriptor) -> Vec<PersonField> {
         .collect()
 }
 
-/// The columns of a resource that name people for a specific write operation (`Create` or `Update`).
-pub fn person_fields_for(
-    resource: &ResourceDescriptor,
-    op: FieldFlagOperation,
-) -> Vec<PersonField> {
-    cli_field_flags(resource)
-        .into_iter()
-        .filter(|f| match op {
-            FieldFlagOperation::Create => f.in_create,
-            FieldFlagOperation::Update => f.in_update,
-        })
-        .filter_map(|f| f.person)
-        .collect()
-}
-
 /// The fields a create's or an update's field flags give (`readFieldFlags` in `FieldFlags.ts`).
 pub fn parse_dynamic_field_flags_for(
     resource: &ResourceDescriptor,
@@ -1115,14 +1033,6 @@ pub fn parse_dynamic_field_flags_for(
     Ok(ParsedFieldFlags { fields })
 }
 
-/// Convenience wrapper for parsing create field flags.
-pub fn parse_dynamic_field_flags(
-    resource: &ResourceDescriptor,
-    parsed: &Parsed,
-) -> Result<ParsedFieldFlags, CliError> {
-    parse_dynamic_field_flags_for(resource, FieldFlagOperation::Create, parsed)
-}
-
 /// The options a create's or an update's field flags add, with their help (`addFieldFlags`):
 /// each field's flag, then its person's email companion.
 pub fn field_flag_options_for(
@@ -1158,11 +1068,6 @@ pub fn field_flag_options_for(
     options
 }
 
-/// The options a create's field flags add.
-pub fn field_flag_options(resource: &ResourceDescriptor) -> Vec<OptionSpec> {
-    field_flag_options_for(resource, FieldFlagOperation::Create)
-}
-
 /// Whether a permission list excludes an API endpoint/resource (`isApiExcludedForPermissions`).
 pub(super) fn is_api_excluded_for_permissions(perms: &[&str]) -> bool {
     perms.is_empty() || perms.iter().all(|p| matches!(*p, "Public" | "CurrentUser"))
@@ -1185,28 +1090,4 @@ pub(super) fn action_spec_for_path(api_path: &str) -> Option<ActionSpecKind> {
         "/scheduled-maintenance" => Some(ActionSpecKind::ScheduledMaintenance),
         _ => None,
     }
-}
-
-/// Converts CamelCase / spaces to kebab-case (`incidentSeverityId` -> `incident-severity-id`).
-pub fn to_kebab_case(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 4);
-    let mut prev_lower_or_digit = false;
-    for ch in input.chars() {
-        if ch.is_ascii_alphanumeric() {
-            if ch.is_ascii_uppercase() {
-                if prev_lower_or_digit && !out.ends_with('-') {
-                    out.push('-');
-                }
-                out.push(ch.to_ascii_lowercase());
-                prev_lower_or_digit = false;
-            } else {
-                out.push(ch);
-                prev_lower_or_digit = true;
-            }
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-            prev_lower_or_digit = false;
-        }
-    }
-    out.trim_matches('-').to_string()
 }

@@ -86,6 +86,7 @@ pub struct LiveStderr {
 
 impl LiveStderr {
     /// A `LiveStderr` that keeps its lines rather than printing them, and the lines it keeps.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn kept() -> (Self, Arc<Mutex<Vec<String>>>) {
         let lines = Arc::new(Mutex::new(Vec::new()));
         let kept = Some(Arc::clone(&lines));
@@ -145,6 +146,7 @@ impl LiveStdout {
     }
 
     /// Collects streamed lines into an injectable buffer for tests.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn kept() -> (Self, Arc<Mutex<Vec<String>>>) {
         let lines = Arc::new(Mutex::new(Vec::new()));
         (

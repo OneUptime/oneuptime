@@ -1,10 +1,8 @@
 //! Deterministic Crossplane Upjet v2 provider code generator (`Crossplane/provider-oneuptime`),
-//! `config/zz_references.go`, `config/zz_server_owned.go`, pinned `go.mod`, 10-step Upjet
-//! build pipeline manifest, and Upjet minor-locked pin checker (`#13757`).
+//! `config/zz_references.go`, `config/zz_server_owned.go` and pinned `go.mod` (`#13757`).
 
 use crate::files::{read_directory, FilesError, GeneratedFiles};
 use crate::terraform::{discover_terraform_models, TerraformCodegenError, TERRAFORM_GO_MODULE};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use thiserror::Error;
@@ -44,33 +42,7 @@ pub const UPJET_PINNED_TOOLS: &[(&str, &str)] = &[
     ("sigs.k8s.io/controller-tools/cmd/controller-gen", "v0.17.2"),
 ];
 
-/// All 10 deterministic Upjet Go pipeline steps (`CGO_ENABLED=0`, `bin/` prepended to `PATH`).
-pub const UPJET_PIPELINE_STEPS: &[(&str, &str)] = &[
-    ("tidy-initial", "go mod tidy -e"),
-    ("build-tools", "go build -o bin/ tool"),
-    ("dump-schema", "go run -trimpath ./cmd/schema config/schema.json"),
-    (
-        "scrape-docs",
-        "bin/scraper -n oneuptime/oneuptime -r <tf_docs_resources> -o config/provider-metadata.yaml",
-    ),
-    ("generate-apis", "go run -trimpath ./cmd/generator ."),
-    (
-        "controller-gen",
-        "../bin/controller-gen object:headerFile=../hack/boilerplate.go.txt paths=./... crd:allowDangerousTypes=true,crdVersions=v1 output:artifacts:config=../package/crds",
-    ),
-    (
-        "angryjet",
-        "../bin/angryjet generate-methodsets --header-file=../hack/boilerplate.go.txt ./...",
-    ),
-    ("gofmt-config", "gofmt -w config"),
-    ("tidy-final", "go mod tidy"),
-    (
-        "build-provider",
-        "go build -trimpath -ldflags \"-X github.com/oneuptime/crossplane-provider-oneuptime/internal/version.Version=v<version>\" -o bin/provider ./cmd/provider",
-    ),
-];
-
-/// Errors arising during Crossplane provider codegen or pin checking.
+/// Errors arising during Crossplane provider codegen.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CrossplaneCodegenError {
     /// Upstream Terraform model discovery failed.
@@ -132,6 +104,7 @@ impl GeneratedCrossplaneProvider {
 
     /// Writes all generated files deterministically to `output_dir`, copying any `static_files_dir`
     /// contents first (a generated file wins over a static one of the same path).
+    #[cfg(test)]
     pub fn write_to_dir(
         &self,
         output_dir: &Path,
@@ -290,177 +263,6 @@ fn render_zz_server_owned_go(
     out
 }
 
-// ============================================================================
-// Upjet Minor-Locked Dependency Pin Checker (`ou_codegen::crossplane::pins`)
-// ============================================================================
-
-/// Parsed Go semantic version `(major, minor, patch)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SemVer {
-    /// Major version.
-    pub major: u64,
-    /// Minor version.
-    pub minor: u64,
-    /// Patch version.
-    pub patch: u64,
-}
-
-impl SemVer {
-    /// Parses a stable `vX.Y.Z` tag (rejecting pre-releases like `-rc.1` or `+incompatible`).
-    pub fn parse_stable(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim().strip_prefix('v')?;
-        if trimmed.contains('-') || trimmed.contains('+') {
-            return None;
-        }
-        let mut parts = trimmed.split('.');
-        let major = parts.next()?.parse::<u64>().ok()?;
-        let minor = parts.next()?.parse::<u64>().ok()?;
-        let patch = parts.next()?.parse::<u64>().ok()?;
-        if parts.next().is_some() {
-            return None;
-        }
-        Some(Self {
-            major,
-            minor,
-            patch,
-        })
-    }
-
-    /// Formats back as `vX.Y.Z`.
-    pub fn to_tag(self) -> String {
-        format!("v{}.{}.{}", self.major, self.minor, self.patch)
-    }
-}
-
-/// Parses `module -> version` entries from a `go.mod` `require` block.
-pub fn parse_go_mod_requires(go_mod_text: &str) -> BTreeMap<String, String> {
-    let mut requires = BTreeMap::new();
-    let mut in_require = false;
-    for raw_line in go_mod_text.lines() {
-        let line = raw_line.split("//").next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line == "require (" {
-            in_require = true;
-            continue;
-        }
-        if in_require && line == ")" {
-            in_require = false;
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("require ") {
-            let mut parts = rest.split_whitespace();
-            if let (Some(m), Some(v)) = (parts.next(), parts.next()) {
-                requires.insert(m.to_string(), v.to_string());
-            }
-            continue;
-        }
-        if in_require {
-            let mut parts = line.split_whitespace();
-            if let (Some(m), Some(v)) = (parts.next(), parts.next()) {
-                requires.insert(m.to_string(), v.to_string());
-            }
-        }
-    }
-    requires
-}
-
-/// Selects the newest stable release from `versions`, optionally locking to `(major, minor)`.
-pub fn newest_compatible_release(
-    versions: &[String],
-    locked_major_minor: Option<(u64, u64)>,
-) -> Option<String> {
-    newest_compatible(versions, locked_major_minor).map(SemVer::to_tag)
-}
-
-fn newest_compatible(
-    versions: &[String],
-    locked_major_minor: Option<(u64, u64)>,
-) -> Option<SemVer> {
-    versions
-        .iter()
-        .filter_map(|v| SemVer::parse_stable(v))
-        .filter(|sv| locked_major_minor.is_none_or(|(maj, min)| sv.major == maj && sv.minor == min))
-        .max()
-}
-
-/// One outdated Crossplane pin identified by `find_stale_pins`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StalePin {
-    /// Go module path.
-    pub module: String,
-    /// Currently pinned version.
-    pub pinned: String,
-    /// Newest compatible version allowed by the minor-locked Upjet policy.
-    pub newest_compatible: String,
-    /// Whether this pin is minor-locked to Upjet's `go.mod`.
-    pub minor_locked: bool,
-}
-
-/// Evaluates pinned module versions against available upstream releases and Upjet's own `go.mod`:
-/// `MOVES_WITH_UPJET` modules (including `k8s.io/*`) advance **patch only** within Upjet's
-/// required `(major, minor)`; all other modules advance to their newest stable release.
-pub fn find_stale_pins(
-    pinned_modules: &BTreeMap<String, String>,
-    upjet_go_mod_requires: &BTreeMap<String, String>,
-    available_versions: &BTreeMap<String, Vec<String>>,
-) -> Vec<StalePin> {
-    let mut stale = Vec::new();
-    for (module, pinned_str) in pinned_modules {
-        let Some(pinned_sv) = SemVer::parse_stable(pinned_str) else {
-            continue;
-        };
-        let Some(avail) = available_versions.get(module) else {
-            continue;
-        };
-        let is_locked =
-            MOVES_WITH_UPJET.contains(&module.as_str()) || module.starts_with("k8s.io/");
-        let lock_pair = if is_locked {
-            upjet_go_mod_requires
-                .get(module)
-                .and_then(|v| SemVer::parse_stable(v))
-                .map(|sv| (sv.major, sv.minor))
-                .or(Some((pinned_sv.major, pinned_sv.minor)))
-        } else {
-            None
-        };
-        if let Some(newest) =
-            newest_compatible(avail, lock_pair).filter(|newest| *newest > pinned_sv)
-        {
-            stale.push(StalePin {
-                module: module.clone(),
-                pinned: pinned_str.clone(),
-                newest_compatible: newest.to_tag(),
-                minor_locked: is_locked,
-            });
-        }
-    }
-    stale
-}
-
-/// Renders a Markdown summary table for stale Crossplane pins (zero timestamps for determinism).
-pub fn render_stale_pins_markdown(stale: &[StalePin]) -> String {
-    if stale.is_empty() {
-        return "All Crossplane provider dependency pins are up to date.\n".to_string();
-    }
-    let mut md = String::from(
-        "| Module | Pinned | Newest Compatible | Policy |\n| --- | --- | --- | --- |\n",
-    );
-    for item in stale {
-        let policy = if item.minor_locked {
-            "minor-locked to Upjet"
-        } else {
-            "latest stable"
-        };
-        md.push_str(&format!(
-            "| `{}` | `{}` | `{}` | {} |\n",
-            item.module, item.pinned, item.newest_compatible, policy
-        ));
-    }
-    md
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,84 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn go_mod_requires_are_read_from_blocks_single_lines_and_comments() {
-        let go_mod = "module example\n\
-            \n\
-            require github.com/single/line v1.0.0 // indirect\n\
-            require (\n\
-            \tgithub.com/in/block v2.3.4\n\
-            \tgithub.com/no/version\n\
-            \t// only a comment\n\
-            )\n\
-            replace github.com/in/block => ../block\n";
-        assert_eq!(
-            parse_go_mod_requires(go_mod),
-            BTreeMap::from([
-                ("github.com/in/block".to_string(), "v2.3.4".to_string()),
-                ("github.com/single/line".to_string(), "v1.0.0".to_string()),
-            ])
-        );
-        // `require` with a module but no version is no requirement.
-        assert!(parse_go_mod_requires("require github.com/no/version\n").is_empty());
-    }
-
-    #[test]
-    fn stable_versions_have_exactly_three_numeric_parts() {
-        assert_eq!(
-            SemVer::parse_stable(" v1.2.3 "),
-            Some(SemVer {
-                major: 1,
-                minor: 2,
-                patch: 3
-            })
-        );
-        for unstable in ["v1.2.3.4", "v1.2", "1.2.3", "v1.2.x", "v1.2.3+incompatible"] {
-            assert_eq!(SemVer::parse_stable(unstable), None, "{unstable}");
-        }
-    }
-
-    #[test]
-    fn pins_that_cannot_be_compared_or_are_newest_are_not_stale() {
-        let pinned = BTreeMap::from([
-            // Not a stable version: nothing to compare with.
-            (
-                "github.com/pseudo".to_string(),
-                "v0.0.0-20260101-abc".to_string(),
-            ),
-            // No releases known.
-            ("github.com/unknown".to_string(), "v1.0.0".to_string()),
-            // Already the newest.
-            ("github.com/current".to_string(), "v1.4.0".to_string()),
-            // A k8s.io module Upjet does not require: locked to its own minor.
-            ("k8s.io/kube-openapi".to_string(), "v0.35.1".to_string()),
-        ]);
-        let available = BTreeMap::from([
-            ("github.com/pseudo".to_string(), vec!["v1.0.0".to_string()]),
-            (
-                "github.com/current".to_string(),
-                vec!["v1.3.9".to_string(), "v1.4.0".to_string()],
-            ),
-            (
-                "k8s.io/kube-openapi".to_string(),
-                vec!["v0.35.2".to_string(), "v0.36.0".to_string()],
-            ),
-        ]);
-        let stale = find_stale_pins(&pinned, &BTreeMap::new(), &available);
-        assert_eq!(
-            stale,
-            vec![StalePin {
-                module: "k8s.io/kube-openapi".to_string(),
-                pinned: "v0.35.1".to_string(),
-                newest_compatible: "v0.35.2".to_string(),
-                minor_locked: true,
-            }]
-        );
-    }
-
-    #[test]
-    fn crossplane_upjet_generation_determinism_and_minor_locked_pin_checker() -> TestResult {
-        assert_eq!(UPJET_PIPELINE_STEPS.len(), 10);
-
+    fn a_crossplane_provider_is_generated_the_same_each_time() -> TestResult {
         let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
         let cp_opts = CrossplaneGenerateOptions::default();
         let cp_a = generate_crossplane_provider(&spec.document, &cp_opts)?;
@@ -648,75 +373,6 @@ mod tests {
         cp_a.write_to_dir(out_dir.path(), Some(static_src.path()))?;
         assert!(out_dir.path().join("hack/boilerplate.go.txt").is_file());
         assert!(out_dir.path().join("config/zz_references.go").is_file());
-
-        // Pin checker: minor-locked policy for MOVES_WITH_UPJET & k8s.io/* vs unlocked latest stable!
-        assert!(SemVer::parse_stable("v1.2.3").is_some());
-        assert!(SemVer::parse_stable("v1.2.3-rc.1").is_none());
-        assert_eq!(
-            newest_compatible_release(
-                &[
-                    "v0.35.9".to_string(),
-                    "v0.35.12".to_string(),
-                    "v0.36.0".to_string(),
-                    "v0.35.13-rc.1".to_string()
-                ],
-                Some((0, 35))
-            )
-            .as_deref(),
-            Some("v0.35.12")
-        );
-
-        let parsed_mod = parse_go_mod_requires(go_mod);
-        assert_eq!(
-            parsed_mod.get(UPJET_MODULE).map(String::as_str),
-            Some(UPJET_VERSION)
-        );
-
-        let upjet_requires = BTreeMap::from([
-            ("k8s.io/api".to_string(), "v0.35.0".to_string()),
-            (
-                "github.com/crossplane/crossplane-runtime/v2".to_string(),
-                "v2.0.0".to_string(),
-            ),
-        ]);
-        let pinned = BTreeMap::from([
-            ("k8s.io/api".to_string(), "v0.35.10".to_string()),
-            (UPJET_MODULE.to_string(), "v2.5.1".to_string()),
-        ]);
-        let available = BTreeMap::from([
-            (
-                "k8s.io/api".to_string(),
-                vec![
-                    "v0.35.10".to_string(),
-                    "v0.35.11".to_string(),
-                    "v0.36.0".to_string(), // Must NOT jump to 0.36.0 because minor-locked to Upjet 0.35!
-                ],
-            ),
-            (
-                UPJET_MODULE.to_string(),
-                vec!["v2.5.1".to_string(), "v2.6.0".to_string()],
-            ),
-        ]);
-        let stale = find_stale_pins(&pinned, &upjet_requires, &available);
-        assert_eq!(stale.len(), 2);
-        let k8s_stale = stale
-            .iter()
-            .find(|s| s.module == "k8s.io/api")
-            .ok_or("k8s stale")?;
-        assert_eq!(k8s_stale.newest_compatible, "v0.35.11");
-        assert!(k8s_stale.minor_locked);
-
-        let upjet_stale = stale
-            .iter()
-            .find(|s| s.module == UPJET_MODULE)
-            .ok_or("upjet stale")?;
-        assert_eq!(upjet_stale.newest_compatible, "v2.6.0");
-        assert!(!upjet_stale.minor_locked);
-
-        let md = render_stale_pins_markdown(&stale);
-        assert!(md.contains("minor-locked to Upjet"));
-        assert!(md.contains("latest stable"));
-        assert!(render_stale_pins_markdown(&[]).contains("up to date"));
 
         Ok(())
     }

@@ -5,7 +5,6 @@ use crate::error::CliError;
 use crate::js_value::{JsObject, JsValue};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::{json, Map, Value};
-use std::collections::VecDeque;
 
 /// Maximum dSYM batch payload size (32 MiB).
 pub const MAX_DSYM_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
@@ -96,40 +95,6 @@ fn since_duration_ago(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         _ => None,
     }?;
     now.checked_sub_signed(delta)
-}
-
-/// Bounded 5000-entry FIFO deduplicator used by `oneuptime logs --follow`.
-#[derive(Debug, Clone)]
-pub struct LogFollowDeduper {
-    capacity: usize,
-    order: VecDeque<String>,
-    seen: std::collections::HashSet<String>,
-}
-
-impl LogFollowDeduper {
-    /// Creates a new deduper with bounded capacity (default `5000`).
-    pub fn new(capacity: usize) -> Self {
-        Self {
-            capacity: capacity.max(1),
-            order: VecDeque::with_capacity(capacity.min(5000)),
-            seen: std::collections::HashSet::new(),
-        }
-    }
-
-    /// Inserts a log key (`<timeUnixNano|time>|<body>`). Returns `true` if newly seen.
-    pub fn insert(&mut self, key: String) -> bool {
-        if self.seen.contains(&key) {
-            return false;
-        }
-        // At capacity, the oldest key makes room for this one.
-        let excess = (self.order.len() + 1).saturating_sub(self.capacity);
-        for oldest in self.order.drain(..excess) {
-            self.seen.remove(&oldest);
-        }
-        self.seen.insert(key.clone());
-        self.order.push_back(key);
-        true
-    }
 }
 
 /// Reads a `Retry-After` value as `RetryAfter.parseSeconds` in `Common/Utils/RetryAfter.ts`
@@ -590,15 +555,6 @@ mod tests {
     }
 
     #[test]
-    fn deduper_with_zero_capacity_still_remembers_the_last_key() {
-        let mut dedup = LogFollowDeduper::new(0);
-        assert!(dedup.insert("a".into()));
-        assert!(!dedup.insert("a".into()));
-        assert!(dedup.insert("b".into()));
-        assert!(dedup.insert("a".into()));
-    }
-
-    #[test]
     fn dbt_manifest_keeps_only_what_data_observability_reads() {
         let manifest = json!({
             "metadata": {
@@ -748,13 +704,6 @@ mod tests {
         );
         assert!(parse_since("bad", now).is_err());
 
-        let mut dedup = LogFollowDeduper::new(2);
-        assert!(dedup.insert("a".into()));
-        assert!(!dedup.insert("a".into()));
-        assert!(dedup.insert("b".into()));
-        assert!(dedup.insert("c".into()));
-        // "a" was evicted by FIFO
-        assert!(dedup.insert("a".into()));
         Ok(())
     }
 

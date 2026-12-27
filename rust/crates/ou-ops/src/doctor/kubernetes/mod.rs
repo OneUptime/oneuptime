@@ -952,6 +952,7 @@ fn is_exit_code_line(said: &str) -> bool {
 }
 
 /// Runs the doctor against this computer's `kubectl`, with its terminal.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn main(args: &KubernetesDoctorArgs) -> i32 {
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     let mut input = std::io::stdin().lock();

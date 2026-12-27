@@ -93,12 +93,6 @@ pub fn should_exclude_api_for_permissions(permissions: &[&str]) -> bool {
     is_api_excluded_permissions(permissions)
 }
 
-/// Maps a model's table name to its deterministic API resource category (`?group=`),
-/// delegating to the single source of truth in `ou_schema_ir::api_resource_category`.
-pub fn category_for_table(table_name: &str, _is_telemetry: bool) -> &'static str {
-    ou_schema_ir::api_resource_category(table_name)
-}
-
 /// Deterministically compresses `data` with gzip (`mtime = 0`, Unix OS byte `3`, level 6),
 /// guaranteeing byte-for-byte identical output across platforms and runs.
 pub fn deterministic_gzip(data: &[u8]) -> Result<Vec<u8>, OpenApiError> {

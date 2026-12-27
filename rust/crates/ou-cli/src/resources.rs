@@ -17,13 +17,12 @@ use field_flags::{
     is_readable_field, related_cli_resource_name, SELECTABLE_WITHOUT_READ_RULE,
 };
 pub use field_flags::{
-    build_custom_role_delete_choices, cli_field_flags, coerce_field_value, describe_person_email,
-    field_flag_help, field_flag_options, field_flag_options_for, find_person_id_by_email,
-    friendly_id_query, is_js_whitespace, is_valid_uuid, model_fields, normalize_person_email,
-    parse_cli_field_value, parse_cli_list, parse_dynamic_field_flags,
-    parse_dynamic_field_flags_for, person_email_column_name, person_fields, person_fields_for,
-    to_kebab_case, write_attributes, CliFieldFlagDescriptor, FieldFlagKind, FieldFlagOperation,
-    FriendlyIdColumns, ModelField, ParsedFieldFlags, PersonField, WriteAttribute,
+    build_custom_role_delete_choices, cli_field_flags, describe_person_email, field_flag_help,
+    field_flag_options_for, find_person_id_by_email, friendly_id_query, is_js_whitespace,
+    is_valid_uuid, model_fields, normalize_person_email, parse_cli_field_value, parse_cli_list,
+    parse_dynamic_field_flags_for, person_email_column_name, person_fields, write_attributes,
+    CliFieldFlagDescriptor, FieldFlagKind, FieldFlagOperation, FriendlyIdColumns, ModelField,
+    ParsedFieldFlags, PersonField, WriteAttribute,
 };
 
 /// Whether a CLI resource backs a PostgreSQL model or ClickHouse analytics model.
@@ -616,6 +615,15 @@ fn unique_cli_name(table_name: &str, singular_name: &str, taken: &mut HashSet<St
     chosen
 }
 
+/// The resource of `catalog` whose commands start with `name`.
+#[cfg(any(test, feature = "testkit"))]
+pub fn find_resource<'a>(
+    catalog: &'a [ResourceDescriptor],
+    name: &str,
+) -> Option<&'a ResourceDescriptor> {
+    catalog.iter().find(|resource| resource.name == name)
+}
+
 /// Builds the complete resource catalog from `ou-schema-ir`, matching Node's `getCliResources`
 /// (`CliResources.ts`) naming, ordering, operations, and exclusions.
 pub fn build_resource_catalog() -> Vec<ResourceDescriptor> {
@@ -731,22 +739,6 @@ pub fn build_resource_catalog() -> Vec<ResourceDescriptor> {
     }
 
     resources.into_values().collect()
-}
-
-/// Finds a resource in the catalog by exact command name, singular/plural kebab name, or API path.
-pub fn find_resource<'a>(
-    catalog: &'a [ResourceDescriptor],
-    query: &str,
-) -> Option<&'a ResourceDescriptor> {
-    let norm = query.trim().to_ascii_lowercase();
-    catalog.iter().find(|r| {
-        r.name == norm
-            || r.api_path
-                .trim_start_matches('/')
-                .eq_ignore_ascii_case(&norm)
-            || to_kebab_case(&r.singular_name) == norm
-            || to_kebab_case(&r.plural_name) == norm
-    })
 }
 
 /// The `select` of a `list` or a `get` without `--fields`: every field that the resource's
@@ -1231,12 +1223,17 @@ pub fn one_line(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::client::ApiClient;
-    use crate::commander::{read_command, CommandSpec, OptionSpec, Reading};
+    use crate::commander::{read_command, CommandSpec, Given, OptionSpec, Reading};
     use serde_json::json;
     use std::cell::RefCell;
     use std::collections::BTreeSet;
     use std::future::{IntoFuture, Ready};
     use std::rc::Rc;
+
+    /// The options a create's field flags add.
+    fn field_flag_options(resource: &ResourceDescriptor) -> Vec<OptionSpec> {
+        field_flag_options_for(resource, FieldFlagOperation::Create)
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1698,39 +1695,63 @@ mod tests {
         assert_eq!(extract_disallowed_select_column("Something else"), None);
     }
 
+    /// What `--value` with `raw`, or alone, is read as for a field of `column_type`.
+    fn read_as(column_type: &'static str, raw: &str) -> Result<Value, CliError> {
+        let kind =
+            field_flags::column_flag_kind_for_test(column_type).unwrap_or(FieldFlagKind::String);
+        let flag = CliFieldFlagDescriptor {
+            column_name: "value",
+            flag: "--value".to_string(),
+            value_name: field_flags::flag_value_name_for_test(kind, column_type, false),
+            kind,
+            column_type,
+            is_required: false,
+            in_create: true,
+            in_update: true,
+            description: String::new(),
+            related_resource: None,
+            is_secret: false,
+            is_readable: true,
+            person: None,
+        };
+        let given = if raw.is_empty() {
+            Given::Flag
+        } else {
+            Given::Text(raw.to_string())
+        };
+        parse_cli_field_value(&flag, &given)
+    }
+
     #[test]
     fn numbers_that_do_not_parse_are_refused() -> TestResult {
-        let err = coerce_field_value("Number", "twelve")
+        let err = read_as("Number", "twelve")
             .err()
             .ok_or("twelve is no number")?;
         assert_eq!(
             err.message,
             "--value takes a number, and \"twelve\" is not one."
         );
-        assert_eq!(
-            coerce_field_value("Positive Number", " 8080 ")?,
-            json!(8080)
-        );
+        assert_eq!(read_as("Positive Number", " 8080 ")?, json!(8080));
         Ok(())
     }
 
     #[test]
     fn entity_arrays_refuse_bad_json_and_ids_that_are_not_uuids() -> TestResult {
-        let err = coerce_field_value("EntityArray", "[not json")
+        let err = read_as("Entity Array", "[not json")
             .err()
             .ok_or("not JSON")?;
         assert_eq!(
             err.message,
             "--value takes values separated by commas, or a JSON array, and \"[not json\" is neither."
         );
-        let err = coerce_field_value("EntityArray", "[1, 2]")
+        let err = read_as("Entity Array", "[1, 2]")
             .err()
             .ok_or("non-string array")?;
         assert_eq!(
             err.message,
             "--value takes a JSON array of strings, such as [\"a\",\"b\"]."
         );
-        let err = coerce_field_value("EntityArray", &format!("abc, {UID}"))
+        let err = read_as("Entity Array", &format!("abc, {UID}"))
             .err()
             .ok_or("abc is no UUID")?;
         assert_eq!(
@@ -1742,9 +1763,7 @@ mod tests {
 
     #[test]
     fn json_fields_refuse_text_that_is_not_json() -> TestResult {
-        let err = coerce_field_value("JSON", "{oops")
-            .err()
-            .ok_or("not JSON")?;
+        let err = read_as("JSON", "{oops").err().ok_or("not JSON")?;
         assert_eq!(
             err.message,
             "--value takes JSON, and \"{oops\" is not JSON. In Bash and zsh, wrap it in single quotes."
@@ -1755,17 +1774,14 @@ mod tests {
     #[test]
     fn permissions_are_unquoted_only_when_they_are_json_strings() -> TestResult {
         assert_eq!(
-            coerce_field_value("Permission", "\"IncidentMember\"")?,
+            read_as("Permission", "\"IncidentMember\"")?,
             json!("IncidentMember")
         );
         assert_eq!(
-            coerce_field_value("Permission", "ProjectOwner")?,
+            read_as("Permission", "ProjectOwner")?,
             json!("ProjectOwner")
         );
-        assert_eq!(
-            coerce_field_value("Permission", "\"bad\\q\"")?,
-            json!("\"bad\\q\"")
-        );
+        assert_eq!(read_as("Permission", "\"bad\\q\"")?, json!("\"bad\\q\""));
         Ok(())
     }
 
@@ -2218,13 +2234,6 @@ mod tests {
     }
 
     #[test]
-    fn kebab_case_collapses_runs_of_separators() {
-        assert_eq!(to_kebab_case("Status  Page"), "status-page");
-        assert_eq!(to_kebab_case("-leading"), "leading");
-        assert_eq!(to_kebab_case("SLO History"), "slo-history");
-    }
-
-    #[test]
     fn schema_ir_catalog_discovers_hundreds_of_resources() -> Result<(), Box<dyn std::error::Error>>
     {
         let catalog = build_resource_catalog();
@@ -2276,28 +2285,32 @@ mod tests {
     #[test]
     fn field_coercion_delete_choices_and_friendly_numbers() -> Result<(), Box<dyn std::error::Error>>
     {
-        assert_eq!(coerce_field_value("Boolean", "yes")?, Value::Bool(true));
-        assert_eq!(coerce_field_value("Boolean", "off")?, Value::Bool(false));
-        assert!(coerce_field_value("Boolean", "maybe").is_err());
-        assert_eq!(coerce_field_value("Number", "42")?, json!(42));
-        assert_eq!(coerce_field_value("Number", "3.5")?, json!(3.5));
-        assert!(coerce_field_value("Number", "NaN").is_err());
-        assert!(coerce_field_value("Date", "2026-12-11T00:00:00Z")?.is_string());
-        assert!(coerce_field_value("Date", "bad-date").is_err());
+        assert_eq!(read_as("Boolean", "")?, Value::Bool(true));
+        assert_eq!(read_as("Text", "hello")?, json!("hello"));
+        assert_eq!(read_as("Array", "x,y")?, json!(["x", "y"]));
+        assert_eq!(
+            read_as("Monitor Steps", r#"{"step":1}"#)?,
+            json!({ "step": 1 })
+        );
+        assert_eq!(read_as("Boolean", "yes")?, Value::Bool(true));
+        assert_eq!(read_as("Boolean", "off")?, Value::Bool(false));
+        assert!(read_as("Boolean", "maybe").is_err());
+        assert_eq!(read_as("Number", "42")?, json!(42));
+        assert_eq!(read_as("Number", "3.5")?, json!(3.5));
+        assert!(read_as("Number", "NaN").is_err());
+        assert!(read_as("Date", "2026-12-11T00:00:00Z")?.is_string());
+        assert!(read_as("Date", "bad-date").is_err());
         let uid = "11111111-1111-4111-8111-111111111111";
-        assert_eq!(coerce_field_value("ObjectID", uid)?, json!(uid));
-        assert!(coerce_field_value("ObjectID", "not-a-uuid").is_err());
+        assert_eq!(read_as("Object ID", uid)?, json!(uid));
+        assert!(read_as("Object ID", "not-a-uuid").is_err());
+        assert_eq!(read_as("Entity Array", uid)?, json!([{ "_id": uid }]));
         assert_eq!(
-            coerce_field_value("EntityArray", uid)?,
+            read_as("Entity Array", &format!("[\"{uid}\"]"))?,
             json!([{ "_id": uid }])
         );
+        assert_eq!(read_as("JSON", "{\"a\":1}")?, json!({ "a": 1 }));
         assert_eq!(
-            coerce_field_value("EntityArray", &format!("[\"{uid}\"]"))?,
-            json!([{ "_id": uid }])
-        );
-        assert_eq!(coerce_field_value("JSON", "{\"a\":1}")?, json!({ "a": 1 }));
-        assert_eq!(
-            coerce_field_value("Permission", "\"IncidentMember\"")?,
+            read_as("Permission", "\"IncidentMember\"")?,
             json!("IncidentMember")
         );
 
@@ -2328,7 +2341,6 @@ mod tests {
             ),
             Some("secretKey".to_string())
         );
-        assert_eq!(to_kebab_case("incidentSeverityId"), "incident-severity-id");
 
         // Exercise all 5 ActionSpecKind metadata methods
         for spec in [

@@ -125,11 +125,13 @@ impl GeneratedFiles {
     }
 
     /// Every file, by relative path.
+    #[cfg(test)]
     pub fn files(&self) -> &BTreeMap<String, Vec<u8>> {
         &self.files
     }
 
     /// The directories the generator owns entirely.
+    #[cfg(test)]
     pub fn owned_directories(&self) -> &BTreeSet<String> {
         &self.owned_directories
     }
@@ -140,6 +142,7 @@ impl GeneratedFiles {
     }
 
     /// The contents of the file at `path` as UTF-8 text, if the tree has one and it is text.
+    #[cfg(test)]
     pub fn get_text(&self, path: &str) -> Option<&str> {
         self.get(path)
             .and_then(|bytes| std::str::from_utf8(bytes).ok())

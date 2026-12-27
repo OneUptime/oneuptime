@@ -22,6 +22,7 @@ use serde_json::Value;
 use super::finding::{Finding, Level};
 use crate::compose::{compose, words};
 use crate::console::listed;
+use crate::memory_budget::out_of_memory_advice;
 use crate::runner::{Command, Runner};
 use crate::settings::{Environment, Settings};
 
@@ -33,14 +34,6 @@ const LOG_LINES: usize = 12;
 const ERROR_SEARCH_LINES: usize = 200;
 /// How many frames of a stack trace a finding shows (`STACK_FRAMES_SHOWN`).
 const STACK_FRAMES_SHOWN: usize = 3;
-/// The low-RAM profile's overlay (`LOW_RAM_OVERRIDE`).
-const LOW_RAM_OVERRIDE: &str = "docker-compose.low-ram.yml";
-/// What the low-RAM profile runs (`WHAT_IT_RUNS`).
-const LOW_RAM_RUNS: &str =
-    "monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry";
-/// The settings that turn the low-RAM profile on (`TURN_ON`).
-const LOW_RAM_TURN_ON: &str =
-    "ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages";
 
 /// `containersOf`: the containers `docker compose ps --all --format json`
 /// lists, one JSON object a line (Compose 2.21 and later) or one array.
@@ -206,30 +199,6 @@ fn is_oom_killed(container: &Value) -> bool {
         Some(Value::Bool(killed)) => *killed,
         Some(Value::String(text)) => text.eq_ignore_ascii_case("true"),
         _ => false,
-    }
-}
-
-/// `isOnIn` (LowRamProfile.js): whether config.env turns the low-RAM profile
-/// on, by `ONEUPTIME_COMPOSE_OVERLAY` or by naming its overlay in `COMPOSE_FILE`.
-fn is_low_ram_on(settings: &Settings) -> bool {
-    let separator = Some(settings.trimmed("COMPOSE_PATH_SEPARATOR"))
-        .filter(|separator| !separator.is_empty())
-        .unwrap_or_else(|| ":".to_string());
-    settings.trimmed("ONEUPTIME_COMPOSE_OVERLAY") == "low-ram"
-        || settings
-            .get("COMPOSE_FILE")
-            .unwrap_or_default()
-            .split(separator.as_str())
-            .any(|file| file.trim().replace('\\', "/").rsplit('/').next() == Some(LOW_RAM_OVERRIDE))
-}
-
-/// `outOfMemoryAdvice` (LowRamProfile.js): what to do for a container the
-/// kernel killed for its memory.
-pub fn out_of_memory_advice(settings: &Settings) -> String {
-    if is_low_ram_on(settings) {
-        "Give Docker more RAM. The low-RAM profile is on, and holds each container to a memory limit of its own: to raise this one's, set its mem_limit in docker-compose.override.yml, which npm start reads after the profile, then run npm start.".to_string()
-    } else {
-        format!("Give Docker more RAM, or turn on the low-RAM profile, which runs {LOW_RAM_RUNS}: set {LOW_RAM_TURN_ON} in config.env, then run npm start.")
     }
 }
 
@@ -1174,13 +1143,6 @@ pub fn services_snapshot(
     snapshot.logs_read = logs_read;
     snapshot.findings = findings;
     snapshot
-}
-
-/// The services check of `npm run doctor`: the install's services and their
-/// containers, read with Compose as `npm start` runs it, and the findings of
-/// each. Nothing when Compose cannot list them, as Doctor.js says nothing then.
-pub fn services_check(runner: &dyn Runner, folder: &Path, env: &Environment) -> Vec<Finding> {
-    services_snapshot(runner, folder, env).findings
 }
 
 #[cfg(test)]

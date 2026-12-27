@@ -992,13 +992,9 @@ pub struct UndecryptableColumn {
     pub column: String,
     /// How many rows hold a value of it that does not decrypt.
     pub count: u64,
-    /// The first of them, by id: at most [`ADOPTION_MOST_LISTED`].
+    /// The first of them, by id: at most 50.
     pub rows: Vec<UndecryptableRow>,
 }
-
-/// The most rows of a column an adoption lists
-/// (`ENCRYPTION_SECRET_ADOPTION_MOST_LISTED`).
-pub const ADOPTION_MOST_LISTED: usize = MOST_LISTED;
 
 /// What adopting ENCRYPTION_SECRET did (`AdoptionResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]

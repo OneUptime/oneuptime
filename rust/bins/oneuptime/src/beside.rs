@@ -285,7 +285,9 @@ mod tests {
         let running = Arc::new(ShutdownController::new());
         let stops = running.subscribe();
         let server = tokio::spawn(async move {
-            crate::serve_with_shutdown(&config, &env, state, stops, None).await
+            crate::serve_with_shutdown_inner(&config, &env, state, stops, None)
+                .await
+                .map_err(crate::ServeFailure::into_message)
         });
 
         let ready = async {

@@ -8,6 +8,10 @@ description = "Native Rust OneUptime CLI library (Phase 2.7, replacing packages/
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 chrono.workspace = true
 clap.workspace = true
@@ -33,6 +37,7 @@ rustix = { workspace = true, features = ["termios"] }
 axum.workspace = true
 # The server the CLI's tests run against: the app the `oneuptime` binary serves, composed whole.
 ou-app = { version = "18.8.0", path = "../ou-app" }
+ou-cli = { path = ".", features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }

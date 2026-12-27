@@ -153,22 +153,6 @@ impl MeteredReportAuthorization {
     pub fn decided_at_ms(&self) -> i64 {
         self.decided_at_ms
     }
-
-    /// The live check's token; `None` when the project may not incur usage
-    /// charges.
-    pub fn live_authorization(&self) -> Option<&LiveUsageAuthorization> {
-        self.live_authorization.as_ref()
-    }
-
-    /// The first day the project's telemetry is billed for, when known.
-    pub fn telemetry_billing_starts_at(&self) -> Option<DateTime<Utc>> {
-        self.telemetry_billing_starts_at
-    }
-
-    /// Why that day could not be read, which the telemetry plans fail with.
-    pub fn telemetry_billing_start_error(&self) -> Option<&BillingError> {
-        self.telemetry_billing_start_error.as_ref()
-    }
 }
 
 /// What a metered plan's report is handed (Node's `MeteredPlanReportOptions`).
@@ -288,6 +272,24 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    impl MeteredReportAuthorization {
+        /// The live check's token; `None` when the project may not incur usage
+        /// charges.
+        fn live_authorization(&self) -> Option<&LiveUsageAuthorization> {
+            self.live_authorization.as_ref()
+        }
+
+        /// The first day the project's telemetry is billed for, when known.
+        fn telemetry_billing_starts_at(&self) -> Option<DateTime<Utc>> {
+            self.telemetry_billing_starts_at
+        }
+
+        /// Why that day could not be read, which the telemetry plans fail with.
+        fn telemetry_billing_start_error(&self) -> Option<&BillingError> {
+            self.telemetry_billing_start_error.as_ref()
+        }
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

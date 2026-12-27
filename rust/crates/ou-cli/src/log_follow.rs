@@ -246,8 +246,16 @@ mod tests {
         );
         let mut dedup = LogFollowDeduper::new(2);
         assert!(dedup.insert("k1".to_string()));
+        assert!(!dedup.insert("k1".to_string()));
         assert!(dedup.insert("k2".to_string()));
         assert!(dedup.insert("k3".to_string())); // evicts k1
         assert!(dedup.insert("k1".to_string())); // k1 accepted again after eviction
+
+        // One that may keep none still keeps the last.
+        let mut last = LogFollowDeduper::new(0);
+        assert!(last.insert("a".to_string()));
+        assert!(!last.insert("a".to_string()));
+        assert!(last.insert("b".to_string()));
+        assert!(last.insert("a".to_string()));
     }
 }

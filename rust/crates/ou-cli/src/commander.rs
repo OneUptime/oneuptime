@@ -191,6 +191,7 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
+    #[cfg(test)]
     pub fn new(args: &[&str], options: &[&str]) -> Self {
         Self {
             description: String::new(),
@@ -208,6 +209,7 @@ impl CommandSpec {
         }
     }
 
+    #[cfg(test)]
     pub fn with(mut self, option: OptionSpec) -> Self {
         self.options.push(option);
         self
