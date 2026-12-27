@@ -274,32 +274,6 @@ fn raw_host(request: &HeaderMap) -> &str {
         .unwrap_or_default()
 }
 
-/// Tailwind browser runtime tags injected when a status page needs runtime
-/// Tailwind compilation (`status_page_loads_tailwind_runtime`) and the image
-/// lacks a pre-rendered `*.tailwind.html` variant.
-const STATUS_PAGE_TAILWIND_RUNTIME_TAGS: &str = concat!(
-    r#"<link rel="preload" href="/status-page/assets/js/tailwind-3.4.5.js" as="script">"#,
-    r#"<script src="/status-page/assets/js/tailwind-3.4.5.js"></script>"#,
-    r#"<script src="/status-page/assets/js/tailwind-reading-direction.js"></script>"#,
-);
-
-/// Inserts the Tailwind browser runtime tags into a rendered status page HTML
-/// document when `*.tailwind.html` is not present on disk.
-fn inject_tailwind_runtime_tags(html: String) -> String {
-    if html.contains("/status-page/assets/js/tailwind-3.4.5.js") {
-        return html;
-    }
-    if let Some(pos) = html.find("</head>") {
-        let mut out = String::with_capacity(html.len() + STATUS_PAGE_TAILWIND_RUNTIME_TAGS.len());
-        out.push_str(&html[..pos]);
-        out.push_str(STATUS_PAGE_TAILWIND_RUNTIME_TAGS);
-        out.push_str(&html[pos..]);
-        out
-    } else {
-        format!("{html}{STATUS_PAGE_TAILWIND_RUNTIME_TAGS}")
-    }
-}
-
 impl FrontendHost {
     /// A status page's page (`renderFrontendIndexPage` of
     /// `StatusPageFrontendConfig`): the page a preview link names, else the
@@ -355,34 +329,12 @@ impl FrontendHost {
             ),
         };
         let variant = head.variant(self.settings.tag_manager);
-        let (page, inject_runtime) = if loads_tailwind_runtime {
-            match site.tailwind_page(variant) {
-                Some(tailwind_page) => (tailwind_page, false),
-                None => (site.page(variant)?, true),
-            }
-        } else {
-            (site.page(variant)?, false)
+        let with_runtime = loads_tailwind_runtime.then(|| site.tailwind_page(variant));
+        let page = match with_runtime.flatten() {
+            Some(page) => page,
+            None => site.page(variant)?,
         };
-        let mut response = if inject_runtime {
-            let environment = self.environment.inline_script().await;
-            let rendered = page.render(|slot, html| match slot {
-                Slot::Environment => html.push_str(&environment),
-                slot => head.write(slot, html),
-            });
-            let html = inject_tailwind_runtime_tags(rendered);
-            let mut resp = Response::new(Body::from(html));
-            let headers = resp.headers_mut();
-            headers.insert(
-                CONTENT_TYPE,
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            );
-            if page.has(Slot::Environment) {
-                super::set_environment_cache_headers(headers);
-            }
-            resp
-        } else {
-            self.render(page, |slot, html| head.write(slot, html)).await
-        };
+        let mut response = self.render(page, |slot, html| head.write(slot, html)).await;
         *response.status_mut() = status;
         let headers = response.headers_mut();
         StatusPageContentSecurityPolicy::apply(path, headers);
@@ -537,24 +489,4 @@ fn redirect_to_form_domain_page(query: Option<&str>) -> Response {
     let location = HeaderValue::from_str(&location).unwrap_or(HeaderValue::from_static("/"));
     headers.insert(LOCATION, location);
     response
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inject_tailwind_runtime_tags_handles_head_missing_head_and_idempotency() {
-        let with_head = "<html><head><title>Status</title></head><body>ok</body></html>";
-        let injected = inject_tailwind_runtime_tags(with_head.to_string());
-        assert!(injected.contains("/status-page/assets/js/tailwind-3.4.5.js"));
-        assert!(injected.contains("</head><body>ok</body>"));
-        // Idempotent when already present
-        assert_eq!(inject_tailwind_runtime_tags(injected.clone()), injected);
-        // Appends when </head> is missing
-        let no_head = "<div>ok</div>";
-        let appended = inject_tailwind_runtime_tags(no_head.to_string());
-        assert!(appended.starts_with(no_head));
-        assert!(appended.contains("tailwind-reading-direction.js"));
-    }
 }

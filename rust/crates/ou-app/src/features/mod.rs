@@ -1283,11 +1283,6 @@ impl FeatureMounts {
         }
     }
 
-    /// What the state of `router` was built with, when it was reported.
-    pub fn wired(&self, router: &str) -> Option<&Wired> {
-        self.wiring.iter().find(|wired| wired.router == router)
-    }
-
     /// The same, for `/api/runtime-info`.
     pub fn to_json(&self) -> Value {
         let mut body = self.runtime_info.clone();

@@ -187,7 +187,10 @@ async fn the_environment_carries_the_stored_browser_push_key() -> TestResult {
     );
     assert!(configured.script().await.contains("configured-public"));
     let unread = FrontendEnvironment::new(&EnvSource::new(), &names, unreachable_pool()?);
-    assert!(!unread.inline_script().await.contains("VAPID_PUBLIC_KEY"));
+    assert!(!unread
+        .inline_script_for(false)
+        .await
+        .contains("VAPID_PUBLIC_KEY"));
 
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -215,13 +218,13 @@ async fn the_environment_carries_the_stored_browser_push_key() -> TestResult {
         db_priv.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX),
         "privateKey must be encrypted at rest when ENCRYPTION_SECRET is set"
     );
-    let first_script = auto_first.inline_script().await;
+    let first_script = auto_first.inline_script_for(false).await;
     assert!(first_script.contains(&generated_pub));
     assert!(!first_script.contains(&db_priv));
 
     // A second FrontendEnvironment instance reads back the exact same persisted public key.
     let auto_second = FrontendEnvironment::new(&secret_env, &names, pool.clone());
-    let second_script = auto_second.inline_script().await;
+    let second_script = auto_second.inline_script_for(false).await;
     assert!(second_script.contains(&generated_pub));
     assert!(!second_script.contains(&db_priv));
 
@@ -239,7 +242,7 @@ async fn the_environment_carries_the_stored_browser_push_key() -> TestResult {
     .execute(&pool)
     .await?;
     let stored = FrontendEnvironment::new(&secret_env, &names, pool);
-    let script = stored.inline_script().await;
+    let script = stored.inline_script_for(false).await;
     assert!(script.contains(&fresh_pair.public_key));
     assert!(!script.contains(&fresh_pair.private_key));
     assert!(!script.contains(&encrypted_fresh_priv));

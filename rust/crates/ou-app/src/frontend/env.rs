@@ -225,11 +225,6 @@ impl FrontendEnvironment {
 
     /// The same, written for a `<script>` element in a page
     /// (Node's `getInlineFrontendEnvironmentScript`).
-    pub async fn inline_script(&self) -> String {
-        self.inline_script_for(false).await
-    }
-
-    /// Inline `<script>` environment for a specific frontend.
     pub async fn inline_script_for(&self, include_help_and_support: bool) -> String {
         frontend_environment_script(&inline_script_json(&Value::Object(
             self.variables_for(include_help_and_support).await,
