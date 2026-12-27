@@ -37326,6 +37326,7 @@
   "Picking a runbook…": "جارٍ اختيار دليل تشغيل…",
   "Picks Global Runner": "يختار المشغّل العام",
   "Picture to post with instead of the webhook's. Mattermost uses it only where integrations may override profile picture icons.": "الصورة التي يُنشر بها بدلًا من صورة خطاف الويب. لا يستخدمها Mattermost إلا حيث يُسمح للتكاملات بتجاوز أيقونات صور الملف الشخصي.",
+  "Pictures from your device.": "صور من جهازك.",
   "Pie Chart": "مخطط دائري",
   "Pin": "تثبيت",
   "Pin a color to a status value. Unpinned statuses keep their own color.": "ثبّت لونًا لقيمة حالة. تحتفظ الحالات غير المثبتة بلونها الخاص.",

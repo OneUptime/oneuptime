@@ -47,9 +47,15 @@ Um einem Link zu folgen, klicken Sie ihn an: Eine Karte darunter zeigt, wohin er
 
 Alle, die das Postmortem geöffnet haben, können gleichzeitig daran schreiben: Jede Änderung erscheint bei den anderen, während sie getippt wird, mit dem Cursor und dem Namen der Person, die schreibt. Die Kopfzeile der Karte zeigt, wer es noch geöffnet hat und ob Ihre Änderungen gespeichert werden: **Wird gespeichert…**, dann **Gespeichert**.
 
+### Bilder hinzufügen
+
+Fügen Sie einen Screenshot dort ein, wo er hingehört, oder ziehen Sie Bilder von Ihrem Computer dorthin. Sie können auch `/` eingeben und **Bild hochladen** wählen. Ein Bild darf bis zu 10 MB groß sein. Die anderen sehen es wenige Sekunden, nachdem es hochgeladen ist. Klicken Sie auf ein Bild, um seine Größe zu ändern oder es zu entfernen.
+
+Alle, die das Postmortem lesen können, sehen seine Bilder: Ihr Team und, sobald das Postmortem dort veröffentlicht ist, die Besucher Ihrer Statusseite.
+
 ### Dateien anhängen
 
-Screenshots, Berichte und Zeitleisten gehören auf die Karte **Veröffentlichung** unter dem Postmortem: Klicken Sie auf **Veröffentlichung bearbeiten**, fügen Sie sie unter **Postmortem-Anhänge** hinzu und klicken Sie auf **Änderungen speichern**.
+Berichte, Zeitleisten und andere Dateien gehören auf die Karte **Veröffentlichung** unter dem Postmortem: Klicken Sie auf **Veröffentlichung bearbeiten**, fügen Sie sie unter **Postmortem-Anhänge** hinzu und klicken Sie auf **Änderungen speichern**.
 :::
 
 Es gibt keine Schaltfläche zum Speichern: Jede Änderung bleibt erhalten, sobald sie getippt ist. Die Postmortem-Notiz des Vorfalls folgt drei Sekunden nach einer Tipppause und spätestens alle 20 Sekunden, solange weitergetippt wird, sodass die Statusseite, OneUptime AI und die API lesen, was Ihr Team geschrieben hat. Die ersten Wörter setzen den Status des Postmortems von **Nicht gestartet** auf **Entwurf**: siehe [Wie sich ein Postmortem bewegt](#wie-sich-ein-postmortem-bewegt).

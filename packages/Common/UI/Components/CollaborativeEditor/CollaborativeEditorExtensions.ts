@@ -1,13 +1,14 @@
 import { CaretBelowPageHeader } from "./CaretBelowPageHeader";
 import { isCaretInSight } from "./InSight";
+import { ImageUploads, ImageUploadsOptions } from "./ImageUploads";
 import { KeepCaretInPlace } from "./KeepCaretInPlace";
 import { OpenLinks } from "./OpenLinks";
+import { SizedImage } from "./SizedImage";
 import SuggestionMenuStore, {
   SuggestionCaretRect,
   SuggestionMenuState,
 } from "./SuggestionMenuStore";
 import { COLLABORATIVE_DOCUMENT_FIELD } from "../../../Utils/CollaborativeDocument/DocumentJson";
-import { parseMarkdownImageSize } from "../../../Utils/Markdown/MarkdownImageSize";
 import IconProp from "../../../Types/Icon/IconProp";
 import {
   AnyExtension,
@@ -19,7 +20,6 @@ import {
 } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
-import Image from "@tiptap/extension-image";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import Mention from "@tiptap/extension-mention";
 import { TableKit } from "@tiptap/extension-table";
@@ -56,7 +56,8 @@ export type {
  *     undoes only this person's edits) in place of its history, and no
  *     trailing paragraph added by each editor on its own;
  *   - checklists, tables, inline images (a width kept in the address, as
- *     every OneUptime Markdown image keeps it);
+ *     every OneUptime Markdown image keeps it: SizedImage), pasted or
+ *     dropped in from the computer (ImageUploads);
  *   - links, followed from the postmortem in a tab of their own with
  *     Ctrl+click (Cmd+click on a Mac), a middle click or Alt+Enter
  *     (OpenLinks), or from the card under the link the caret is in;
@@ -139,24 +140,6 @@ export const CommentMark: Mark = Mark.create({
     ];
   },
 });
-
-// An image as OneUptime's Markdown keeps it: its width in its address.
-export const SizedImage: AnyExtension = Image.extend({
-  renderHTML({ HTMLAttributes }: { HTMLAttributes: Record<string, unknown> }) {
-    const src: string = String(HTMLAttributes["src"] || "");
-    const size: { url: string; width: number | null } =
-      parseMarkdownImageSize(src);
-
-    return [
-      "img",
-      mergeAttributes(HTMLAttributes, {
-        src: size.url,
-        ...(size.width ? { width: String(size.width) } : {}),
-        loading: "lazy",
-      }),
-    ];
-  },
-}).configure({ inline: true, allowBase64: false });
 
 // Where the caret is, for the menu that opens at it.
 const caretOf: (props: SuggestionProps) => SuggestionCaretRect | null = (
@@ -393,6 +376,8 @@ export interface CollaborativeEditorExtensionOptions {
     | undefined;
   slashStore?: SuggestionMenuStore<SlashCommandItem> | undefined;
   getSlashItems?: (() => Array<SlashCommandItem>) | undefined;
+  // Pictures pasted or dropped in are uploaded, and what is left out is told.
+  imageUploads?: ImageUploadsOptions | undefined;
   // An Escape no part of the editor used, for the page: true when the page used it.
   onEscape?: ((event: KeyboardEvent) => boolean) | undefined;
 }
@@ -509,6 +494,10 @@ export const buildCollaborativeEditorExtensions: (
         user: options.user,
       }),
     );
+  }
+
+  if (options.imageUploads) {
+    extensions.push(ImageUploads.configure(options.imageUploads));
   }
 
   if (options.onEscape) {

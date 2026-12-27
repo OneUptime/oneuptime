@@ -47,9 +47,15 @@ Para seguir un enlace, haga clic en él: una tarjeta debajo muestra adónde llev
 
 Todos los que tienen el post mortem abierto pueden escribirlo a la vez: cada cambio aparece para los demás mientras se escribe, con el cursor y el nombre de quien escribe. La cabecera de la tarjeta muestra quién más lo tiene abierto y si sus cambios se conservan: **Guardando…** y después **Guardado**.
 
+### Añadir imágenes
+
+Pegue una captura de pantalla donde corresponda, o arrastre hasta allí imágenes desde su ordenador. También puede escribir `/` y elegir **Subir imagen**. Una imagen puede ocupar hasta 10 MB. Los demás la ven unos segundos después de que se haya subido. Haga clic en una imagen para cambiar su tamaño o quitarla.
+
+Todos los que pueden leer el post mortem ven sus imágenes: su equipo y, una vez que el post mortem está publicado allí, los visitantes de su página de estado.
+
 ### Adjuntar archivos
 
-Las capturas de pantalla, los informes y las cronologías van en la tarjeta **Publicación**, debajo del post mortem: haga clic en **Editar publicación**, añádalos en **Adjuntos del análisis post mortem** y haga clic en **Guardar cambios**.
+Los informes, las cronologías y otros archivos van en la tarjeta **Publicación**, debajo del post mortem: haga clic en **Editar publicación**, añádalos en **Adjuntos del análisis post mortem** y haga clic en **Guardar cambios**.
 :::
 
 No hay botón de guardar: cada cambio se conserva mientras se escribe. La nota de post mortem del incidente se actualiza tres segundos después de cada pausa al escribir, y al menos cada 20 segundos mientras se sigue escribiendo, para que la página de estado, OneUptime AI y la API lean lo que escribió su equipo. Las primeras palabras pasan el estado del post mortem de **No iniciado** a **Borrador**: consulte [Cómo avanza un post mortem](#cómo-avanza-un-post-mortem).

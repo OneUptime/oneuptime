@@ -954,6 +954,11 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         };
         if let Some(records) = &records {
             if let Some(service) = &self.pg_service {
+                // With the version, the pictures it shows are known to be in it: whoever may read
+                // it may open them, also once the postmortem has lost them.
+                service
+                    .announce_insert("IncidentPostmortemVersion", &[records.version_id])
+                    .await;
                 service
                     .announce_insert("IncidentFeed", &[records.feed_id])
                     .await;

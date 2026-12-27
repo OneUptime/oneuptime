@@ -47,9 +47,15 @@ Pour suivre un lien, cliquez dessus : une carte en dessous montre où il mène, 
 
 Toutes les personnes qui ont le post-mortem ouvert peuvent le rédiger en même temps : chaque modification apparaît chez les autres au fil de la saisie, avec le curseur et le nom de son auteur. L'en-tête de la carte montre qui d'autre l'a ouvert, et si vos modifications sont conservées : **Enregistrement…**, puis **Enregistré**.
 
+### Ajouter des images
+
+Collez une capture d'écran à l'endroit voulu, ou faites-y glisser des images depuis votre ordinateur. Vous pouvez aussi saisir `/` et choisir **Importer une image**. Une image peut peser jusqu'à 10 Mo. Les autres la voient quelques secondes après son importation. Cliquez sur une image pour changer sa taille ou la retirer.
+
+Toute personne qui peut lire le post-mortem voit ses images : votre équipe et, une fois que le post-mortem y est publié, les visiteurs de votre page de statut.
+
 ### Joindre des fichiers
 
-Les captures d'écran, rapports et chronologies vont sur la carte **Publication**, sous le post-mortem : cliquez sur **Modifier la publication**, ajoutez-les sous **Pièces jointes du post-mortem**, puis cliquez sur **Enregistrer les modifications**.
+Les rapports, les chronologies et les autres fichiers vont sur la carte **Publication**, sous le post-mortem : cliquez sur **Modifier la publication**, ajoutez-les sous **Pièces jointes du post-mortem**, puis cliquez sur **Enregistrer les modifications**.
 :::
 
 Il n'y a pas de bouton Enregistrer : chaque modification est conservée au fil de la saisie. La note de post-mortem de l'incident suit trois secondes après une pause dans la saisie, et au moins toutes les 20 secondes tant que la saisie continue, pour que la page de statut, OneUptime AI et l'API lisent ce que votre équipe a écrit. Les premiers mots font passer le statut du post-mortem de **Non démarré** à **Brouillon** : voir [Comment un post-mortem avance](#comment-un-post-mortem-avance).

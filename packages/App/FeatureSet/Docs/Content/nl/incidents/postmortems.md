@@ -47,9 +47,15 @@ Klik op een koppeling om die te volgen: een kaart eronder toont waar die heen ga
 
 Iedereen die het postmortem open heeft, kan er tegelijk aan schrijven: elke bewerking verschijnt bij de anderen terwijl die wordt getypt, met de cursor en de naam van wie schrijft. De kop van de kaart toont wie het verder nog open heeft, en of uw bewerkingen zijn bewaard: **Opslaan…**, daarna **Opgeslagen**.
 
+### Afbeeldingen toevoegen
+
+Plak een schermafbeelding waar die hoort, of sleep er afbeeldingen vanaf uw computer naartoe. U kunt ook `/` typen en **Afbeelding uploaden** kiezen. Een afbeelding mag tot 10 MB groot zijn. De anderen zien haar een paar seconden nadat ze is geüpload. Klik op een afbeelding om het formaat te wijzigen of haar weg te halen.
+
+Iedereen die het postmortem kan lezen, ziet de afbeeldingen: uw team en, zodra het postmortem daar is gepubliceerd, de bezoekers van uw statuspagina.
+
 ### Bestanden bijvoegen
 
-Schermafbeeldingen, rapporten en tijdlijnen horen op de kaart **Publicatie**, onder het postmortem: klik op **Publicatie bewerken**, voeg ze toe onder **Postmortem-bijlagen** en klik op **Wijzigingen opslaan**.
+Rapporten, tijdlijnen en andere bestanden horen op de kaart **Publicatie**, onder het postmortem: klik op **Publicatie bewerken**, voeg ze toe onder **Postmortem-bijlagen** en klik op **Wijzigingen opslaan**.
 :::
 
 Er is geen knop om op te slaan: elke bewerking wordt bewaard terwijl die wordt getypt. De postmortem-notitie van het incident volgt drie seconden nadat het typen stopt, en zolang het typen doorgaat minstens elke 20 seconden, zodat de statuspagina, OneUptime AI en de API lezen wat uw team schreef. De eerste woorden zetten de status van het postmortem van **Niet gestart** op **Concept**: zie [Hoe een postmortem verschuift](#hoe-een-postmortem-verschuift).
