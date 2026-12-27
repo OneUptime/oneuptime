@@ -30,18 +30,6 @@ pub fn parser(id: SyslogParserId) -> Option<&'static SyslogVendorParser> {
     SYSLOG_VENDOR_PARSERS.iter().find(|parser| parser.id == id)
 }
 
-/// The makers the parsers read, each once, in catalog order (`getVendors`). The parser for
-/// Linux-based devices names none.
-pub fn vendors() -> Vec<&'static str> {
-    let mut vendors: Vec<&'static str> = Vec::new();
-    for parser in SYSLOG_VENDOR_PARSERS {
-        if !parser.vendor.is_empty() && !vendors.contains(&parser.vendor) {
-            vendors.push(parser.vendor);
-        }
-    }
-    vendors
-}
-
 /// Every pattern the parsers' rules use, for compiling them once.
 pub(crate) fn all_rule_patterns() -> Vec<&'static str> {
     let mut patterns = Vec::new();

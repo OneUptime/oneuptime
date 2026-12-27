@@ -2,6 +2,7 @@
 //! the minute a key's requests are counted in, the day a budget is spent in.
 
 use std::fmt;
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,11 +27,13 @@ impl WallClock for SystemWallClock {
 }
 
 /// A clock that says the time it is set to, for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct ManualWallClock {
     now_ms: AtomicU64,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl ManualWallClock {
     /// A clock that says `now_ms`.
     pub fn at(now_ms: u64) -> Self {
@@ -45,6 +48,7 @@ impl ManualWallClock {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl WallClock for ManualWallClock {
     fn now_ms(&self) -> u64 {
         self.now_ms.load(Ordering::SeqCst)

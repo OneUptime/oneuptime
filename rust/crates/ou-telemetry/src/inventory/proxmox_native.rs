@@ -721,6 +721,7 @@ static ROSTERS: LazyLock<Mutex<TtlCache<CachedRoster>>> =
     LazyLock::new(|| Mutex::new(TtlCache::new(5_000)));
 
 /// `clearProxmoxNodeRosterCache`, for tests.
+#[cfg(any(test, feature = "testkit"))]
 pub fn clear_roster_cache() {
     ROSTERS.lock().clear();
 }

@@ -12,6 +12,7 @@ use crate::inventory::kubernetes::store::{
 use crate::inventory::snapshot_throttle::{compute_fingerprint, FingerprintPart, SnapshotThrottle};
 use crate::otlp_codec::{AnyValue, KeyValue, NumberValue, OtlpMetricData, ResourceMetrics};
 use chrono::{DateTime, Utc};
+use ou_kubernetes::storage_health::is_separate_kubernetes_image_fs;
 use parking_lot::Mutex;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
@@ -67,27 +68,6 @@ pub const K8S_SNAPSHOT_METRIC_NAMES: [&str; 16] = [
 
 /// `NODE_ALLOCATABLE_TTL_MS`: how long a node's allocatable reading converts usage.
 pub const NODE_ALLOCATABLE_TTL_MS: i64 = 30 * 60 * 1000;
-
-/// `KUBERNETES_IMAGE_FS_DIFFERENCE_SHARE`.
-const IMAGE_FS_DIFFERENCE_SHARE: f64 = 0.01;
-
-/// `isSeparateKubernetesImageFs`: whether a node's images are on a disk of their own,
-/// by one scrape's readings of both (`None` when it cannot tell).
-fn is_separate_image_fs(
-    root_capacity: f64,
-    root_available: f64,
-    image_capacity: f64,
-    image_available: f64,
-) -> Option<bool> {
-    if root_capacity <= 0.0 || image_capacity <= 0.0 {
-        return None;
-    }
-    #[allow(clippy::float_cmp)]
-    if root_capacity != image_capacity {
-        return Some(true);
-    }
-    Some((root_available - image_available).abs() > root_capacity * IMAGE_FS_DIFFERENCE_SHARE)
-}
 
 /// Each cluster's nodes' allocatable readings, by node: `(value, read at ms)`.
 #[derive(Debug, Default)]
@@ -247,7 +227,7 @@ fn to_node_filesystem(entry: NodeFilesystemEntry) -> NodeFilesystem {
     ) {
         if root_capacity.at == image_capacity.at && root_available.at == image_available.at {
             #[allow(clippy::cast_precision_loss)]
-            match is_separate_image_fs(
+            match is_separate_kubernetes_image_fs(
                 root_capacity.value as f64,
                 root_available.value as f64,
                 image_capacity.value as f64,
@@ -979,9 +959,6 @@ mod tests {
     #[tokio::test]
     async fn covers_allocatable_mean_container_folding_and_live_flush(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(is_separate_image_fs(0.0, 0.0, 100.0, 50.0), None);
-        assert_eq!(is_separate_image_fs(100.0, 50.0, 100.0, 10.0), Some(true));
-
         let mut alloc = Allocatable::default();
         alloc.update("c1", "", 4.0, 1000);
         alloc.update("c1", "n1", -1.0, 1000);

@@ -13,7 +13,7 @@ use crate::inventory::openstack::notifications::OpenStackEvent;
 use crate::inventory::proxmox_notifications;
 use crate::openstack_logs::stamp_openstack_log_record;
 use crate::openstack_scrub::{remove_openstack_secret_fields, scrub_openstack_secrets};
-use crate::otlp_codec::{normalize_severity_text, AnyValue, KeyValue, LogItemV3};
+use crate::otlp_codec::{normalize_severity_text, AnyValue, LogItemV3};
 use crate::stack_trace_parser::{read_metrickit_diagnostic_name, LOG_EVENT_NAME_ATTRIBUTE};
 use crate::swift_demangle::js_trim;
 use crate::unpacked::json_in_a_record;
@@ -157,41 +157,6 @@ pub fn otlp_kv_json_to_plain(val: &Value) -> Value {
         }
         Value::Array(arr) => Value::Array(arr.iter().map(otlp_kv_json_to_plain).collect()),
         other => other.clone(),
-    }
-}
-
-/// Strips `metadata.managedFields` and `metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"]`
-/// from a Kubernetes object `AnyValue` body before serialization (`#12489`).
-pub fn trim_kubernetes_object_any_value(value: &mut AnyValue) {
-    let AnyValue::KvList(kvs) = value else {
-        return;
-    };
-    // Watch wrapper: { type: "MODIFIED", object: { metadata: ... } }
-    if let Some(obj_kv) = kvs.iter_mut().find(|kv| kv.key == "object") {
-        trim_kubernetes_metadata_kv(&mut obj_kv.value);
-    } else {
-        trim_kubernetes_metadata_kv_slice(kvs);
-    }
-}
-
-fn trim_kubernetes_metadata_kv(value: &mut AnyValue) {
-    if let AnyValue::KvList(kvs) = value {
-        trim_kubernetes_metadata_kv_slice(kvs);
-    }
-}
-
-fn trim_kubernetes_metadata_kv_slice(kvs: &mut [KeyValue]) {
-    let Some(meta_kv) = kvs.iter_mut().find(|kv| kv.key == "metadata") else {
-        return;
-    };
-    let AnyValue::KvList(meta_entries) = &mut meta_kv.value else {
-        return;
-    };
-    meta_entries.retain(|kv| kv.key != "managedFields");
-    if let Some(ann_kv) = meta_entries.iter_mut().find(|kv| kv.key == "annotations") {
-        if let AnyValue::KvList(ann_entries) = &mut ann_kv.value {
-            ann_entries.retain(|kv| kv.key != "kubectl.kubernetes.io/last-applied-configuration");
-        }
     }
 }
 
@@ -1019,6 +984,7 @@ pub fn apply_special_log_parsers(
 mod tests {
     use super::*;
     use crate::openstack_scrub::{scrub_openstack_secrets_cut, OPENSTACK_SCRUBBED_VALUE};
+    use crate::otlp_codec::KeyValue;
     use crate::otlp_codec::{
         log_record_to_row, OtlpLogRecord, OtlpResource, RowMaterializeContext,
     };
@@ -1199,6 +1165,12 @@ mod tests {
         let trimmed = trim_kubernetes_object_body_json(pod_body).unwrap_or_default();
         assert!(!trimmed.contains("managedFields"));
         assert!(!trimmed.contains("last-applied-configuration"));
+        let watched = trim_kubernetes_object_body_json(&format!(
+            r#"{{"type":"MODIFIED","object":{pod_body}}}"#
+        ));
+        let watched: Value = serde_json::from_str(&watched.unwrap_or_default()).unwrap_or_default();
+        assert_eq!(watched["object"]["metadata"]["name"], "web-1");
+        assert_eq!(watched["object"]["metadata"].get("managedFields"), None);
         let mut refused = cache.of_a_request();
         assert!(!refused.should_skip_unchanged("p1", &attrs, &trimmed));
         assert!(refused.should_skip_unchanged("p1", &attrs, &trimmed));
@@ -1285,49 +1257,7 @@ mod tests {
             );
         }
 
-        // 2. K8s AnyValue trimming (direct & watch wrapper) + normal event timestamps.
-        let mut any_obj = AnyValue::KvList(vec![
-            KeyValue {
-                key: "type".to_string(),
-                value: AnyValue::String("ADDED".to_string()),
-            },
-            KeyValue {
-                key: "object".to_string(),
-                value: AnyValue::KvList(vec![KeyValue {
-                    key: "metadata".to_string(),
-                    value: AnyValue::KvList(vec![
-                        KeyValue {
-                            key: "name".to_string(),
-                            value: AnyValue::String("pod-1".to_string()),
-                        },
-                        KeyValue {
-                            key: "managedFields".to_string(),
-                            value: AnyValue::Array(vec![]),
-                        },
-                        KeyValue {
-                            key: "annotations".to_string(),
-                            value: AnyValue::KvList(vec![
-                                KeyValue {
-                                    key: "kubectl.kubernetes.io/last-applied-configuration"
-                                        .to_string(),
-                                    value: AnyValue::String("{}".to_string()),
-                                },
-                                KeyValue {
-                                    key: "keep".to_string(),
-                                    value: AnyValue::String("yes".to_string()),
-                                },
-                            ]),
-                        },
-                    ]),
-                }]),
-            },
-        ]);
-        trim_kubernetes_object_any_value(&mut any_obj);
-        if let AnyValue::KvList(ref top) = any_obj {
-            assert!(top.iter().any(|kv| kv.key == "object"));
-        }
-
-        // Normal k8s event with firstTimestamp & lastTimestamp updates row time & sets Info severity.
+        // 2. A normal k8s event with firstTimestamp & lastTimestamp updates row time & sets Info severity.
         let mut norm_ev = OtlpLogRecord::default();
         norm_ev.attributes.push(KeyValue {
             key: "k8s.resource.name".to_string(),

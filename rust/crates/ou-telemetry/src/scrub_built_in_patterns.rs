@@ -89,11 +89,6 @@ impl BuiltInPattern {
             ascii: regex_automata::meta::Regex::new(source).ok(),
         }
     }
-
-    /// Whether both matchers compiled.
-    fn is_compiled(&self) -> bool {
-        self.javascript.as_ref().is_some_and(Regex::is_compiled) && self.ascii.is_some()
-    }
 }
 
 static EMAIL_PATTERN: LazyLock<BuiltInPattern> =
@@ -104,18 +99,6 @@ static SSN_PATTERN: LazyLock<BuiltInPattern> =
     LazyLock::new(|| BuiltInPattern::new(SSN_PATTERN_SOURCE));
 static PHONE_NUMBER_PATTERN: LazyLock<BuiltInPattern> =
     LazyLock::new(|| BuiltInPattern::new(PHONE_NUMBER_PATTERN_SOURCE));
-
-/// Whether every built-in pattern compiled: what the tests hold.
-pub fn every_pattern_compiles() -> bool {
-    [
-        &EMAIL_PATTERN,
-        &CREDIT_CARD_PATTERN,
-        &SSN_PATTERN,
-        &PHONE_NUMBER_PATTERN,
-    ]
-    .into_iter()
-    .all(|pattern| pattern.is_compiled())
-}
 
 /// Every match of a built-in pattern in a text, as `String.prototype.replace` finds them
 /// (`BuiltInScrubRegExp.matchRanges`): left to right, none overlapping, in UTF-16 code units -
@@ -687,6 +670,20 @@ pub fn utf16_ranges_to_bytes(text: &str, ranges: &[(usize, usize)]) -> Vec<(usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether every built-in pattern compiled: what the tests hold.
+    fn every_pattern_compiles() -> bool {
+        [
+            &EMAIL_PATTERN,
+            &CREDIT_CARD_PATTERN,
+            &SSN_PATTERN,
+            &PHONE_NUMBER_PATTERN,
+        ]
+        .into_iter()
+        .all(|pattern| {
+            pattern.javascript.as_ref().is_some_and(Regex::is_compiled) && pattern.ascii.is_some()
+        })
+    }
 
     /// What a finder hides in a text, as the text writes it.
     fn hidden(finder: BuiltInFinder, text: &str, hinted: bool) -> Vec<String> {

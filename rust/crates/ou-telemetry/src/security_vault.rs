@@ -322,6 +322,7 @@ fn remember_written<Row: VaultRow>(
 }
 
 /// Clears all in-process security vault caches (reads, erased tokens, recently written dedup).
+#[cfg(any(test, feature = "testkit"))]
 pub fn clear_vault_caches() {
     READS_CACHE.lock().entries.clear();
     ERASED_CACHE.lock().entries.clear();
@@ -329,7 +330,8 @@ pub fn clear_vault_caches() {
     RECENT_USER_WRITES.lock().entries.clear();
 }
 
-/// Drops cached erased tokens for `project_id` so subsequent writes re-read from PostgreSQL.
+/// Forgets the erased tokens this process remembers of `project_id`, called when a request to
+/// erase a person is filed.
 pub fn forget_erased_tokens(project_id: &str) {
     ERASED_CACHE.lock().entries.remove(project_id);
 }
@@ -416,7 +418,7 @@ pub async fn reads_project_telemetry(
 }
 
 /// Returns the erased user hash tokens of `project_id` (`Some(set)`), or `None` if PostgreSQL
-/// cannot be read (fail-closed: callers must refuse ALL user vault writes when `None`).
+/// cannot be read (fail-closed: callers then keep nobody in the user vault and name nobody).
 pub async fn get_erased_tokens(pool: &PgPool, project_id: &str) -> Option<HashSet<String>> {
     let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
         return None;
@@ -462,7 +464,7 @@ pub async fn get_erased_tokens(pool: &PgPool, project_id: &str) -> Option<HashSe
             tracing::warn!(
                 project_id,
                 %error,
-                "SecurityUserErasedTokens: could not read erased tokens; refusing all user vault writes for project (fail closed)"
+                "SecurityUserErasedTokens: could not read the erased users of a project; the user vault names and keeps nobody of it for now"
             );
             (None, ERASED_TOKENS_FAILURE_TTL)
         }
@@ -997,10 +999,19 @@ mod tests {
 
         let erased = get_erased_tokens(&pool, &pid).await;
         assert!(erased.as_ref().is_some_and(|s| s.contains(&erased_tok)));
-        // Cached hit + forget_erased_tokens reload.
-        assert!(get_erased_tokens(&pool, &pid).await.is_some());
+        // Remembered for a while, and read again once a request is filed.
+        let filed_later = scrub_hash_token("sec", &pid, "later@example.com");
+        sqlx::query(
+            r#"UPDATE "SecurityUserErasureRequest" SET "tokens" = "tokens" || $2 WHERE "projectId" = $1"#,
+        )
+        .bind(project_id)
+        .bind(json!([filed_later]))
+        .execute(&pool)
+        .await?;
+        assert_eq!(get_erased_tokens(&pool, &pid).await, erased);
         forget_erased_tokens(&pid);
-        assert!(get_erased_tokens(&pool, &pid).await.is_some());
+        let read_again = get_erased_tokens(&pool, &pid).await;
+        assert!(read_again.is_some_and(|tokens| tokens.contains(&filed_later)));
 
         // Flush address & user vault rows to a temporary WAL, skipping erased token & deduplicating repeat flush.
         let dir = tempfile::tempdir()?;

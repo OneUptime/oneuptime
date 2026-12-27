@@ -20,7 +20,6 @@ use ou_telemetry::otlp_codec::{
     ResourceSpans, RowMaterializeContext, ScalarEntityKeys, ScopeLogs, ScopeMetrics, ScopeProfiles,
     ScopeSpans, SentAs, SummaryDataPoint, FLAG_NO_RECORDED_VALUE,
 };
-use ou_telemetry::span_repair::build_session_trace_state_member;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -78,7 +77,7 @@ fn a_stale_summary_of_many_quantiles_is_stored_in_a_time_in_line_with_their_numb
 #[test]
 fn a_span_is_filed_under_the_recording_that_its_trace_state_names() {
     let recording = "aabbccddeeff00112233445566778899";
-    let member = build_session_trace_state_member(recording, None);
+    let member = format!("oneuptime=sid:{recording}");
     for (trace_state, own, filed_under) in [
         (member.as_str(), Some("conversation-42"), recording),
         (member.as_str(), Some(recording), recording),

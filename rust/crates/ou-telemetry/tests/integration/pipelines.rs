@@ -1,10 +1,7 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use ou_cache::LocalCacheBackend;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::regexp::Regex as JsRegex;
 use ou_data_classifier::{find_sensitive_values, Scanner};
@@ -21,8 +18,8 @@ use ou_telemetry::pipelines::{
     InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService, LogDropFilterService, LogPipeline,
     LogPipelineProcessor, LogPipelineService, LogScrubRuleService, MetricFilterCheckOn,
     MetricFilterCombinator, MetricFilterConditionType, MetricPipelineRule,
-    MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter, PipelineRuleCache,
-    RowFieldLookup, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
+    MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter, RowFieldLookup,
+    ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
     SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping, TraceDropFilterService,
     TracePipeline, TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
     SCRUB_REDACTED_TEXT,
@@ -1290,69 +1287,6 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn pipeline_rule_cache_with_ou_cache_pubsub_invalidation() -> TestResult {
-    let backend = Arc::new(LocalCacheBackend::new(1000));
-    let cache: Arc<PipelineRuleCache<Vec<String>>> = Arc::new(PipelineRuleCache::new(
-        "log_drop_filters",
-        Duration::from_secs(60),
-        Arc::clone(&backend) as _,
-        Arc::clone(&backend) as _,
-    ));
-
-    let loads = Arc::new(AtomicUsize::new(0));
-    let listener = cache.spawn_invalidation_listener().await?;
-
-    // 1st call invokes loader
-    let v1: Vec<String> = cache
-        .get_or_load("proj-cache", || {
-            let loads = Arc::clone(&loads);
-            async move {
-                loads.fetch_add(1, Ordering::SeqCst);
-                Ok::<_, String>(vec!["rule-1".to_string()])
-            }
-        })
-        .await
-        .map_err(|e| format!("load failed: {e}"))?;
-    assert_eq!(v1, vec!["rule-1"]);
-    assert_eq!(loads.load(Ordering::SeqCst), 1);
-
-    // 2nd call hits cache (loader NOT called)
-    let v2: Vec<String> = cache
-        .get_or_load("proj-cache", || {
-            let loads = Arc::clone(&loads);
-            async move {
-                loads.fetch_add(1, Ordering::SeqCst);
-                Ok::<_, String>(vec!["rule-2".to_string()])
-            }
-        })
-        .await
-        .map_err(|e| format!("load failed: {e}"))?;
-    assert_eq!(v2, vec!["rule-1"]);
-    assert_eq!(loads.load(Ordering::SeqCst), 1);
-
-    // Invalidate & broadcast over pub/sub
-    cache.invalidate_and_broadcast("proj-cache").await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
-
-    // 3rd call reloads fresh value!
-    let v3: Vec<String> = cache
-        .get_or_load("proj-cache", || {
-            let loads = Arc::clone(&loads);
-            async move {
-                loads.fetch_add(1, Ordering::SeqCst);
-                Ok::<_, String>(vec!["rule-2".to_string()])
-            }
-        })
-        .await
-        .map_err(|e| format!("load failed: {e}"))?;
-    assert_eq!(v3, vec!["rule-2"]);
-    assert_eq!(loads.load(Ordering::SeqCst), 2);
-
-    listener.abort();
-    Ok(())
-}
-
 #[test]
 fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResult {
     let now = Utc::now();
@@ -1793,43 +1727,9 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
     Ok(())
 }
 
-#[tokio::test]
-async fn pipelines_cache_debug_error_and_remaining_processor_branches() -> TestResult {
+#[test]
+fn remaining_processor_branches() -> TestResult {
     let now = Utc::now();
-
-    // 1. PipelineRuleCache Debug + invalidation_channel + loader error + corrupt cached JSON recovery
-    let backend = Arc::new(LocalCacheBackend::new(100));
-    let cache: PipelineRuleCache<Vec<String>> = PipelineRuleCache::new(
-        "test-kind",
-        Duration::from_secs(60),
-        Arc::clone(&backend) as _,
-        Arc::clone(&backend) as _,
-    );
-    assert!(format!("{cache:?}").contains("PipelineRuleCache"));
-    assert!(cache.invalidation_channel().ends_with("test-kind"));
-
-    // Loader error propagates cleanly
-    let err: Result<Vec<String>, &str> = cache
-        .get_or_load("proj-err", || async { Err("db down") })
-        .await;
-    assert_eq!(err, Err("db down"));
-
-    // Corrupt cached JSON falls through to fresh loader
-    use ou_cache::CacheBackend;
-    backend
-        .set(
-            "telemetry:rules:test-kind:proj-corrupt",
-            "{not-json".to_string(),
-            Duration::from_secs(60),
-        )
-        .await?;
-    let fresh: Vec<String> = cache
-        .get_or_load("proj-corrupt", || async {
-            Ok::<_, String>(vec!["recovered".to_string()])
-        })
-        .await
-        .map_err(|e| format!("unexpected err: {e}"))?;
-    assert_eq!(fresh, vec!["recovered"]);
 
     // 2. Scrubbing remaining branches: Body-only skips attributes, Attributes-only skips body,
     //    empty attribute value returns 0, key_set restricts regex rule to named attribute,
@@ -2789,104 +2689,6 @@ fn llm_prices_are_looked_up_as_nodes_llm_cost_catalog_looks_them_up() {
         LlmModelPriceService::compute_cost_usd("modèle-x", 1000, 0, 0, 0, &overrides),
         Some(0.003)
     );
-}
-
-type PairRules = std::collections::HashMap<(i32, i32), String>;
-
-/// Every call goes through this one loader type, so all of them exercise
-/// the same compiled copy of `get_or_load`.
-async fn load_pairs(
-    cache: &PipelineRuleCache<PairRules>,
-    fresh: Result<PairRules, String>,
-) -> Result<PairRules, String> {
-    cache
-        .get_or_load("proj-pairs", || async move { fresh })
-        .await
-}
-
-/// A pub/sub whose one subscription the test can close, as a broker
-/// connection that goes away closes it.
-#[derive(Default)]
-struct ClosablePubSub(parking_lot::Mutex<Option<tokio::sync::mpsc::Sender<String>>>);
-
-#[async_trait::async_trait]
-impl ou_cache::PubSubBackend for ClosablePubSub {
-    async fn publish(&self, _channel: &str, payload: String) -> Result<(), ou_cache::CacheError> {
-        let subscriber = self.0.lock().clone();
-        if let Some(tx) = subscriber {
-            let _ = tx.send(payload).await;
-        }
-        Ok(())
-    }
-
-    async fn subscribe(
-        &self,
-        _channel: &str,
-    ) -> Result<tokio::sync::mpsc::Receiver<String>, ou_cache::CacheError> {
-        let (tx, rx) = tokio::sync::mpsc::channel(8);
-        *self.0.lock() = Some(tx);
-        Ok(rx)
-    }
-}
-
-#[tokio::test]
-async fn rule_cache_skips_what_it_cannot_store_or_read_and_its_listener_ends_with_its_channel(
-) -> TestResult {
-    use ou_cache::CacheBackend;
-
-    let backend = Arc::new(LocalCacheBackend::new(100));
-    let pubsub = Arc::new(ClosablePubSub::default());
-    let cache = PipelineRuleCache::<PairRules>::new(
-        "pairs",
-        Duration::from_secs(60),
-        Arc::clone(&backend) as _,
-        Arc::clone(&pubsub) as _,
-    );
-    let listener = cache.spawn_invalidation_listener().await?;
-    let some_pairs: PairRules = [((1, 2), "x".to_string())].into_iter().collect();
-
-    // Rules JSON cannot hold (tuple keys) are returned but not cached...
-    assert_eq!(
-        load_pairs(&cache, Ok(some_pairs.clone())).await?,
-        some_pairs
-    );
-    assert_eq!(backend.get("telemetry:rules:pairs:proj-pairs").await?, None);
-    // ...while rules it can hold are cached and then served from the cache.
-    assert_eq!(
-        load_pairs(&cache, Ok(PairRules::new())).await?,
-        PairRules::new()
-    );
-    assert_eq!(
-        load_pairs(&cache, Ok(some_pairs.clone())).await?,
-        PairRules::new()
-    );
-
-    // A cached value that no longer reads as the rules is loaded afresh,
-    // and the loader's error is the caller's.
-    backend
-        .set(
-            "telemetry:rules:pairs:proj-pairs",
-            "[1]".into(),
-            Duration::from_secs(60),
-        )
-        .await?;
-    assert_eq!(
-        load_pairs(&cache, Err("store down".into())).await,
-        Err("store down".into())
-    );
-
-    // An invalidation evicts the cached rules; once the channel closes, the
-    // listener ends on its own.
-    assert_eq!(
-        load_pairs(&cache, Ok(PairRules::new())).await?,
-        PairRules::new()
-    );
-    cache.invalidate_and_broadcast("proj-pairs").await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert_eq!(backend.get("telemetry:rules:pairs:proj-pairs").await?, None);
-    pubsub.0.lock().take();
-    tokio::time::timeout(Duration::from_secs(5), listener).await??;
-    Ok(())
 }
 
 #[test]

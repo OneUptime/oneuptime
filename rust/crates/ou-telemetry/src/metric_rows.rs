@@ -10,11 +10,10 @@
 use chrono::{SecondsFormat, Utc};
 use ou_config::settings_list::is_switch_on;
 use ou_config::EnvSource;
+#[cfg(any(test, feature = "testkit"))]
+use ou_db_ch::settings::METRIC_TABLE;
 use ou_db_ch::{bare_identifier, ClickHouseClient, ClickHouseError};
 use serde_json::Value;
-
-/// `MetricService`'s table (`AnalyticsTableName.Metric`).
-pub const METRIC_TABLE: &str = "MetricItemV3";
 
 /// The variable of the ack mode of an async insert (`shouldWaitForAsyncInsert`).
 pub const WAIT_FOR_ASYNC_INSERT_ENV: &str = "TELEMETRY_WAIT_FOR_ASYNC_INSERT";
@@ -140,6 +139,7 @@ pub async fn insert_json_rows_with_env(
 }
 
 /// `MetricService.insertJsonRows(rows)`.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn insert_metric_rows(
     ch: &ClickHouseClient,
     rows: &[Value],

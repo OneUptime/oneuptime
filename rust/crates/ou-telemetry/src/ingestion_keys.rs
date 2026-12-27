@@ -783,6 +783,7 @@ impl PgIngestionKeys {
     /// Forgets what was read of every key, and starts a new generation of
     /// each of `key_ids`, so every process reads them again: what Node's
     /// service does after a key is changed or deleted.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn forget_keys(&self, key_ids: &[String]) {
         self.caches.lock().lookups.clear();
         self.writes_seen.fetch_add(1, Ordering::SeqCst);

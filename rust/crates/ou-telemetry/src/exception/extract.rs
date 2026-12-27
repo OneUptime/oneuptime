@@ -901,6 +901,7 @@ pub fn read_exception_user_id(bags: &[&BTreeMap<String, String>]) -> String {
 /// Extracts an `ExceptionItemV3` from a log record carrying `exception.*` attributes,
 /// mobile faults (crash/ANR/hang/MetricKit), or an ERROR/FATAL log body stack trace:
 /// **fingerprinted PRE-scrub, stored POST-scrub**.
+#[cfg(any(test, feature = "testkit"))]
 pub fn extract_exception_from_log(
     pre_scrub_log: &LogItemV3,
     post_scrub_log: &LogItemV3,

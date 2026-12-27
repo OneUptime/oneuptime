@@ -3,10 +3,11 @@
 //! (its tests, `InsertJsonRowsSettings.test.ts`), and rows written to a real
 //! ClickHouse as Node's builders make them.
 
+use ou_db_ch::settings::METRIC_TABLE;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_telemetry::metric_rows::{
     insert_json_rows, insert_json_rows_settings, insert_metric_rows, should_wait_for_async_insert,
-    InsertJsonRowsOptions, METRIC_TABLE,
+    InsertJsonRowsOptions,
 };
 use serde_json::{json, Value};
 

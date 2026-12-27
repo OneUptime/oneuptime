@@ -325,22 +325,6 @@ fn only_minute(index: usize) -> String {
     (0..MINUTES_PER_PERIOD).map(flag).collect()
 }
 
-/// Merges one minute into its series' five-minute period (`mergeStreamedReadingMinute`): a minute
-/// already marked in the period changes nothing.
-pub fn merge_streamed_reading_minute(
-    stored: Option<&StreamedReadingPeriod>,
-    minute: &StreamedReadingMinute,
-) -> StreamedReadingPeriod {
-    let alone = StreamedReadingPeriod {
-        minutes: only_minute(minute_index_in_period(minute.minute_ms)),
-        count: minute.count,
-        sum: minute.sum,
-        min: minute.min,
-        max: minute.max,
-    };
-    merge_periods(stored, alone)
-}
-
 /// `stored` and one more `minute`, as a period of its own.
 fn merge_periods(
     stored: Option<&StreamedReadingPeriod>,
@@ -714,21 +698,6 @@ mod tests {
             Some(f64::INFINITY),
         )?;
         assert_eq!((avg_fallback.min, avg_fallback.max), (0.5, 0.5));
-
-        // Duplicate minute merges idempotently.
-        let m3 = alb_minute(
-            &resource,
-            "RequestCount",
-            3,
-            1.0,
-            100.0,
-            Some(100.0),
-            Some(100.0),
-        )?;
-        let once = merge_streamed_reading_minute(None, &m3);
-        let twice = merge_streamed_reading_minute(Some(&once), &m3);
-        assert_eq!(once.minutes, "00010");
-        assert_eq!(once, twice);
 
         // Statistics across multiple series.
         let periods = vec![

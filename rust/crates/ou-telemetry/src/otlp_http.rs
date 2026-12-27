@@ -108,10 +108,13 @@ pub(super) use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 pub(super) use ou_runtime::ingest_metrics::{
     ingest_metrics_middleware, route_ending, IngestRoutes, IngestionSwitchedOff,
 };
-pub(super) use parking_lot::Mutex;
+#[cfg(any(test, feature = "testkit"))]
+use parking_lot::Mutex;
 pub(super) use serde::Serialize;
 pub(super) use std::borrow::Cow;
-pub(super) use std::collections::{HashMap, HashSet};
+pub(super) use std::collections::HashMap;
+#[cfg(any(test, feature = "testkit"))]
+use std::collections::HashSet;
 pub(super) use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) use std::sync::{Arc, OnceLock};
 pub(super) use thiserror::Error;
@@ -214,12 +217,14 @@ pub trait PipelineConfigProvider: Send + Sync {
 }
 
 /// In-memory `PipelineConfigProvider` for tests and local wiring.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryPipelineConfigProvider {
     configs: Mutex<HashMap<String, ProjectPipelineConfig>>,
     unreadable: Mutex<HashSet<String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryPipelineConfigProvider {
     /// Creates an empty provider.
     pub fn new() -> Self {
@@ -243,6 +248,7 @@ impl InMemoryPipelineConfigProvider {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait::async_trait]
 impl PipelineConfigProvider for InMemoryPipelineConfigProvider {
     async fn get_project_config(

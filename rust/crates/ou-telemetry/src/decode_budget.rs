@@ -250,6 +250,7 @@ impl TelemetryDecodeByteBudget {
     }
 
     /// Configured maximum in-flight decoded byte ceiling.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn max_bytes(&self) -> usize {
         self.inner.max_bytes
     }

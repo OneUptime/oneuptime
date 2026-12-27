@@ -585,6 +585,7 @@ pub fn grpc_max_concurrent_streams(
 }
 
 /// Starts the native HTTP/2 OTLP/gRPC server bound to `addr` (e.g. `0.0.0.0:4317` or `127.0.0.1:0`).
+#[cfg(any(test, feature = "testkit"))]
 pub async fn spawn_otlp_grpc_server(
     addr: SocketAddr,
     service: Arc<OtlpIngestService>,

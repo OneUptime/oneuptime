@@ -7,7 +7,7 @@
 
 use crate::aws_catalog::{
     is_key_metric_in_template, is_key_metric_streamable, AwsKeyMetric,
-    AWS_STREAM_TEMPLATE_UNVERSIONED, AWS_STREAM_TEMPLATE_VERSION,
+    AWS_STREAM_TEMPLATE_UNVERSIONED,
 };
 use crate::cloud_stream_summary::{
     CLOUD_STREAM_MAX_NAMESPACES_PER_SOURCE, CLOUD_STREAM_MAX_NAME_LENGTH, CLOUD_STREAM_MAX_SOURCES,
@@ -141,11 +141,6 @@ pub fn aws_stream_stack_of_source(
 pub fn does_aws_stream_stack_carry(stack: AwsStreamStack, metric: &AwsKeyMetric) -> bool {
     is_key_metric_streamable(metric)
         && (stack.every_metric || is_key_metric_in_template(metric, stack.template_version))
-}
-
-/// Whether a key-metric stack is older than the current template (`isAwsStreamStackOlder`).
-pub fn is_aws_stream_stack_older(stack: AwsStreamStack) -> bool {
-    !stack.every_metric && stack.template_version < AWS_STREAM_TEMPLATE_VERSION
 }
 
 /// Canonical lowercase `"{account_id}|{region}"` lookup key for [`AwsStreamCoverage`].
@@ -287,11 +282,11 @@ mod tests {
     fn reads_aws_stream_stack_from_common_attributes_header() {
         assert_eq!(
             read_aws_stream_stack(Some(&header(json!({
-                CLOUD_STREAM_TEMPLATE_ATTRIBUTE: AWS_STREAM_TEMPLATE_VERSION.to_string(),
+                CLOUD_STREAM_TEMPLATE_ATTRIBUTE: "3",
                 CLOUD_STREAM_METRICS_ATTRIBUTE: "key",
             })))),
             AwsStreamStack {
-                template_version: AWS_STREAM_TEMPLATE_VERSION,
+                template_version: 3,
                 every_metric: false,
             }
         );

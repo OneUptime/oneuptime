@@ -209,6 +209,7 @@ impl<C: Clone> HeldExceptionOccurrences<C> {
     }
 
     /// How many occurrences of a project's exceptions are held.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn count_of_project(&self, project_id: &str) -> i64 {
         self.held
             .values()

@@ -148,84 +148,94 @@ pub use decode_budget::{
     TelemetryDecodeByteBudget, DEFAULT_DECODE_BUDGET_TIMEOUT,
     DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES, TELEMETRY_DECODE_MAX_INFLIGHT_BYTES_ENV,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use decompress::{build_raw_zstd_frame, decompress_payload};
 pub use decompress::{
-    build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,
-    decompress_payload_with_limit, is_zlib_wrapped, parse_content_encoding, parse_single_encoding,
-    validate_zstd_window, ContentEncoding, DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-    MAX_OTLP_REQUEST_BYTES, MAX_ZSTD_WINDOW_BYTES, MAX_ZSTD_WINDOW_LOG,
-    SUPPORTED_CONTENT_ENCODINGS,
+    check_content_length_header, check_wire_length, decompress_payload_with_limit, is_zlib_wrapped,
+    parse_content_encoding, parse_single_encoding, validate_zstd_window, ContentEncoding,
+    DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
+    MAX_ZSTD_WINDOW_BYTES, MAX_ZSTD_WINDOW_LOG, SUPPORTED_CONTENT_ENCODINGS,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use exception::extract_exception_from_log;
 pub use exception::{
     collapse_long_digit_runs, compute_log_occurrence_fingerprints, compute_occurrence_fingerprints,
-    derive_project_fingerprint_key, extract_exception_from_log,
-    extract_exception_from_log_with_stored, extract_exceptions_from_span,
-    extract_exceptions_with_fingerprints_from_span, fold_separated_numbers_v3,
-    fold_separated_numbers_v4, grouping_key_v2, grouping_keys, grouping_text, grouping_text_v1,
-    is_changed_only_where_folded, is_inferred_log_severity, keyed_fingerprint_of_text,
-    keyed_fingerprint_v1, normalize_exception_text, normalize_frame_function,
-    normalize_frame_module, parse_stack_trace, resolve_group_fingerprint, sha256_hex,
+    derive_project_fingerprint_key, extract_exception_from_log_with_stored,
+    extract_exceptions_from_span, extract_exceptions_with_fingerprints_from_span,
+    fold_separated_numbers_v3, fold_separated_numbers_v4, grouping_key_v2, grouping_keys,
+    grouping_text, grouping_text_v1, is_changed_only_where_folded, is_inferred_log_severity,
+    keyed_fingerprint_of_text, keyed_fingerprint_v1, normalize_exception_text,
+    normalize_frame_function, normalize_frame_module, parse_stack_trace, sha256_hex,
     AllVersionFingerprints, ExceptionContent, ExceptionGroupingBasis, ExceptionGroupingKey,
-    OccurrenceFingerprints, ResolvedExceptionGroup, StackFrame, LOG_SEVERITY_INFERRED_ATTRIBUTE,
+    OccurrenceFingerprints, StackFrame, LOG_SEVERITY_INFERRED_ATTRIBUTE,
 };
 pub use exception_store::{
-    resolve_exception_items_in_pg, resolve_group_fingerprints_in_pg,
-    save_or_update_telemetry_exceptions_batch, ExceptionBatchUpsertReport,
-    GroupResolutionCandidate, TelemetryExceptionPayload, TELEMETRY_EXCEPTION_UPSERT_BATCH_SIZE,
+    resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
+    ExceptionBatchUpsertReport, GroupResolutionCandidate, TelemetryExceptionPayload,
+    TELEMETRY_EXCEPTION_UPSERT_BATCH_SIZE,
 };
 pub use ingestion_keys::{
     BillingDisabled, IngestionKeyError, KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission,
 };
+pub use key_rate_limit::ValkeyRpmLimiter;
 pub use openstack_scrub::scrub_openstack_secrets;
 pub use otlp_codec::{
     compute_is_entry_span, decode_logs_json, decode_logs_protobuf, decode_metrics_json,
     decode_metrics_protobuf, decode_profiles_json, decode_profiles_protobuf, decode_traces_json,
-    decode_traces_protobuf, encode_logs_protobuf, encode_metrics_protobuf,
-    encode_profiles_protobuf, encode_traces_protobuf, log_record_to_row, metric_to_rows,
-    profile_to_rows, span_to_row, AnyValue, CodecError, ExceptionItemV3, ExponentialBuckets,
-    ExponentialHistogramDataPoint, HistogramDataPoint, InstrumentationScope, KeyValue, LogItemV3,
-    MetricItemV3, NumberDataPoint, NumberValue, OtlpExemplar, OtlpLogRecord, OtlpLogsRequest,
-    OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfileSample,
-    OtlpProfilesRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpSpanLink, OtlpTracesRequest,
-    ProfileFunction, ProfileItemV3, ProfileKeyValueAndUnit, ProfileLine, ProfileLink,
-    ProfileLocation, ProfileMapping, ProfileSampleItemV3, ProfileStack, ProfileStackV1,
-    ProfileValueType, ProfilesDictionary, QuantileValue, ResourceLogs, ResourceMetrics,
-    ResourceProfiles, ResourceSpans, RowMaterializeContext, ScalarEntityKeys, ScopeLogs,
-    ScopeMetrics, ScopeProfiles, ScopeSpans, ScrubRuleValueCountV1, SecurityAddressVaultV1,
-    SecurityUserVaultV1, SpanItemV3, SummaryDataPoint, FLAG_NO_RECORDED_VALUE, TABLE_EXCEPTION_V3,
-    TABLE_LOG_V3, TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1,
-    TABLE_PROFILE_V3, TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1,
-    TABLE_SECURITY_USER_VAULT_V1, TABLE_SPAN_V3,
+    decode_traces_protobuf, log_record_to_row, metric_to_rows, profile_to_rows, span_to_row,
+    AnyValue, CodecError, ExceptionItemV3, ExponentialBuckets, ExponentialHistogramDataPoint,
+    HistogramDataPoint, InstrumentationScope, KeyValue, LogItemV3, MetricItemV3, NumberDataPoint,
+    NumberValue, OtlpExemplar, OtlpLogRecord, OtlpLogsRequest, OtlpMetric, OtlpMetricData,
+    OtlpMetricsRequest, OtlpProfile, OtlpProfileSample, OtlpProfilesRequest, OtlpResource,
+    OtlpSpan, OtlpSpanEvent, OtlpSpanLink, OtlpTracesRequest, ProfileFunction, ProfileItemV3,
+    ProfileKeyValueAndUnit, ProfileLine, ProfileLink, ProfileLocation, ProfileMapping,
+    ProfileSampleItemV3, ProfileStack, ProfileStackV1, ProfileValueType, ProfilesDictionary,
+    QuantileValue, ResourceLogs, ResourceMetrics, ResourceProfiles, ResourceSpans,
+    RowMaterializeContext, ScalarEntityKeys, ScopeLogs, ScopeMetrics, ScopeProfiles, ScopeSpans,
+    ScrubRuleValueCountV1, SecurityAddressVaultV1, SecurityUserVaultV1, SpanItemV3,
+    SummaryDataPoint, FLAG_NO_RECORDED_VALUE, TABLE_EXCEPTION_V3, TABLE_LOG_V3, TABLE_METRIC_V3,
+    TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3,
+    TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1,
+    TABLE_SPAN_V3,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use otlp_codec::{
+    encode_logs_protobuf, encode_metrics_protobuf, encode_profiles_protobuf, encode_traces_protobuf,
+};
+#[cfg(any(test, feature = "testkit"))]
+pub use otlp_grpc::spawn_otlp_grpc_server;
 pub use otlp_grpc::{
     decode_grpc_frame, encode_grpc_frame, grpc_max_concurrent_streams, handle_grpc_request,
-    map_auth_refusal_to_grpc, signal_for_grpc_path, spawn_otlp_grpc_server,
-    spawn_otlp_grpc_server_with_streams, OtlpGrpcServerHandle, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS,
-    DEFAULT_OTLP_GRPC_PORT, GRPC_PATH_LOGS, GRPC_PATH_METRICS, GRPC_PATH_PROFILES,
-    GRPC_PATH_TRACES, GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_OK, GRPC_STATUS_PERMISSION_DENIED,
+    map_auth_refusal_to_grpc, signal_for_grpc_path, spawn_otlp_grpc_server_with_streams,
+    OtlpGrpcServerHandle, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS, DEFAULT_OTLP_GRPC_PORT,
+    GRPC_PATH_LOGS, GRPC_PATH_METRICS, GRPC_PATH_PROFILES, GRPC_PATH_TRACES,
+    GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_OK, GRPC_STATUS_PERMISSION_DENIED,
     GRPC_STATUS_RESOURCE_EXHAUSTED, GRPC_STATUS_UNAUTHENTICATED, GRPC_STATUS_UNAVAILABLE,
     GRPC_STATUS_UNIMPLEMENTED, MAX_GRPC_MESSAGE_BYTES,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use otlp_http::InMemoryPipelineConfigProvider;
 pub use otlp_http::{
     build_otlp_http_router, is_log_exception_extraction_enabled,
-    set_log_exception_extraction_enabled, InMemoryPipelineConfigProvider, IngestProcessError,
-    IngestResultStats, OtlpIngestService, PipelineConfigProvider, ProjectPipelineConfig,
+    set_log_exception_extraction_enabled, IngestProcessError, IngestResultStats, OtlpIngestService,
+    PipelineConfigProvider, ProjectPipelineConfig,
 };
 pub use pipelines::{
-    builtin_llm_pricing_catalog, canonicalize_ip, compile_filter, compile_grok_pattern,
-    compile_grok_pattern_checked, compile_scrub_rules, evaluate_filter,
-    is_openstack_default_drop_filter, is_reserved_metric_name, log_severity_number_from_text,
-    normalize_log_severity, parse_key_value_pairs, scrub_hash_token, scrub_mask_value,
-    should_drop_by_sampling, CategoryRule, CompiledDropFilter, CompiledFilter, CompiledGrok,
-    CompiledScrubRule, DropFilterAction, DropFilterRule, InMemoryScrubRuleStore, LlmModelPrice,
+    builtin_llm_pricing_catalog, canonicalize_ip, compile_filter, compile_grok_pattern_checked,
+    compile_scrub_rules, is_openstack_default_drop_filter, is_reserved_metric_name,
+    log_severity_number_from_text, normalize_log_severity, parse_key_value_pairs, scrub_hash_token,
+    scrub_mask_value, should_drop_by_sampling, CategoryRule, CompiledDropFilter, CompiledFilter,
+    CompiledGrok, CompiledScrubRule, DropFilterAction, DropFilterRule, LlmModelPrice,
     LlmModelPriceService, LogDropFilterService, LogPipeline, LogPipelineProcessor,
     LogPipelineService, LogScrubRuleService, MetricFilterCheckOn, MetricFilterCombinator,
     MetricFilterConditionType, MetricPipelineRule, MetricPipelineRuleService,
-    MetricPipelineRuleType, MetricRuleFilter, PipelineRuleCache, RowFieldLookup, ScrubActionType,
-    ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubRuleStore, ScrubRulesUnreadableError,
-    ScrubSidecars, SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping,
-    TraceDropFilterService, TracePipeline, TracePipelineProcessor, TracePipelineService,
-    TraceScrubRuleService,
+    MetricPipelineRuleType, MetricRuleFilter, RowFieldLookup, ScrubActionType, ScrubFieldsTarget,
+    ScrubPatternType, ScrubRule, ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars,
+    SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping, TraceDropFilterService,
+    TracePipeline, TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use pipelines::{compile_grok_pattern, evaluate_filter, InMemoryScrubRuleStore};
 pub use production::{
     build_production_otlp_router, spawn_production_otlp_grpc_server, ProductionOtlpConfig,
     ProductionOtlpRuntime,
@@ -241,9 +251,8 @@ pub use service_resolution::{
     SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
 };
 pub use span_repair::{
-    apply_span_repairs, build_session_trace_state_member, parse_session_trace_state,
-    repair_request, ParsedSessionTraceState, SessionTraceState, MAX_TRACE_STATE_LENGTH,
-    MAX_TRACE_STATE_MEMBERS, SESSION_TRACE_STATE_KEY,
+    apply_span_repairs, parse_session_trace_state, repair_request, ParsedSessionTraceState,
+    SessionTraceState, MAX_TRACE_STATE_LENGTH, MAX_TRACE_STATE_MEMBERS, SESSION_TRACE_STATE_KEY,
 };
 pub use special_logs::{
     any_value_to_otlp_json, apply_special_log_parsers, is_genai_json_text_attribute,
@@ -251,8 +260,8 @@ pub use special_logs::{
     is_openshift_status_log_record, is_openstack_log_record, log_body_to_stored_string,
     otlp_kv_json_to_plain, parse_kubernetes_event_from_log_body, stamp_kubernetes_event,
     stamp_metrickit_diagnostic_event_name, stamp_openshift_status, stamp_openstack_log,
-    strip_ansi_codes, trim_kubernetes_object_any_value, trim_kubernetes_object_body_json,
-    K8sSnapshotDedupCache, ParsedKubernetesEvent, RequestSnapshots,
+    strip_ansi_codes, trim_kubernetes_object_body_json, K8sSnapshotDedupCache,
+    ParsedKubernetesEvent, RequestSnapshots,
 };
 pub use stack_trace_parser::{
     detect_mobile_app_fault, innermost_part, is_app_code, looks_like_stack_trace,
@@ -260,7 +269,9 @@ pub use stack_trace_parser::{
     serialize_parsed_frames, to_readable_metrickit_stack_trace, DetectedMobileFault,
     MobileAppFaultKind,
 };
-pub use ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
+#[cfg(any(test, feature = "testkit"))]
+pub use ttl_cache::ManualClock;
+pub use ttl_cache::{CacheClock, SystemClock, TtlCache};
 pub use validation::{
     effective_telemetry_retention_max_days, validate_drop_filter, validate_filter_query_syntax,
     validate_log_pipeline_processor, validate_log_scrub_rule, validate_metric_pipeline_rule,
@@ -272,12 +283,11 @@ pub use validation::{
 };
 pub use valkey_gates::{
     is_clickhouse_pushing_back, is_retryable_clickhouse_insert_error, is_valkey_over_memory_limit,
-    parse_valkey_info, rpm_rate_key, QueueShedderSettings, SheddingSnapshot,
-    TelemetryInsertBackpressure, ValkeyQueueShedder, ValkeyRpmLimiter, ATOMIC_INCR_WITH_EXPIRE_LUA,
-    BACKPRESSURE_RECORD_INTERVAL, BACKPRESSURE_WINDOW, DEFAULT_PROJECT_WAL_SHARE_PERCENT,
-    DEFAULT_SHED_REFRESH_INTERVAL, DEFAULT_SHED_RETRY_AFTER_SECONDS, DEFAULT_SHED_STALE_AFTER,
-    DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT, DEFAULT_WAL_HIGH_WATER_PERCENT, RPM_RATE_KEY_PREFIX,
-    RPM_RATE_TTL_SECONDS, RPM_RETRY_AFTER_JITTER_MAX_SECONDS, SHEDDING_RELEASE_SHARE,
+    parse_valkey_info, QueueShedderSettings, SheddingSnapshot, TelemetryInsertBackpressure,
+    ValkeyQueueShedder, BACKPRESSURE_RECORD_INTERVAL, BACKPRESSURE_WINDOW,
+    DEFAULT_PROJECT_WAL_SHARE_PERCENT, DEFAULT_SHED_REFRESH_INTERVAL,
+    DEFAULT_SHED_RETRY_AFTER_SECONDS, DEFAULT_SHED_STALE_AFTER,
+    DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT, DEFAULT_WAL_HIGH_WATER_PERCENT, SHEDDING_RELEASE_SHARE,
     TELEMETRY_INSERT_BACKPRESSURE_KEY,
 };
 pub use wal_writer::{

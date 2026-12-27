@@ -239,11 +239,6 @@ impl KeyRefusalRecorder {
         }
     }
 
-    /// How many (key, reason, surface) counts wait to be written.
-    pub fn pending_count(&self) -> usize {
-        self.counts.lock().pending.len()
-    }
-
     /// Writes what is due at `now` as one batch, and arms the timer for what is left.
     pub async fn write_due(self: &Arc<Self>, now: Instant) {
         self.write(now, false).await;
@@ -480,6 +475,13 @@ impl KeyRefusalWriter for PgKeyRefusalWriter {
 mod tests {
     use super::*;
     use TelemetryIngestRefusalReason as Reason;
+
+    impl KeyRefusalRecorder {
+        /// How many (key, reason, surface) counts wait to be written.
+        fn pending_count(&self) -> usize {
+            self.counts.lock().pending.len()
+        }
+    }
 
     #[derive(Default)]
     struct Kept(Mutex<Vec<Vec<KeyRefusalBatch>>>);

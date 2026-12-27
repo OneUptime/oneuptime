@@ -962,11 +962,12 @@ async fn a_projects_budgets_saved_here_apply_at_once_to_this_servers_ingest() ->
         bytes: 100,
         charge: None,
     };
-    assert_eq!(
-        gate.daily_limit_of_project(PROJECT, BudgetSignal::Logs)
-            .await,
-        None
-    );
+    let now = Utc::now();
+    let gigabyte = 1024 * 1024 * 1024;
+    let send = |bytes: u64| gate.admit_at(PROJECT, "", BudgetSignal::Logs, bytes, now);
+    assert!(send(3 * gigabyte)
+        .await
+        .is_ok_and(|counted| counted.is_none()));
     assert!(gate
         .attribute_at(PROJECT, BudgetSignal::Logs, &batch, Utc::now())
         .await
@@ -990,11 +991,11 @@ async fn a_projects_budgets_saved_here_apply_at_once_to_this_servers_ingest() ->
         &root,
     )
     .await??;
-    assert_eq!(
-        gate.daily_limit_of_project(PROJECT, BudgetSignal::Logs)
-            .await,
-        Some(2 * 1024 * 1024 * 1024)
-    );
+    // The batch that reaches the budget is still taken, and the next one refused.
+    assert!(send(2 * gigabyte)
+        .await
+        .is_ok_and(|counted| counted.is_some()));
+    assert!(send(1).await.is_err());
     update(
         &api,
         "Project",

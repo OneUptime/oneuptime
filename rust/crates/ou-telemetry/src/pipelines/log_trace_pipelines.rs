@@ -191,6 +191,7 @@ impl LogPipelineService {
     }
 
     /// [`Self::process`], for one log alone.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn process_log(log: &mut LogItemV3, pipelines: &[LogPipeline]) {
         Self::process(log, &Self::compile(pipelines.to_vec()));
     }
@@ -333,6 +334,7 @@ pub(super) fn source_field(source: &str) -> &str {
 /// A parser's prefix as Node makes it a namespace (`normalizeTargetPrefix`):
 /// `http` and `status` make `http.status`, while `http_` keeps its own
 /// separator, as `.`, `-` and `:` do.
+#[cfg(any(test, feature = "testkit"))]
 pub fn normalize_target_prefix(target_prefix: Option<&str>) -> String {
     namespace_of(target_prefix).concat()
 }
@@ -610,6 +612,7 @@ impl TracePipelineService {
     }
 
     /// [`Self::process`], for one span alone.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn process_span(
         span: &mut SpanItemV3,
         pipelines: &[TracePipeline],

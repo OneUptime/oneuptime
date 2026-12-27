@@ -12,14 +12,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use fred::types::Value;
 use ou_cache::{CacheBackend, CacheError, CacheScript};
 use parking_lot::Mutex;
-use rand::Rng;
 
 use crate::auth::{RpmDecision, RpmRateLimiter};
 use crate::wall_clock::{SystemWallClock, WallClock};
+#[cfg(any(test, feature = "testkit"))]
+use chrono::{DateTime, Utc};
 
 /// A key's counter's prefix: the key's id and the minute follow (`RATE_KEY_PREFIX`).
 pub const KEY_RATE_PREFIX: &str = "telemetry:ingestkey:rate:";
@@ -90,12 +90,11 @@ pub fn key_rate_counter(ingestion_key_id: &str, now_ms: u64) -> String {
 }
 
 /// How many seconds a request refused at `now_ms` is told to wait: to the
-/// end of its minute, a second at least, and up to
-/// [`RETRY_AFTER_JITTER_MAX_SECONDS`] more by `random`, a draw in `[0, 1)`
-/// (`getSecondsUntilWindowEnd`).
-pub fn key_rate_retry_after_seconds(now_ms: u64, random: f64) -> u64 {
+/// end of its minute, a second at least, and up to `jitter_max_seconds` more
+/// by `random`, a draw in `[0, 1)` (`getSecondsUntilWindowEnd`).
+pub fn key_rate_retry_after_seconds(now_ms: u64, jitter_max_seconds: u64, random: f64) -> u64 {
     let until_window_end = KEY_RATE_WINDOW_MS - now_ms % KEY_RATE_WINDOW_MS;
-    let jitter = (random * (RETRY_AFTER_JITTER_MAX_SECONDS + 1) as f64).floor() as u64;
+    let jitter = (random * (jitter_max_seconds + 1) as f64).floor() as u64;
     until_window_end.div_ceil(1000).max(1) + jitter
 }
 
@@ -132,21 +131,11 @@ impl ValkeyRpmLimiter {
 
     /// The ceiling counted in `cache` with explicit max jitter seconds (`0` for
     /// deterministic tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_jitter(cache: Arc<dyn CacheBackend>, jitter_max_seconds: u64) -> Self {
         let mut limiter = Self::new(cache);
         limiter.jitter_max_seconds = jitter_max_seconds;
         limiter
-    }
-
-    fn retry_after_seconds(&self, now_ms: u64) -> u64 {
-        let until_window_end = KEY_RATE_WINDOW_MS - now_ms % KEY_RATE_WINDOW_MS;
-        let base = until_window_end.div_ceil(1000).max(1);
-        let jitter = if self.jitter_max_seconds > 0 {
-            rand::thread_rng().gen_range(0..=self.jitter_max_seconds)
-        } else {
-            0
-        };
-        base.saturating_add(jitter)
     }
 
     async fn consume_at_ms(
@@ -176,7 +165,11 @@ impl ValkeyRpmLimiter {
         let limit = i64::try_from(limit_per_minute).unwrap_or(i64::MAX);
         if total > limit {
             RpmDecision::RateLimited {
-                retry_after_seconds: self.retry_after_seconds(now_ms),
+                retry_after_seconds: key_rate_retry_after_seconds(
+                    now_ms,
+                    self.jitter_max_seconds,
+                    rand::random(),
+                ),
                 first_in_window: total == limit.saturating_add(1),
             }
         } else {
@@ -185,6 +178,7 @@ impl ValkeyRpmLimiter {
     }
 
     /// Consumes 1 request at `now` (exposed for deterministic window testing).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn consume_at(
         &self,
         ingestion_key_id: &str,

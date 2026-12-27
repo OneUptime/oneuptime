@@ -253,11 +253,6 @@ impl SnapshotThrottle {
         GLOBAL.read().clone().unwrap_or_else(Self::disabled)
     }
 
-    /// The window, `0` when the throttle is off.
-    pub fn window_ms(&self) -> u64 {
-        self.window_ms
-    }
-
     /// `getWindowMs`: off stays off; otherwise a caller's own window, else the
     /// throttle's.
     fn window_for(&self, window_ms: Option<u64>) -> u64 {

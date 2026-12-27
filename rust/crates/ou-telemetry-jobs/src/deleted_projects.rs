@@ -138,6 +138,7 @@ impl TelemetryOfDeletedProjects {
     }
 
     /// The same job, going about it as `options` say.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_options(mut self, options: CleanupOptions) -> Self {
         self.options = options;

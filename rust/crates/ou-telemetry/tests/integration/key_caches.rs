@@ -3,10 +3,14 @@
 //! own and Valkey stood in for by caches that fail, or wait, when told to.
 
 use async_trait::async_trait;
+use ou_cache::generations::{
+    clear_explicit_shared_read_ttl, connect_pubsub_subscriber, is_pubsub_subscribed,
+    set_shared_read_ttl, shared_read_ttl, shared_read_ttl_from_env, DEFAULT_PUBSUB_SHARED_READ_TTL,
+};
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_telemetry::cache_generations::{
     is_shared_generation, new_generation_token, CacheGenerations, CACHE_GENERATIONS_CHANNEL,
-    DEFAULT_GENERATION, PUBSUB_SHARED_READ_TTL, SHARED_READ_TTL, UNREACHABLE_GENERATION,
+    DEFAULT_GENERATION, SHARED_READ_TTL, UNREACHABLE_GENERATION,
 };
 use ou_telemetry::ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
 use parking_lot::Mutex;
@@ -245,11 +249,12 @@ async fn a_shared_part_is_gone_by_as_long_as_cache_generations_shared_read_ttl_m
     let clock = ManualClock::new();
     let valkey = TestValkey::new();
     let env = ou_config::EnvSource::from_pairs([("CACHE_GENERATIONS_SHARED_READ_TTL_MS", "5000")]);
-    let ttl = ou_cache::generations::shared_read_ttl_from_env(&env, &mut Vec::new());
+    let ttl = shared_read_ttl_from_env(&env, &mut Vec::new());
     assert_eq!(ttl, Duration::from_secs(5));
     // Unset, a second (`SHARED_READ_TTL`), as every other test here goes by.
-    assert_eq!(ou_cache::generations::shared_read_ttl(), SHARED_READ_TTL);
-    let patient = generations(Some(valkey.clone()), None, &clock).with_shared_read_ttl(ttl);
+    assert_eq!(shared_read_ttl(), SHARED_READ_TTL);
+    set_shared_read_ttl(ttl);
+    let patient = generations(Some(valkey.clone()), None, &clock);
     let key = format!("{NAMESPACE}-k");
     valkey.kept.set(&key, "first".into(), TTL).await?;
     assert_eq!(patient.get("k").await, "first.0");
@@ -263,13 +268,14 @@ async fn a_shared_part_is_gone_by_as_long_as_cache_generations_shared_read_ttl_m
     assert_eq!(patient.get("k").await, "second.0");
 
     // Shorter than a second, it is read again that much sooner.
-    let quick = generations(Some(valkey.clone()), None, &clock)
-        .with_shared_read_ttl(Duration::from_millis(200));
+    set_shared_read_ttl(Duration::from_millis(200));
+    let quick = generations(Some(valkey.clone()), None, &clock);
     valkey.kept.set(&key, "third".into(), TTL).await?;
     assert_eq!(quick.get("k").await, "third.0");
     valkey.kept.set(&key, "fourth".into(), TTL).await?;
     clock.advance(Duration::from_millis(201));
     assert_eq!(quick.get("k").await, "fourth.0");
+    clear_explicit_shared_read_ttl();
     Ok(())
 }
 
@@ -548,22 +554,24 @@ async fn while_subscribed_shared_generations_live_30s_hear_bumps_at_once_and_fal
 ) -> TestResult {
     let clock = ManualClock::new();
     let valkey = TestValkey::new();
-    let pubsub = ControlledPubSub::new();
+    let pubsub = Arc::new(ControlledPubSub::new());
     let gens = generations(Some(valkey.clone()), None, &clock);
     let key = format!("{NAMESPACE}-k");
     valkey.kept.set(&key, "before".into(), TTL).await?;
 
     // Before subscribing, polling TTL is 1 s.
-    assert!(!gens.is_pubsub_subscribed());
-    assert_eq!(gens.effective_shared_read_ttl(), SHARED_READ_TTL);
+    assert!(!is_pubsub_subscribed());
+    assert_eq!(shared_read_ttl(), SHARED_READ_TTL);
     assert_eq!(gens.get("k").await, "before.0");
 
     // Change Valkey before subscribing; connecting Pub/Sub clears cached shared reads (`heardAgain`)
     // so stale reads from before subscription are never stretched to 30 s.
     valkey.kept.set(&key, "v1".into(), TTL).await?;
-    let listener = gens.listen_for_bumps(&pubsub).await?;
-    assert!(gens.is_pubsub_subscribed());
-    assert_eq!(gens.effective_shared_read_ttl(), PUBSUB_SHARED_READ_TTL);
+    let listener = connect_pubsub_subscriber(pubsub.clone())
+        .await?
+        .ok_or("Pub/Sub is off")?;
+    assert!(is_pubsub_subscribed());
+    assert_eq!(shared_read_ttl(), DEFAULT_PUBSUB_SHARED_READ_TTL);
     assert_eq!(gens.get("k").await, "v1.0");
 
     // While subscribed, an unannounced Valkey mutation is not re-read for 29 s (30 s TTL)...
@@ -589,21 +597,26 @@ async fn while_subscribed_shared_generations_live_30s_hear_bumps_at_once_and_fal
     assert_eq!(gens.get("never-tracked").await, "0.0");
 
     // After 30 s + 1 ms, the pushed value expires and Valkey is re-read.
-    clock.advance(PUBSUB_SHARED_READ_TTL + Duration::from_millis(1));
+    clock.advance(DEFAULT_PUBSUB_SHARED_READ_TTL + Duration::from_millis(1));
     assert_eq!(gens.get("k").await, "silent-v2.0");
 
     // Dropping the Pub/Sub stream clears shared cache (`onDown`) and falls back to 1 s polling.
     valkey.kept.set(&key, "after-drop".into(), TTL).await?;
     pubsub.disconnect();
-    listener.await?;
-    assert!(!gens.is_pubsub_subscribed());
-    assert_eq!(gens.effective_shared_read_ttl(), SHARED_READ_TTL);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while is_pubsub_subscribed() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert_eq!(shared_read_ttl(), SHARED_READ_TTL);
     assert_eq!(gens.get("k").await, "after-drop.0");
 
     // And subsequent reads use 1 s polling again.
     valkey.kept.set(&key, "after-1s".into(), TTL).await?;
     clock.advance(SHARED_READ_TTL + Duration::from_millis(1));
     assert_eq!(gens.get("k").await, "after-1s.0");
+    listener.abort();
     Ok(())
 }
 
@@ -636,9 +649,10 @@ async fn live_valkey_cross_pod_bump_reaches_subscribed_reader_within_30s_window(
         reader_clock.clone(),
     );
 
-    let listener = reader.listen_for_bumps(reader_valkey.as_ref()).await?;
-    assert!(reader.is_pubsub_subscribed());
-    assert_eq!(reader.effective_shared_read_ttl(), PUBSUB_SHARED_READ_TTL);
+    let listener = connect_pubsub_subscriber(reader_valkey)
+        .await?
+        .ok_or("Pub/Sub is off")?;
+    assert!(is_pubsub_subscribed());
 
     // Prime reader cache with initial generation "0.0".
     assert_eq!(reader.get(key).await, "0.0");

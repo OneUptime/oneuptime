@@ -141,6 +141,7 @@ impl TelemetryServiceResolver {
 
     /// The entity the rows of a resource with `attributes`, in a request filed as `filing`,
     /// are filed under.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn primary_entity(
         &self,
         project_id: &str,

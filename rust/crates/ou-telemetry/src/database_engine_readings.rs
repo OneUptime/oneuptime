@@ -347,6 +347,7 @@ async fn write_readings(
 }
 
 /// Forgets this process's windows (tests).
+#[cfg(any(test, feature = "testkit"))]
 pub fn clear_memo() {
     *MEMO.lock() = TtlCache::new(MEMO_MAX_ENTRIES);
 }

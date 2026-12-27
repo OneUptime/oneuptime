@@ -263,11 +263,3 @@ fn summary_resource_metrics(
         ..ResourceMetrics::default()
     }
 }
-
-/// Forgets what this process read and wrote, for tests.
-pub fn clear_memory() {
-    CHOICES.lock().clear();
-    LARGE_CLOUDS.lock().clear();
-    RECOUNTED.lock().clear();
-    SERIES_WRITTEN.lock().clear();
-}

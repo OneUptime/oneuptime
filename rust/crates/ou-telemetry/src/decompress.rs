@@ -311,6 +311,7 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
 
 /// Decompresses `raw` according to `encoding`, enforcing `MAX_DECOMPRESSED_OTLP_BODY_BYTES`
 /// and `MAX_ZSTD_WINDOW_BYTES`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn decompress_payload(
     raw: &[u8],
     encoding: ContentEncoding,
@@ -471,6 +472,7 @@ fn read_bounded(
 /// Builds a valid uncompressed (raw-block) RFC 8878 zstd frame with an explicit
 /// `window_log` (`10..=30`) — useful for testing zstd decompression and window-log
 /// enforcement without requiring a C zstd encoder.
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_raw_zstd_frame(payload: &[u8], window_log: Option<u8>) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len() + 32);
     out.extend_from_slice(&ZSTD_MAGIC.to_le_bytes());

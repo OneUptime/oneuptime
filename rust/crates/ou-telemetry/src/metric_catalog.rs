@@ -119,6 +119,7 @@ pub async fn index_metric_name_service_name_map(
 }
 
 /// Drops every fence this process keeps in its memo. For tests.
+#[cfg(any(test, feature = "testkit"))]
 pub fn clear_fence_memo() {
     FENCE_MEMO.lock().clear();
 }

@@ -912,34 +912,14 @@ impl PgValkeyBudgetGate {
         }
     }
 
-    /// Forgets which projects' batches are attributed and how, and what their
-    /// teams and labels have used.
-    pub fn clear_attribution_cache(&self) {
-        self.attribution.forget();
-        self.owner_budgets_used.lock().clear();
-    }
-
-    /// The most `project_id` may send of `signal` a day, in bytes: the tighter of its budget
-    /// for it and its total; `None` for no limit.
-    pub async fn daily_limit_of_project(
-        &self,
-        project_id: &str,
-        signal: BudgetSignal,
-    ) -> Option<u64> {
-        let instance = self.load_instance_settings().await;
-        let project = self.load_project_overrides(project_id).await;
-        resolve_scopes(project_id, "", signal, &instance, project.as_ref(), None)
-            .iter()
-            .filter_map(|scope| scope.daily_bytes)
-            .min()
-    }
-
     /// Clears the cached instance settings from `GlobalConfig`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn clear_instance_cache(&self) {
         self.caches.lock().instance = None;
     }
 
     /// Clears cached project overrides for `project_id` (or all projects if `None`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn clear_project_cache(&self, project_id: Option<&str>) {
         let mut guard = self.caches.lock();
         match project_id {
@@ -949,6 +929,7 @@ impl PgValkeyBudgetGate {
     }
 
     /// Clears cached ingestion key budgets for `ingestion_key_id` (or all keys if `None`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn clear_key_cache(&self, ingestion_key_id: Option<&str>) {
         let mut guard = self.caches.lock();
         match ingestion_key_id {

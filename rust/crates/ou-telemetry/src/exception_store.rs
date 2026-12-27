@@ -246,6 +246,7 @@ impl ExceptionGroupLookup {
     }
 
     /// Read with `reader`, written on `pool`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_reader(reader: Arc<dyn KnownGroupReader>, pool: &PgPool) -> Self {
         Self {
             reader,
@@ -312,6 +313,7 @@ fn held() -> &'static Mutex<HeldExceptionOccurrences<ExceptionGroupLookup>> {
 
 /// How many occurrences of a project's exceptions this process holds while they cannot be read
 /// (#11027).
+#[cfg(any(test, feature = "testkit"))]
 pub fn held_occurrence_count(project_id: &str) -> i64 {
     held().lock().count_of_project(project_id)
 }
@@ -513,27 +515,6 @@ async fn heal_split_by_failed_lookup(
         (now_ms, outcome == ExceptionSplitHealOutcome::Failed),
     );
     Some(outcome)
-}
-
-/// Resolves canonical group fingerprints for a batch of exception occurrences against
-/// PostgreSQL `"TelemetryException"`, answering [`GroupResolution::Unknown`] for the
-/// occurrences [`resolve_groups`] cannot place as the primary fingerprint a new exception
-/// would be made under, tried after every other, so the occurrence never takes the place of an
-/// exception that exists (Node's `resolveGroupFingerprints`).
-pub async fn resolve_group_fingerprints_in_pg(
-    pool: &PgPool,
-    candidates: &[GroupResolutionCandidate],
-) -> Vec<String> {
-    let lookup = ExceptionGroupLookup::of_pool(pool);
-    resolve_groups(&lookup, candidates, Utc::now().timestamp_millis())
-        .await
-        .into_iter()
-        .zip(candidates)
-        .map(|(resolution, candidate)| match resolution {
-            GroupResolution::Chosen(fingerprint) => fingerprint,
-            GroupResolution::Unknown => candidate.fingerprints.primary_fingerprint.clone(),
-        })
-        .collect()
 }
 
 /// Which exception each occurrence belongs to (Node's `ExceptionUtil.resolveGroups`):

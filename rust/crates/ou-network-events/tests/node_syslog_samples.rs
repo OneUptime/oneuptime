@@ -8,7 +8,7 @@
 
 use ou_network_events::event_type::NetworkEventType;
 use ou_network_events::snmp_trap::snmp_trap_interface_label;
-use ou_network_events::syslog::catalog::{parser, vendors, SYSLOG_VENDOR_PARSERS};
+use ou_network_events::syslog::catalog::{parser, SYSLOG_VENDOR_PARSERS};
 use ou_network_events::syslog::cef::{
     cap_value, cef_severity_to_syslog_severity, find_cef_start, parse_cef, unescape_header_field,
 };
@@ -331,7 +331,6 @@ fn cef_catalog_vendors_and_snmp_trap_varbind_edges_are_covered() {
 
     // Catalog lookups & normalizer edge cases
     assert!(parser(SyslogParserId::Cisco).is_some());
-    assert!(!vendors().is_empty());
     let empty_norm = normalize(
         &SyslogParseInput {
             message: "",

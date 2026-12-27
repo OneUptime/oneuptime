@@ -75,7 +75,8 @@ fn the_counter_its_script_and_the_wait_are_nodes() -> TestResult {
         }
         if let Some(wait) = case["decision"]["retryAfterSeconds"].as_u64() {
             let random = case["random"].as_f64().ok_or("random")?;
-            assert_eq!(key_rate_retry_after_seconds(now_ms, random), wait, "{case}");
+            let told = key_rate_retry_after_seconds(now_ms, RETRY_AFTER_JITTER_MAX_SECONDS, random);
+            assert_eq!(told, wait, "{case}");
         }
     }
     Ok(())
@@ -120,7 +121,7 @@ async fn count_as_node(cache: Arc<dyn CacheBackend>) -> TestResult {
                     return Err(format!("{case} was not refused: {decision:?}").into());
                 };
                 assert_eq!(node["isFirstRejectionInWindow"], first_in_window, "{case}");
-                let soonest = key_rate_retry_after_seconds(now_ms, 0.0);
+                let soonest = key_rate_retry_after_seconds(now_ms, 0, 0.0);
                 assert!(
                     (soonest..=soonest + RETRY_AFTER_JITTER_MAX_SECONDS)
                         .contains(&retry_after_seconds),

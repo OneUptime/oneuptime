@@ -23,9 +23,10 @@ use crate::pipelines::{
     LogPipeline, LogPipelineService, LogScrubRuleService, ScrubRuleStore, ScrubSidecars,
 };
 use crate::scrub_rules::PgScrubRuleStore;
+#[cfg(any(test, feature = "testkit"))]
+use crate::security_vault::flush_security_vaults;
 use crate::security_vault::{
-    flush_security_vaults, spawn_bounded_vault_flush, vault_capture_flags, SecurityVaultSignal,
-    VaultStore,
+    spawn_bounded_vault_flush, vault_capture_flags, SecurityVaultSignal, VaultStore,
 };
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, PgTelemetryServiceStore,
@@ -371,6 +372,7 @@ impl NamedLogProcessing {
     /// Explicitly flushes accumulated `SecurityAddressVaultV1` and `SecurityUserVaultV1` rows
     /// for this batch (awaited). Calling this drains the buffer so `Drop` will not flush a second
     /// time.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn flush_vaults(&self) {
         let (address_rows, user_rows) = {
             let mut guard = self.vault_buffer.lock();

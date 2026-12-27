@@ -432,7 +432,7 @@ async fn an_occurrence_tries_its_candidates_in_their_order_the_stored_text_s_in_
 ) -> TestResult {
     use ou_telemetry::exception::compute_occurrence_fingerprints;
     use ou_telemetry::exception_store::{
-        resolve_group_fingerprints_in_pg, GroupResolutionCandidate,
+        resolve_groups, ExceptionGroupLookup, GroupResolution, GroupResolutionCandidate,
     };
     let Some(harness) = harness().await? else {
         return Ok(());
@@ -448,16 +448,17 @@ async fn an_occurrence_tries_its_candidates_in_their_order_the_stored_text_s_in_
     // candidates' order, v1 comes first - not the stored text's v2 ahead of every other.
     harness.seed(&service_id, &v1, &arrived, 1).await?;
     harness.seed(&service_id, &v2, &arrived, 1).await?;
-    let resolved = resolve_group_fingerprints_in_pg(
-        &harness.pool,
+    let resolved = resolve_groups(
+        &ExceptionGroupLookup::of_pool(&harness.pool),
         &[GroupResolutionCandidate {
             project_id: harness.project_id.clone(),
             primary_entity_id: service_id.clone(),
             fingerprints,
             stored_only_fingerprints: vec![v2],
         }],
+        Utc::now().timestamp_millis(),
     )
     .await;
-    assert_eq!(resolved, vec![v1]);
+    assert_eq!(resolved, vec![GroupResolution::Chosen(v1)]);
     Ok(())
 }

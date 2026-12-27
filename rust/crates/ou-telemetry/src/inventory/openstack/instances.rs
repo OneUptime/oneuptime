@@ -1614,6 +1614,7 @@ fn host_capacity(
 }
 
 /// Forgets where this process read the instances to be, for tests.
+#[cfg(any(test, feature = "testkit"))]
 pub fn clear_memory() {
     PLACEMENTS.lock().clear();
 }

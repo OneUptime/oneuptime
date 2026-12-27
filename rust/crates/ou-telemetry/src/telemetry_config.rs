@@ -244,6 +244,7 @@ impl TelemetryConfigVersions {
 
     /// The same, a change Valkey did not take told it again after each of
     /// `resend_after` rather than [`RESEND_AFTER`]: for tests.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_resend_after(mut self, resend_after: Vec<Duration>) -> Self {
         // Told again at least once, as Node does.
         if !resend_after.is_empty() {
@@ -372,6 +373,7 @@ impl TelemetryConfigVersions {
     }
 
     /// Whether a change Valkey did not take still waits to be told it again.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn has_pending_resend(&self) -> bool {
         !self.resends.lock().is_empty()
     }

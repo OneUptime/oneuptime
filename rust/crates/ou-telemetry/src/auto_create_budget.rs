@@ -68,11 +68,6 @@ impl AutoCreateBudget {
         }
     }
 
-    /// The databases a project may have that discovery made.
-    pub fn budget(&self) -> u64 {
-        self.budget
-    }
-
     /// Whether discovery may create another database for `project_id`.
     pub async fn allows(&self, pool: &PgPool, project_id: &str) -> Result<bool, sqlx::Error> {
         if self.budget == 0 {
