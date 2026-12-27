@@ -45,7 +45,7 @@ En malls länk är formulärets länk: den fungerar så länge formuläret står
 
 ### Stäng av ett formulär
 
-För att sluta ta emot inlämningar utan att ta bort formuläret stänger du av **Tar emot inlämningar**. Länken visar då "Det här formuläret är inte tillgängligt. Det kan ha stängts av, eller så kan länken vara inaktuell.", och kortet **Delningslänk** påminner dig om att formuläret är avstängt. Slå på det igen så fungerar samma länk igen. Formulärets anpassade domäner visar samma meddelande medan det är avstängt.
+För att sluta ta emot inlämningar utan att ta bort formuläret stänger du av **Tar emot inlämningar**. Länken visar då "Det här formuläret är inte tillgängligt. Det kan ha stängts av, eller så kan länken vara inaktuell.", och kortet **Delningslänk** påminner dig om att formuläret är avstängt. Slå på det igen så fungerar samma länk igen. Formulärets anpassade domäner visar samma meddelande medan det är avstängt. De förfrågningar det redan har tagit emot är fortsatt öppna för [dem som följer dem](/docs/forms/follow-ups).
 
 ### Tackmeddelandet
 

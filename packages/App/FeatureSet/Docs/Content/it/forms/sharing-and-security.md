@@ -45,7 +45,7 @@ Il link di un modello è il link del modulo: funziona finché il modulo è in **
 
 ### Disattivare un modulo
 
-Per smettere di accettare invii senza eliminare il modulo, disattiva **Accetta invii**. Il link mostra allora "Questo modulo non è disponibile. Potrebbe essere stato disattivato oppure il link potrebbe non essere più valido.", e la scheda **Link di condivisione** ti ricorda che il modulo è disattivato. Riattivalo e lo stesso link funziona di nuovo. I domini personalizzati del modulo mostrano lo stesso messaggio finché è disattivato.
+Per smettere di accettare invii senza eliminare il modulo, disattiva **Accetta invii**. Il link mostra allora "Questo modulo non è disponibile. Potrebbe essere stato disattivato oppure il link potrebbe non essere più valido.", e la scheda **Link di condivisione** ti ricorda che il modulo è disattivato. Riattivalo e lo stesso link funziona di nuovo. I domini personalizzati del modulo mostrano lo stesso messaggio finché è disattivato. Le richieste già ricevute restano aperte per [le persone che le seguono](/docs/forms/follow-ups).
 
 ### Il messaggio di ringraziamento
 

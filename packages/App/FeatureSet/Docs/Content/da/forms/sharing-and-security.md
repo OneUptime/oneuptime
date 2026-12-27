@@ -45,7 +45,7 @@ En skabelons link er formularens link: det virker, så længe formularen står p
 
 ### Slå en formular fra
 
-For at holde op med at tage imod indsendelser uden at slette formularen skal du slå **Modtager indsendelser** fra. Linket viser så "Denne formular er ikke tilgængelig. Den kan være slået fra, eller linket kan være forældet.", og kortet **Delingslink** minder dig om, at formularen er slået fra. Slå den til igen, så virker det samme link igen. Formularens brugerdefinerede domæner viser den samme besked, mens den er slået fra.
+For at holde op med at tage imod indsendelser uden at slette formularen skal du slå **Modtager indsendelser** fra. Linket viser så "Denne formular er ikke tilgængelig. Den kan være slået fra, eller linket kan være forældet.", og kortet **Delingslink** minder dig om, at formularen er slået fra. Slå den til igen, så virker det samme link igen. Formularens brugerdefinerede domæner viser den samme besked, mens den er slået fra. De anmodninger, den allerede har taget imod, er stadig åbne for [dem, der følger dem](/docs/forms/follow-ups).
 
 ### Takkebeskeden
 

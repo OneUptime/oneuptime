@@ -381,14 +381,17 @@ export interface PublicFormRequestAnswer {
   value: string;
 }
 
-// Everything the form's page is told about one request.
-export interface PublicFormRequest {
-  submissionId: string;
-  // The form's name, the page's heading.
+// What the page shows above a request: the form's name and branding.
+export interface PublicFormRequestHeading {
   formName: string;
   logo?: PublicFormImage | undefined;
   logoAltText?: string | undefined;
   favicon?: PublicFormImage | undefined;
+}
+
+// Everything the form's page is told about one request.
+export interface PublicFormRequest extends PublicFormRequestHeading {
+  submissionId: string;
   // The request's title: what it was submitted as.
   title: string;
   // The number of what it created, as the project shows it: "INC-42".
@@ -430,11 +433,7 @@ export interface PublicFormRequestSummary {
 }
 
 // My requests: everything the signed-in visitor can view on this form.
-export interface PublicFormMyRequests {
-  formName: string;
-  logo?: PublicFormImage | undefined;
-  logoAltText?: string | undefined;
-  favicon?: PublicFormImage | undefined;
+export interface PublicFormMyRequests extends PublicFormRequestHeading {
   signedInAs: string;
   // True when the form lets signed-in visitors see all requests, not only the ones they follow.
   showsAllRequests?: boolean | undefined;

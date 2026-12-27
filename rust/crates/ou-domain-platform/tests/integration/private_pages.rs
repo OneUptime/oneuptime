@@ -871,6 +871,78 @@ async fn a_pages_reader_opens_their_requests_on_a_form_that_asks_for_no_sign_in(
     Ok(())
 }
 
+/// A form that takes no more submissions keeps the requests it took (#20896): who is signed in
+/// finds theirs in both lists and opens them, and the status page offers no form to send.
+#[tokio::test]
+async fn a_form_turned_off_keeps_the_requests_of_who_signs_in() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let visitor = SignedInVisitor::new(&pool).await?;
+    let platform = &visitor.platform;
+    let request = visitor.follow_request("The lift is stuck", 2).await?;
+    let by_id = json!({ "access": { "submissionId": request["submissionId"] } });
+    let [(mine, of_form), (of_page, _)] = &visitor.lists;
+    let form = mine.strip_suffix("/follow-up/mine").ok_or("no form")?;
+    let state = format!("{form}/sign-in-state");
+    let on_page = format!("{of_page}/{}", visitor.form);
+    let headers = |cookie: &str| {
+        [
+            ("cookie", cookie.to_string()),
+            ("origin", "https://oneuptime.com".to_string()),
+            (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE.to_string()),
+        ]
+    };
+    let get = async |uri: &str, cookie: &str| {
+        let headers = headers(cookie);
+        let headers = headers
+            .each_ref()
+            .map(|(name, value)| (*name, value.as_str()));
+        platform.get(uri, &headers).await
+    };
+
+    sqlx::query(r#"UPDATE "Form" SET "isEnabled" = FALSE"#)
+        .execute(&pool)
+        .await?;
+    let told = get(&state, of_form).await?.json()?;
+    assert_eq!(told["signedInAs"], SignedInVisitor::EMAIL);
+    assert_eq!(told["isAcceptingSubmissions"], json!(false));
+    let told = get(&state, "").await?.json()?;
+    assert_eq!(told["requireSignIn"], json!(true));
+    assert_eq!(told["isSignedIn"], json!(false));
+    for (list, one) in visitor.lists.iter().zip([form, on_page.as_str()]) {
+        assert_eq!(
+            visitor.listed(list).await?,
+            std::slice::from_ref(&request),
+            "{}",
+            list.0
+        );
+        let closed = get(one, &list.1).await?;
+        assert_eq!(closed.status, StatusCode::NOT_FOUND, "{one}");
+        let headers = headers(&list.1);
+        let headers = headers
+            .each_ref()
+            .map(|(name, value)| (*name, value.as_str()));
+        let opened = platform
+            .post(&format!("{one}/follow-up"), &headers, &by_id)
+            .await?;
+        assert_eq!(opened.status, StatusCode::OK, "{one}: {}", opened.text()?);
+        assert_eq!(opened.json()?["title"], "The lift is stuck", "{one}");
+    }
+    let nobody = get(mine, "").await?;
+    assert_eq!(nobody.status, StatusCode::UNAUTHORIZED);
+    let shown = get(of_page, &visitor.lists[1].1).await?.json()?;
+    assert_eq!(shown["forms"], json!([]));
+    assert_eq!(shown["requests"][0]["formName"], "Report a problem");
+
+    // Without follow-ups, the lists are as empty as if there were no form.
+    sqlx::query(r#"UPDATE "Form" SET "enableFollowUps" = FALSE"#)
+        .execute(&pool)
+        .await?;
+    let closed = get(mine, of_form).await?;
+    assert_eq!(closed.status, StatusCode::NOT_FOUND);
+    assert_eq!(visitor.listed(&visitor.lists[1]).await?, [] as [Value; 0]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn requests_to_a_pages_form_are_counted_under_the_form() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

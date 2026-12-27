@@ -45,7 +45,7 @@ El enlace de una plantilla es el enlace del formulario: funciona mientras el for
 
 ### Desactivar un formulario
 
-Para dejar de aceptar envíos sin eliminar el formulario, desactiva **Acepta envíos**. El enlace muestra entonces "Este formulario no está disponible. Es posible que se haya desactivado o que el enlace esté desactualizado.", y la tarjeta **Enlace para compartir** te recuerda que el formulario está desactivado. Vuelve a activarlo y el mismo enlace funciona de nuevo. Los dominios personalizados del formulario muestran el mismo mensaje mientras está desactivado.
+Para dejar de aceptar envíos sin eliminar el formulario, desactiva **Acepta envíos**. El enlace muestra entonces "Este formulario no está disponible. Es posible que se haya desactivado o que el enlace esté desactualizado.", y la tarjeta **Enlace para compartir** te recuerda que el formulario está desactivado. Vuelve a activarlo y el mismo enlace funciona de nuevo. Los dominios personalizados del formulario muestran el mismo mensaje mientras está desactivado. Las solicitudes que ya recibió siguen abiertas para [las personas que las siguen](/docs/forms/follow-ups).
 
 ### El mensaje de agradecimiento
 

@@ -149,6 +149,33 @@ async fn a_page_is_linked_at_the_domain_node_links_it_at() -> TestResult {
     Ok(())
 }
 
+/// A form that takes no more submissions still signs people in, for the requests it took, until
+/// its follow-ups are off too.
+#[tokio::test]
+async fn a_form_signs_people_in_while_there_is_something_to_open() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let form = Uuid::new_v4().to_string();
+    let kind = PrivateResourceKind::Form;
+    store.seed_private_resource(&page(kind, &form)).await?;
+    for (takes_submissions, has_follow_ups, signs_in) in [
+        (true, true, true),
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        sqlx::query(r#"UPDATE "Form" SET "isEnabled" = $1, "enableFollowUps" = $2"#)
+            .bind(takes_submissions)
+            .bind(has_follow_ups)
+            .execute(&pool)
+            .await?;
+        let found = store.find_private_resource(kind, &form).await?;
+        let of = format!("submissions: {takes_submissions}, follow-ups: {has_follow_ups}");
+        assert_eq!(found.is_some(), signs_in, "{of}");
+    }
+    Ok(())
+}
+
 /// The server's sign-in settings are `GlobalConfig`'s, read as unset when
 /// it has no row; the first sign-up's token is the one the server was set
 /// up with (`FirstAdminSetupToken`), which no table keeps.

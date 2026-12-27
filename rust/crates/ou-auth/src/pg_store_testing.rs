@@ -958,13 +958,14 @@ impl PgIdentityStore {
             PrivateResourceKind::Form => {
                 sqlx::query(
                     r#"INSERT INTO "Form" ("_id", "projectId", "name", "shareKey", "requireSignIn",
-                       "requireSsoForLogin", "isEnabled", "ipWhitelist", "version", "createdAt",
-                       "updatedAt")
-                       VALUES ($1, $7, $2, $3, $4, $5, $6, $8, 1, now(), now())
+                       "requireSsoForLogin", "isEnabled", "enableFollowUps", "ipWhitelist",
+                       "version", "createdAt", "updatedAt")
+                       VALUES ($1, $7, $2, $3, $4, $5, $6, $6, $8, 1, now(), now())
                        ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                        "requireSignIn" = EXCLUDED."requireSignIn",
                        "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
                        "isEnabled" = EXCLUDED."isEnabled",
+                       "enableFollowUps" = EXCLUDED."enableFollowUps",
                        "ipWhitelist" = EXCLUDED."ipWhitelist""#,
                 )
                 .bind(id)

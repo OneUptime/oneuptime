@@ -29,6 +29,7 @@ import {
   getFormFollowUpReplyFields,
   PublicFormMyRequests,
   PublicFormRequest,
+  PublicFormRequestHeading,
   PublicFormRequestMessage,
   PublicFormRequestPerson,
   PublicFormRequestState,
@@ -91,8 +92,13 @@ export interface ComponentProps {
   isSignInForm: boolean;
   // Show another view: a request from My requests, or My requests again.
   onOpenView: (view: FollowUpView) => void;
-  // Back to the form itself - to send a new request.
-  onBackToForm: () => void;
+  // Told the form's name and branding, as each answer about its requests has them.
+  onHeadingLoaded: (heading: PublicFormRequestHeading) => void;
+  /*
+   * Back to the form itself - to send a new request. Left out when the form
+   * takes no more: nothing here leads to it then.
+   */
+  onBackToForm: (() => void) | undefined;
 }
 
 // A locale file's whole-sentence keys contain dots and colons of their own.
@@ -171,6 +177,7 @@ const FormFollowUpView: FunctionComponent<ComponentProps> = (
         formatWhen={formatWhen}
         describeFailure={describeFailure}
         onOpenView={props.onOpenView}
+        onHeadingLoaded={props.onHeadingLoaded}
         onBackToForm={props.onBackToForm}
       />
     );
@@ -186,6 +193,7 @@ const FormFollowUpView: FunctionComponent<ComponentProps> = (
       formatWhen={formatWhen}
       describeFailure={describeFailure}
       onOpenView={props.onOpenView}
+      onHeadingLoaded={props.onHeadingLoaded}
       onBackToForm={props.onBackToForm}
     />
   );
@@ -199,7 +207,8 @@ interface ViewProps {
     fallback: string,
   ) => FormFollowUpFailureText;
   onOpenView: (view: FollowUpView) => void;
-  onBackToForm: () => void;
+  onHeadingLoaded: (heading: PublicFormRequestHeading) => void;
+  onBackToForm: (() => void) | undefined;
 }
 
 interface FailureLinesProps {
@@ -328,6 +337,7 @@ const MyRequests: FunctionComponent<ViewProps> = (
       .then((loaded: PublicFormMyRequests) => {
         if (isCurrent) {
           setMine(loaded);
+          props.onHeadingLoaded(loaded);
         }
       })
       .catch((err: unknown) => {
@@ -353,14 +363,18 @@ const MyRequests: FunctionComponent<ViewProps> = (
           type={AlertType.DANGER}
           title={<FailureLines failure={error} />}
         />
-        <div className="mt-6 flex justify-center">
-          <Button
-            title={t("formFollowUp.backToForm")}
-            isTitleTranslated={true}
-            buttonStyle={ButtonStyleType.NORMAL}
-            onClick={props.onBackToForm}
-          />
-        </div>
+        {props.onBackToForm ? (
+          <div className="mt-6 flex justify-center">
+            <Button
+              title={t("formFollowUp.backToForm")}
+              isTitleTranslated={true}
+              buttonStyle={ButtonStyleType.NORMAL}
+              onClick={props.onBackToForm}
+            />
+          </div>
+        ) : (
+          <></>
+        )}
       </div>
     );
   }
@@ -396,14 +410,18 @@ const MyRequests: FunctionComponent<ViewProps> = (
             {t("formSignIn.signedInAs", { email: mine.signedInAs })}
           </p>
         </div>
-        <Button
-          title={t("formFollowUp.newRequest")}
-          isTitleTranslated={true}
-          buttonStyle={ButtonStyleType.PRIMARY}
-          icon={IconProp.Add}
-          dataTestId="form-new-request"
-          onClick={props.onBackToForm}
-        />
+        {props.onBackToForm ? (
+          <Button
+            title={t("formFollowUp.newRequest")}
+            isTitleTranslated={true}
+            buttonStyle={ButtonStyleType.PRIMARY}
+            icon={IconProp.Add}
+            dataTestId="form-new-request"
+            onClick={props.onBackToForm}
+          />
+        ) : (
+          <></>
+        )}
       </div>
 
       {allCount > 0 ? (
@@ -569,6 +587,7 @@ const RequestView: FunctionComponent<RequestViewProps> = (
       .then((loaded: PublicFormRequest) => {
         if (isCurrent) {
           setRequest(loaded);
+          props.onHeadingLoaded(loaded);
         }
       })
       .catch((err: unknown) => {
@@ -772,7 +791,7 @@ const RequestView: FunctionComponent<RequestViewProps> = (
       <Icon icon={IconProp.ChevronLeft} className="h-4 w-4" />
       {t("formFollowUp.allMyRequests")}
     </button>
-  ) : (
+  ) : props.onBackToForm ? (
     <button
       type="button"
       className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-500"
@@ -782,6 +801,8 @@ const RequestView: FunctionComponent<RequestViewProps> = (
       <Icon icon={IconProp.ChevronLeft} className="h-4 w-4" />
       {t("formFollowUp.backToForm")}
     </button>
+  ) : (
+    <></>
   );
 
   if (hasStopped) {
@@ -794,12 +815,16 @@ const RequestView: FunctionComponent<RequestViewProps> = (
           {t("formFollowUp.stopped")}
         </h2>
         <div className="mt-6 flex justify-center">
-          <Button
-            title={t("formFollowUp.backToForm")}
-            isTitleTranslated={true}
-            buttonStyle={ButtonStyleType.NORMAL}
-            onClick={props.onBackToForm}
-          />
+          {props.onBackToForm ? (
+            <Button
+              title={t("formFollowUp.backToForm")}
+              isTitleTranslated={true}
+              buttonStyle={ButtonStyleType.NORMAL}
+              onClick={props.onBackToForm}
+            />
+          ) : (
+            backButton
+          )}
         </div>
       </div>
     );

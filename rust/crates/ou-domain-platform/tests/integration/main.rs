@@ -35,6 +35,7 @@ mod form_links_pg;
 mod form_people_pg;
 mod form_templates_pg;
 mod form_text_is_harmless_pg;
+mod form_turned_off_pg;
 mod form_ways_in;
 mod form_workflows_pg;
 mod gemini_cli_sessions_ch;

@@ -45,7 +45,7 @@ Der Link einer Vorlage ist der Link des Formulars: Er funktioniert, solange das 
 
 ### Ein Formular ausschalten
 
-Um keine Einreichungen mehr anzunehmen, ohne das Formular zu löschen, schalten Sie **Nimmt Einreichungen an** aus. Der Link zeigt dann "Dieses Formular ist nicht verfügbar. Möglicherweise wurde es deaktiviert, oder der Link ist nicht mehr aktuell.", und die Karte **Link zum Teilen** erinnert Sie daran, dass das Formular ausgeschaltet ist. Schalten Sie es wieder ein, und derselbe Link funktioniert wieder. Die eigenen Domains des Formulars zeigen dieselbe Meldung, solange es ausgeschaltet ist.
+Um keine Einreichungen mehr anzunehmen, ohne das Formular zu löschen, schalten Sie **Nimmt Einreichungen an** aus. Der Link zeigt dann "Dieses Formular ist nicht verfügbar. Möglicherweise wurde es deaktiviert, oder der Link ist nicht mehr aktuell.", und die Karte **Link zum Teilen** erinnert Sie daran, dass das Formular ausgeschaltet ist. Schalten Sie es wieder ein, und derselbe Link funktioniert wieder. Die eigenen Domains des Formulars zeigen dieselbe Meldung, solange es ausgeschaltet ist. Die Anfragen, die es schon angenommen hat, bleiben für [die Personen, die ihnen folgen](/docs/forms/follow-ups), offen.
 
 ### Die Dankesnachricht
 

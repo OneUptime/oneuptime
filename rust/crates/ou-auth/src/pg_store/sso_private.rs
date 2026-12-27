@@ -702,7 +702,7 @@ impl PgIdentityStore {
                           "requireSsoForLogin",
                           false AS "enableMagicLinkLogin",
                           "name",
-                          NOT "isEnabled" AS "isArchived",
+                          NOT ("isEnabled" OR "enableFollowUps") AS "isArchived",
                           false AS "hasMasterPassword",
                           false AS "isLogoServed",
                           NULL::uuid AS "smtpConfigId",
