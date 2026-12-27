@@ -23,7 +23,7 @@
 //!   when a held case changes.
 
 use super::common::{
-    date_of, date_text, id_of, now, object, select, table, text_of, truthy_text_of,
+    date_of, date_text, id_of, is_another, now, object, select, table, text_of, truthy_text_of,
     SecurityDataHookDeps,
 };
 use super::security_case_feed::{create_security_case_feed_item, SecurityCaseFeedItem};
@@ -621,10 +621,6 @@ fn parse_uuid(value: Option<&str>) -> Option<Uuid> {
     value.and_then(|s| Uuid::parse_str(s.trim()).ok())
 }
 
-fn same_id(a: Option<&str>, b: Option<&str>) -> bool {
-    a.map(str::to_ascii_lowercase) == b.map(str::to_ascii_lowercase)
-}
-
 async fn resolve_user_name(service: &PgService, user_id: &str, project_id: &str) -> String {
     user_text(service, user_id, Some(project_id))
         .await
@@ -656,11 +652,6 @@ struct CaseUpdate {
     playbook_name: Option<String>,
     by_oneuptime_ai: bool,
     by_step_checks: bool,
-}
-
-/// Whether an update that names the record `new` changes the column `column` of `row`.
-fn is_another(new: Option<&str>, row: &PgRow, column: &str) -> bool {
-    !same_id(new, id_of(row, column).as_deref())
 }
 
 /// The name of a status or a priority a case had or has, as its timeline says it.
