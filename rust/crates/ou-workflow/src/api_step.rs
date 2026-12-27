@@ -2372,6 +2372,33 @@ mod tests {
             );
         }
 
+        // 7. ApiRequest Debug redacts query params, header values, and request bodies.
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert("authorization", "Bearer super-secret-tok".parse()?);
+        let req_ok = ApiRequest {
+            method: Method::POST,
+            url: Url::parse("https://api.example.com/v1/items?api_key=secret-query-123")?,
+            addresses: vec![],
+            message: Ok((hdrs, Some(Bytes::from_static(b"secret-body-456")))),
+            allow_self_signed_certificates: false,
+            ca_certificate: Some("pem".to_string()),
+        };
+        let dbg_ok = format!("{req_ok:?}");
+        assert!(dbg_ok.contains("[REDACTED]"), "{dbg_ok}");
+        assert!(!dbg_ok.contains("secret-query-123"), "{dbg_ok}");
+        assert!(!dbg_ok.contains("super-secret-tok"), "{dbg_ok}");
+        assert!(!dbg_ok.contains("secret-body-456"), "{dbg_ok}");
+
+        let req_err = ApiRequest {
+            method: Method::GET,
+            url: Url::parse("https://api.example.com/v1/items")?,
+            addresses: vec![],
+            message: Err(Failed::from("bad header".to_string())),
+            allow_self_signed_certificates: true,
+            ca_certificate: None,
+        };
+        assert!(format!("{req_err:?}").contains("bad header"));
+
         Ok(())
     }
 }

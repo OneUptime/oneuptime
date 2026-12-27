@@ -1108,4 +1108,41 @@ mod tests {
             assert_eq!(attachment["title_link"], link);
         }
     }
+
+    #[test]
+    fn resolve_teams_service_url_checks_top_level_installed_teams_and_chats_in_order() {
+        assert_eq!(resolve_teams_service_url(None, None), None);
+        let obj = |v: Value| v.as_object().cloned().unwrap_or_default();
+
+        let top = obj(json!({ "serviceUrl": " https://top.teams.example/ " }));
+        assert_eq!(
+            resolve_teams_service_url(Some(&top), None).as_deref(),
+            Some("https://top.teams.example/")
+        );
+
+        let installed = obj(json!({
+            "serviceUrl": "   ",
+            "installedTeams": {
+                "t1": { "serviceUrl": "https://t1.teams.example/" },
+                "t2": { "serviceUrl": "https://t2.teams.example/" },
+            }
+        }));
+        assert_eq!(
+            resolve_teams_service_url(Some(&installed), Some("t2")).as_deref(),
+            Some("https://t2.teams.example/")
+        );
+        assert!(resolve_teams_service_url(Some(&installed), Some("missing")).is_some());
+
+        let chats = obj(json!({
+            "installedTeams": { "t1": { "serviceUrl": "" } },
+            "availableChats": { "c1": { "serviceUrl": "https://chat.teams.example/" } }
+        }));
+        assert_eq!(
+            resolve_teams_service_url(Some(&chats), Some("t1")).as_deref(),
+            Some("https://chat.teams.example/")
+        );
+
+        let empty = obj(json!({ "availableChats": { "c1": { "serviceUrl": "  " } } }));
+        assert_eq!(resolve_teams_service_url(Some(&empty), None), None);
+    }
 }

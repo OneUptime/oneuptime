@@ -1270,6 +1270,29 @@ mod tests {
         let o_pick = run_huntress_trigger(&picked_args, &mut h2.context()).await?;
         assert_eq!(o_pick.return_values["incident-severity-id"], "sev-exact");
 
+        // Mermaid fence neutralization protects fenced diagram headers while leaving prose intact.
+        let fenced =
+            "Summary:\n```mermaid\ngraph TD\n```\n  ~~~MERMAID\nseq\n~~~\nplain mermaid word";
+        let safe = neutralize_mermaid_fence_lines(fenced);
+        assert!(
+            safe.contains(&format!("```{WORD_JOINER_STR}mermaid")),
+            "{safe}"
+        );
+        assert!(
+            safe.contains(&format!("~~~{WORD_JOINER_STR}MERMAID")),
+            "{safe}"
+        );
+        assert!(safe.ends_with("plain mermaid word"), "{safe}");
+
+        // placed_in_title binary-search truncation respects UTF-16 length even with surrogate pairs.
+        let wide = format!("🔥 {}", "🚨".repeat(400));
+        let titled = placed_in_title("Huntress: ", &wide, ")");
+        assert!(
+            utf16_len(&titled) <= HUNTRESS_MAX_INCIDENT_TITLE_LENGTH,
+            "{titled}"
+        );
+        assert!(titled.ends_with("…)"), "{titled}");
+
         Ok(())
     }
 }
