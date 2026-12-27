@@ -317,7 +317,7 @@ const TIME_DIRECTIVES = {
 function timeLayoutAsJs(layout) {
   const source = layout.replace(/%?[^%]/g, (part) => {
     if (!part.startsWith("%")) {
-      return part.replace(/[.*+?^${}()|[\]\\]/, "\\$&");
+      return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     }
 
     if (!TIME_DIRECTIVES[part]) {
