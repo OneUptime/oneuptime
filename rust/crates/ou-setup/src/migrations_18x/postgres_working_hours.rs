@@ -342,7 +342,10 @@ fn read_end(
     }
 }
 
-fn repair_stored_window(window: &Value, tz: Tz) -> StoredWindowRepair {
+/// `WeeklyWindowDays.getStoredWindowRepair`. Without a time zone the times are read in UTC, and an
+/// end that falls on the day it names in some zone stays as it is: whoever set it did so there.
+fn repair_stored_window(window: &Value, zone: Option<Tz>) -> StoredWindowRepair {
+    let tz = zone.unwrap_or(Tz::UTC);
     let empty = Map::new();
     let obj = window.as_object().unwrap_or(&empty);
     let start = read_end(obj, "startDay", "startTime", tz);
@@ -390,8 +393,7 @@ fn repair_stored_window(window: &Value, tz: Tz) -> StoredWindowRepair {
             continue;
         }
 
-        // Here a timezone is always present (readStoredHours requires a known timezone).
-        if dated_wrong {
+        if dated_wrong && (zone.is_some() || !reading.could_be_dated_in_another_zone) {
             repaired_obj.insert(
                 reading.day_key.to_string(),
                 Value::String(day_as_read.as_str().to_string()),
@@ -412,7 +414,7 @@ fn repair_stored_window(window: &Value, tz: Tz) -> StoredWindowRepair {
 
     let state = if dated_wrong {
         StoredWindowState::MovedOntoItsDays
-    } else if has_disagreeing {
+    } else if has_disagreeing && zone.is_some() {
         StoredWindowState::ToCheck
     } else if is_changed {
         StoredWindowState::DaysFilledIn
@@ -448,19 +450,26 @@ fn is_weekly_restriction_type(value: &Map<String, Value>) -> bool {
     }
 }
 
-/// Reads stored `RestrictionTimes` JSON in `timezone` (exact port of
-/// `readStoredHours`).
+/// Reads the stored hours of a rule or a criteria in their `timezone` (`readStoredHours`): none
+/// without one.
 pub(crate) fn read_stored_hours(raw: &Value, timezone: Option<&str>) -> Option<StoredHoursRead> {
+    let zone = timezone.map(str::trim).filter(|zone| !zone.is_empty())?;
+    read_weekly_windows(raw, Some(zone))
+}
+
+/// Reads the weekly windows of stored `RestrictionTimes` in the zone named `timezone`, or without
+/// one (`WeeklyWindowDays.getStoredWindowsRepair`).
+pub(crate) fn read_weekly_windows(raw: &Value, timezone: Option<&str>) -> Option<StoredHoursRead> {
     let raw_obj = raw.as_object()?;
     if raw_obj.get("_type").and_then(Value::as_str) != Some("RestrictionTimes") {
         return None;
     }
     let val_obj = raw_obj.get("value").and_then(Value::as_object)?;
-    let zone_str = timezone?.trim();
-    if zone_str.is_empty() {
-        return None;
-    }
-    let tz: Tz = zone_str.parse().ok()?;
+    let zone: Option<Tz> = match timezone {
+        Some(name) => Some(name.parse().ok()?),
+        None => None,
+    };
+    let zone_name = timezone.unwrap_or("UTC, having no time zone");
 
     if !is_weekly_restriction_type(val_obj) {
         return None;
@@ -471,8 +480,10 @@ pub(crate) fn read_stored_hours(raw: &Value, timezone: Option<&str>) -> Option<S
         Some(_) => return None,
     };
 
-    let repairs: Vec<StoredWindowRepair> =
-        weekly.iter().map(|w| repair_stored_window(w, tz)).collect();
+    let repairs: Vec<StoredWindowRepair> = weekly
+        .iter()
+        .map(|w| repair_stored_window(w, zone))
+        .collect();
     let is_changed = repairs.iter().any(|r| r.is_changed);
     let pages_otherwise = repairs
         .iter()
@@ -485,7 +496,7 @@ pub(crate) fn read_stored_hours(raw: &Value, timezone: Option<&str>) -> Option<S
             stored: None,
             pages_otherwise: false,
             repair,
-            timezone: zone_str.to_string(),
+            timezone: zone_name.to_string(),
         });
     }
 
@@ -498,7 +509,7 @@ pub(crate) fn read_stored_hours(raw: &Value, timezone: Option<&str>) -> Option<S
         stored: Some(Value::Object(next_raw)),
         pages_otherwise,
         repair,
-        timezone: zone_str.to_string(),
+        timezone: zone_name.to_string(),
     })
 }
 
