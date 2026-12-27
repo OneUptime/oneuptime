@@ -5,7 +5,7 @@
 //! `OpenStackTraceSigning.ts`, `OpenStackCapacity.ts`, `OpenStackCloudKitty.ts`,
 //! `OpenStackLinks.ts` at `9d77202ce4e`).
 
-use crate::vmware::address::{is_forbidden_vcenter_ip, normalize_certificate_fingerprint};
+use crate::vmware::address::{is_forbidden_vcenter_host, normalize_certificate_fingerprint};
 use crate::vmware::tls::VMwarePresentedCertificate;
 use base64::engine::general_purpose::URL_SAFE;
 use base64::Engine;
