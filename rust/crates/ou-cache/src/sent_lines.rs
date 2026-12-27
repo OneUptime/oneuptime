@@ -1,9 +1,8 @@
 //! Keeps the warnings and errors that a global probe or the global Runner sent with its check-in
 //! where OneUptime Health reads those of every process (Node's `FleetLogStream.keepCheckInLines`).
 
-use crate::{valkey_hash_set_with_expiry, valkey_stream_add_capped_with_expiry, CacheError};
+use crate::{CacheBackend, CacheError, CacheStructures, ValkeyCacheBackend};
 use chrono::{SecondsFormat, Utc};
-use fred::prelude::Client;
 use ou_runtime::fleet_logs::{this_process, Line, MOST_LINES, MOST_RAISED_LINES};
 use serde_json::json;
 use std::time::Duration;
@@ -13,10 +12,11 @@ const KEY_LIFE: Duration = Duration::from_secs(25 * 60 * 60);
 /// How long Valkey may take for them (`WRITE_TIMEOUT_MS`).
 const MAY_TAKE: Duration = Duration::from_secs(5);
 
-/// Keeps `lines`, all sent by one process. A server without Valkey is a single process: it holds
-/// them beside its own. What Valkey does not take is still in the log of the process that sent it.
-pub async fn keep_sent_lines(valkey: Option<&Client>, lines: Vec<Line>) {
-    let Some(valkey) = valkey else {
+/// Keeps `lines`, all sent by one process, in the server's `cache`. A server without Valkey is a
+/// single process: it holds them beside its own. What Valkey does not take is still in the log of
+/// the process that sent it.
+pub async fn keep_sent_lines(cache: Option<&dyn CacheBackend>, lines: Vec<Line>) {
+    let Some(valkey) = cache.and_then(|cache| cache.as_valkey()) else {
         for line in lines {
             this_process().hold(line);
         }
@@ -31,7 +31,7 @@ pub async fn keep_sent_lines(valkey: Option<&Client>, lines: Vec<Line>) {
     tracing::debug!("Could not keep the log lines of a check-in in Valkey: {why}");
 }
 
-async fn add(valkey: &Client, lines: &[Line]) -> Result<(), CacheError> {
+async fn add(valkey: &ValkeyCacheBackend, lines: &[Line]) -> Result<(), CacheError> {
     let Some(sender) = lines.first().and_then(|line| line.sent_by.as_ref()) else {
         return Ok(());
     };
@@ -51,20 +51,16 @@ async fn add(valkey: &Client, lines: &[Line]) -> Result<(), CacheError> {
             MOST_RAISED_LINES,
         ),
     ] {
-        valkey_stream_add_capped_with_expiry(
-            valkey,
-            &stream,
-            "line",
-            &lines,
-            most as u64,
-            KEY_LIFE,
-        )
-        .await?;
+        valkey
+            .stream_add_capped_with_expiry(&stream, "line", &lines, most as u64, KEY_LIFE)
+            .await?;
     }
     // The processes a reader can choose from, and when each last sent a line.
     let process = json!([role, sender.replica]).to_string();
     let now = Utc::now().timestamp_millis().to_string();
-    valkey_hash_set_with_expiry(valkey, "fleet-logs-replicas", &process, &now, KEY_LIFE).await
+    valkey
+        .hash_set_with_expiry("fleet-logs-replicas", &process, &now, KEY_LIFE)
+        .await
 }
 
 /// The line as a stream holds it: Node's `FleetLogRecord` without its id.

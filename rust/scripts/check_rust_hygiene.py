@@ -174,6 +174,7 @@ VALKEY_ITSELF: Dict[str, Dict[str, int]] = {
         "rust/crates/ou-app/src/workers.rs": 4,
         "rust/crates/ou-app/src/workflow.rs": 1,
         "rust/crates/ou-cache/src/lib.rs": 1,
+        "rust/crates/ou-cache/src/sent_lines.rs": 1,
         "rust/crates/ou-delivery-ledger/src/timing.rs": 1,
         "rust/crates/ou-domain-core/src/cloud_reads/oneuptime_aws_sessions.rs": 1,
         "rust/crates/ou-domain-core/src/hooks/delete_guards.rs": 1,

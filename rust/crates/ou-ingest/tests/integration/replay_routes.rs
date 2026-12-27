@@ -17,7 +17,7 @@ use fred::prelude::{Expiration, KeysInterface, LuaInterface};
 use http_body_util::{BodyExt, Full};
 use ou_billing::SubscriptionPlans;
 use ou_blob::{BlobBackendConfig, BlobStore};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheStructures, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, KeyType, MemoryIngestBuffer, TelemetryKeyPolicy};
 use ou_ingest::replay_artifacts::RecorderArtifacts;

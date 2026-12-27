@@ -16,7 +16,6 @@
 //!   `pendingWorkDueInMs`) matching `ProbePendingWorkState.toResponse`.
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use fred::prelude::Client as ValkeyClient;
 use ou_cache::{keep_sent_lines, CacheBackend, CacheStructures, LocalCacheBackend};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::{ProbePendingWork, ProbePendingWorkHints};
@@ -494,10 +493,8 @@ pub struct ProbeHeartbeatStores {
     /// Optional PostgreSQL pool (for `Probe.interfaceIpAddresses` and self-monitoring).
     pub pool: Option<PgPool>,
     /// The server's cache (for interface address cache, raised log level, pending work, the
-    /// running processes).
+    /// running processes, the fleet logs).
     pub cache: Option<Arc<dyn CacheBackend>>,
-    /// Optional Valkey client (for the fleet logs).
-    pub valkey: Option<ValkeyClient>,
     /// Ephemeral replica diagnostics store.
     pub replica_diagnostics: ProbeReplicaDiagnosticsStore,
     /// Ephemeral recent problems store.
@@ -517,19 +514,16 @@ impl std::fmt::Debug for ProbeHeartbeatStores {
         f.debug_struct("ProbeHeartbeatStores")
             .field("has_pool", &self.pool.is_some())
             .field("has_cache", &self.cache.is_some())
-            .field("has_valkey", &self.valkey.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl ProbeHeartbeatStores {
-    /// Builds production heartbeat stores backed by Postgres, the server's cache, and optional
-    /// Valkey.
+    /// Builds production heartbeat stores backed by Postgres and the server's cache.
     pub fn production(
         pool: PgPool,
         secrets: KeySecrets,
         cache: Arc<dyn CacheBackend>,
-        valkey: Option<ValkeyClient>,
         pending_work_hints: Option<ProbePendingWorkHints>,
     ) -> Self {
         Self {
@@ -537,7 +531,6 @@ impl ProbeHeartbeatStores {
             replica_diagnostics: ProbeReplicaDiagnosticsStore::new(Arc::clone(&cache)),
             recent_problems: ProbeRecentProblemsStore::new(Arc::clone(&cache)),
             cache: Some(cache),
-            valkey,
             pending_work_hints,
             self_monitoring: SelfMonitoringKeyReader::new(pool, secrets),
             local_interface_addresses: Arc::new(Mutex::new(HashMap::new())),
@@ -599,7 +592,7 @@ impl ProbeHeartbeatStores {
         // 3. The warnings and errors a global probe logged, for OneUptime Health.
         if is_global_probe {
             let lines = read_sent_lines("probe", &body[CHECK_IN_LINES_FIELD], now);
-            keep_sent_lines(self.valkey.as_ref(), lines).await;
+            keep_sent_lines(self.cache.as_deref(), lines).await;
         }
 
         // 4. Recent problems (`ProbeRecentProblemsStore`).
@@ -1197,7 +1190,6 @@ mod tests {
         if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
             if let Ok(vb) = ou_cache::ValkeyCacheBackend::connect(&url).await {
                 let v_probe = format!("test-hb-{}", Uuid::new_v4().simple());
-                stores.valkey = Some(vb.client().clone());
                 let vb: Arc<dyn CacheBackend> = Arc::new(vb);
                 stores.cache = Some(Arc::clone(&vb));
                 stores.replica_diagnostics = ProbeReplicaDiagnosticsStore::new(Arc::clone(&vb));

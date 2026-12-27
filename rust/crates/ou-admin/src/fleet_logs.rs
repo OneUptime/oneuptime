@@ -8,7 +8,7 @@ use crate::support_bundle_probes::{
     FLEET_LOG_RAISED_STREAM_PREFIX, FLEET_LOG_REPLICAS_KEY, FLEET_LOG_STREAM_PREFIX,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheStructures, ValkeyCacheBackend};
 use ou_log_redaction::scrub_secrets_from_message;
 use ou_runtime::fleet_logs::{
     FleetLogs, Line, NotKept, MOST_LINES, MOST_RAISED_LINES, MOST_WAITING,

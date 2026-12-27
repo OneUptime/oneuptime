@@ -108,10 +108,6 @@ pub fn router(
     let (secret, previous) = (config.encryption_secret, config.previous_encryption_secret);
     let postgres = datastores.postgres.clone();
     let cache = datastores.cache_backend();
-    let valkey = datastores
-        .cache
-        .as_ref()
-        .map(|valkey| valkey.client().clone());
     let key_secrets = KeySecrets::new(secret.clone(), previous.clone());
     let store = PgProbeStore::new(postgres.clone(), database.service(), secret, previous)
         .with_cache(datastores.server_cache())
@@ -121,7 +117,6 @@ pub fn router(
         postgres.clone(),
         key_secrets.clone(),
         cache,
-        valkey,
         pending_hints,
     );
     let work_store = PgProbeWorkStore::new(postgres.clone(), key_secrets)

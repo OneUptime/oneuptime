@@ -36,16 +36,20 @@ async fn a_hash_is_set_counted_on_and_expires_whole() -> TestResult {
         cache.hash_set_with_expiry(&key, "c", "é\n", MINUTE).await?;
         let counted = cache.hash_increment_with_expiry(&key, "c", 1, MINUTE);
         assert!(counted.await.is_err(), "a word is not counted on");
+        cache.hash_set_with_expiry(&key, "e", "", MINUTE).await?;
         let mut entries: Vec<_> = cache.hash_entries(&key).await?.into_iter().collect();
         entries.sort();
         let of = |field: &str, value: &str| (field.to_string(), value.to_string());
-        assert_eq!(entries, [of("a", "5"), of("b", "1"), of("c", "é\n")]);
+        assert_eq!(
+            entries,
+            [of("a", "5"), of("b", "1"), of("c", "é\n"), of("e", "")]
+        );
         assert_eq!(cache.hash_get(&key, "c").await?.as_deref(), Some("é\n"));
 
         // Its last field takes the hash with it, so something else can be kept there.
         assert_eq!(cache.hash_delete(&key, &texts(["a", "b", "d"])).await?, 2);
         assert_eq!(cache.hash_delete(&key, &[]).await?, 0);
-        assert_eq!(cache.hash_delete(&key, &texts(["c"])).await?, 1);
+        assert_eq!(cache.hash_delete(&key, &texts(["c", "e"])).await?, 2);
         assert_eq!(cache.get(&key).await?, None);
 
         // Less than a second is kept a second.
@@ -90,6 +94,7 @@ async fn a_set_holds_each_member_once() -> TestResult {
 async fn a_list_keeps_its_first_items() -> TestResult {
     for cache in each_server_cache().await? {
         let key = a_key();
+        assert!(cache.list_range(&key, 0, -1).await?.is_empty());
         for item in ["1", "2", "3", "4"] {
             cache.list_push_front_kept(&key, item, 3, MINUTE).await?;
         }
@@ -157,6 +162,31 @@ async fn what_came_first_stays_while_it_goes_on() -> TestResult {
         assert_eq!(kept, [None, Some("since 1".to_string())]);
         assert!(cache.get_many(&[]).await?.is_empty());
         cache.delete(&key).await?;
+    }
+    Ok(())
+}
+
+/// Nothing of any kind stays for longer than it was to be kept.
+#[tokio::test]
+async fn what_nobody_adds_to_any_more_expires() -> TestResult {
+    let second = Duration::from_secs(1);
+    for cache in each_server_cache().await? {
+        let [hash, set, list, stream, first] = std::array::from_fn(|_| a_key());
+        cache
+            .hash_increment_with_expiry(&hash, "a", 1, second)
+            .await?;
+        cache.set_add_with_expiry(&set, "a", second).await?;
+        cache.list_push_front_kept(&list, "a", 3, second).await?;
+        cache
+            .stream_add_capped_with_expiry(&stream, "line", &texts(["a"]), 3, second)
+            .await?;
+        cache.keep_first_with_expiry(&first, "a", second).await?;
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        assert!(cache.hash_entries(&hash).await?.is_empty());
+        assert!(cache.set_members(&set).await?.is_empty());
+        assert!(cache.list_range(&list, 0, -1).await?.is_empty());
+        assert!(cache.xrevrange(&stream, "+", "-", 9).await?.is_empty());
+        assert_eq!(cache.get(&first).await?, None);
     }
     Ok(())
 }

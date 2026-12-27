@@ -36,7 +36,7 @@ use axum::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::AuthResolver;
-use ou_cache::{keep_sent_lines, CacheBackend, ValkeyCacheBackend};
+use ou_cache::{keep_sent_lines, CacheBackend};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::AuditEmitter;
@@ -950,10 +950,7 @@ impl RunbookServerState {
             return;
         }
         let cache = self.shared_cache.clone();
-        spawn(async move {
-            let valkey = cache.as_ref().and_then(|cache| cache.as_valkey());
-            keep_sent_lines(valkey.map(ValkeyCacheBackend::client), lines).await;
-        });
+        spawn(async move { keep_sent_lines(cache.as_deref(), lines).await });
     }
 
     /// The log level a master admin raised for the global Runner, while it

@@ -14,7 +14,7 @@ use ou_admin::process_registry::{
     process_config, read_fleet, record_fatal_end_under, FatalEnd, ProcessIdentity, ProcessRegistry,
     ProcessRegistryKeys,
 };
-use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheStructures, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::copied_values::PgCopiedValues;
 use ou_db_pg::testing::fresh_pool;

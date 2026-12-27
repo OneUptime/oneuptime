@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_admin::fleet_processes::{fleet_of, summarize, FLEET_PROCESSES_KEY, SOURCE_FLEET};
 use ou_cache::{
-    is_in_namespace, AtomicCacheBackend, CacheBackend, CacheError, CacheMode, KeptSets, KeptStore,
-    ValkeyCacheBackend, ValkeyTimeouts, WholeValue, FOR_GOOD,
+    is_in_namespace, AtomicCacheBackend, CacheBackend, CacheError, CacheMode, CacheStructures,
+    KeptSets, KeptStore, ValkeyCacheBackend, ValkeyTimeouts, WholeValue, FOR_GOOD,
 };
 use ou_config::EnvSource;
 use ou_db_pg::kept_values::PgKeptValues;

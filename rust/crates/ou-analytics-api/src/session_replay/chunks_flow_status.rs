@@ -11,6 +11,7 @@ use super::body::{
 use super::*;
 use flate2::read::GzEncoder;
 use flate2::Compression;
+use ou_cache::CacheStructures;
 use ou_model_hooks::rum_application::replay_settings::{
     read_allowed_origins, read_capture_trigger, read_consent_mode, read_masking_mode, StoredTexts,
 };

@@ -13,7 +13,7 @@ use ou_admin::realtime_connections::{
     RealtimeTransport, REALTIME_CONNECTIONS_CHECK,
 };
 use ou_admin::status_health::InstallationHealthLevel;
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheStructures, ValkeyCacheBackend};
 use uuid::Uuid;
 
 use crate::support::TestResult;

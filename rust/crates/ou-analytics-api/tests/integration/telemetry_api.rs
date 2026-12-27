@@ -6109,7 +6109,7 @@ async fn ingest_status_tells_old_settings_as_the_recorders_have_them(
 async fn a4_t4_08_session_replay_ingest_status_reads_canonical_byte_and_24h_health_counters(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use ou_analytics_api::scope::SnappedWindowCache;
-    use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+    use ou_cache::{CacheBackend, CacheStructures, LocalCacheBackend, ValkeyCacheBackend};
     use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
     use std::time::Duration;
 

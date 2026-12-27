@@ -3,7 +3,7 @@
 use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheStructures, ValkeyCacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{DeadLetter, PgJobQueue};
 use ou_runtime::fleet_logs::{this_process, Line, Sender};

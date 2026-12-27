@@ -10,7 +10,7 @@ use ou_app::ingest::IncomingRequestStores;
 use ou_app::kept_keys::copied_keys_start;
 use ou_app::left_in_valkey::Approvals;
 use ou_app::valkey_copy::copied_keys_in;
-use ou_cache::{CacheBackend, CopiedKey, CopiedValue, WholeValue};
+use ou_cache::{CacheBackend, CacheStructures, CopiedKey, CopiedValue, WholeValue};
 use ou_db_pg::copied_values::COPIED_FROM_KEY;
 use ou_db_pg::node_takeover::{left_in_valkey, NODE_QUEUES_READ};
 use ou_domain_incidents::policy_runs::in_flight::cache_key;
