@@ -30,6 +30,31 @@ pub const MARKETPLACE_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How much of a body goes into a message (`MarketplaceHttp.summarize`).
 const SUMMARY_LENGTH: usize = 300;
 
+/// Service Control check errors that mean Service Control could not check right now:
+/// sending the same operation again may succeed.
+pub(crate) const GOOGLE_CLOUD_RETRYABLE_CHECK_CODES: &[&str] = &[
+    "SERVICE_STATUS_UNAVAILABLE",
+    "BILLING_STATUS_UNAVAILABLE",
+    "QUOTA_CHECK_UNAVAILABLE",
+    "NAMESPACE_LOOKUP_UNAVAILABLE",
+];
+
+/// Service Control report errors (gRPC codes) worth sending the same report again for.
+pub(crate) const GOOGLE_CLOUD_RETRYABLE_STATUS_CODES: &[&str] = &[
+    "2",
+    "4",
+    "8",
+    "10",
+    "13",
+    "14",
+    "UNKNOWN",
+    "DEADLINE_EXCEEDED",
+    "RESOURCE_EXHAUSTED",
+    "ABORTED",
+    "INTERNAL",
+    "UNAVAILABLE",
+];
+
 /// A marketplace call that did not succeed (`MarketplaceApiError`). `is_retryable`
 /// separates "ask again later" (throttling, an outage, no answer at all) from an
 /// answer that will not change. The message carries the marketplace's status and
@@ -830,7 +855,8 @@ impl GoogleCloudMarketplaceApi {
             })
     }
 
-    /// One call, signed in: its JSON answer, `{}` for none.
+    /// One call, signed in: its JSON answer, `{}` for none. On HTTP 401, evicts the
+    /// cached OAuth token and retries once with a fresh token.
     async fn call(
         &self,
         method: Method,
@@ -838,24 +864,17 @@ impl GoogleCloudMarketplaceApi {
         body: Option<&Value>,
         now: DateTime<Utc>,
     ) -> Result<Map<String, Value>, MarketplaceApiError> {
-        let access_token = self.access_token(now).await?;
-        let mut request = self
-            .http
-            .request(method.clone(), url)
-            .header("Authorization", format!("Bearer {access_token}"));
-        if let Some(body) = body {
-            request = request
-                .header("Content-Type", "application/json")
-                .body(body.to_string());
-        }
         let described = url.split('?').next().unwrap_or(url);
-        let response = send_marketplace_request(request).await.map_err(|reason| {
-            MarketplaceApiError::new(
-                format!("Google Cloud API request failed ({method} {described}): {reason}"),
-                None,
-                true,
-            )
-        })?;
+        let response = self
+            .call_once(method.clone(), url, described, body, now)
+            .await?;
+        let response = if response.status == 401 {
+            *self.token.lock() = None;
+            self.call_once(method.clone(), url, described, body, now)
+                .await?
+        } else {
+            response
+        };
         if !is_success(response.status) {
             return Err(MarketplaceApiError::new(
                 format!(
@@ -869,6 +888,33 @@ impl GoogleCloudMarketplaceApi {
             .with_body(response.body));
         }
         Ok(parse_json_object(&response.body).unwrap_or_default())
+    }
+
+    async fn call_once(
+        &self,
+        method: Method,
+        url: &str,
+        described: &str,
+        body: Option<&Value>,
+        now: DateTime<Utc>,
+    ) -> Result<MarketplaceHttpResponse, MarketplaceApiError> {
+        let access_token = self.access_token(now).await?;
+        let mut request = self
+            .http
+            .request(method.clone(), url)
+            .header("Authorization", format!("Bearer {access_token}"));
+        if let Some(body) = body {
+            request = request
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+        }
+        send_marketplace_request(request).await.map_err(|reason| {
+            MarketplaceApiError::new(
+                format!("Google Cloud API request failed ({method} {described}): {reason}"),
+                None,
+                true,
+            )
+        })
     }
 
     /// An access token for the service account, from the cache while it has more

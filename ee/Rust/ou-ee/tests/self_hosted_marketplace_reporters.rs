@@ -315,11 +315,19 @@ async fn each_aws_answer_is_the_outcome_node_made_of_it() -> TestResult {
         let outcome = aws.transport.report(&report(hour, 3)).await;
         assert_eq!(outcome.kind(), kind, "{status} {body}");
     }
-    // An expired or unknown session is dropped, and the next attempt asks STS again.
-    for expired in ["ExpiredTokenException", "UnrecognizedClientException"] {
+    // An expired session is retried (not flagged as a setup error), while an unknown session
+    // stays a setup error; both drop the cached credentials so the next attempt asks STS again.
+    for (code, expected_kind) in [
+        ("ExpiredTokenException", "retry"),
+        ("UnrecognizedClientException", "setup"),
+    ] {
         let before = aws.sts.seen().len();
-        aws.metering.answer_json(403, json!({ "__type": expired }));
-        assert_eq!(aws.transport.report(&report(hour, 3)).await.kind(), "setup");
+        aws.metering.answer_json(403, json!({ "__type": code }));
+        assert_eq!(
+            aws.transport.report(&report(hour, 3)).await.kind(),
+            expected_kind,
+            "{code}"
+        );
         aws.sts
             .answer_json(200, sts_credentials(ChronoDuration::hours(1)));
         aws.metering
@@ -328,7 +336,7 @@ async fn each_aws_answer_is_the_outcome_node_made_of_it() -> TestResult {
             aws.transport.report(&report(hour, 3)).await.kind(),
             "accepted"
         );
-        assert_eq!(aws.sts.seen().len(), before + 1, "{expired}");
+        assert_eq!(aws.sts.seen().len(), before + 1, "{code}");
     }
     // A record AWS could never take is not sent.
     let mut long_key = report(hour, 3);
@@ -889,6 +897,38 @@ async fn each_service_control_answer_is_the_outcome_node_made_of_it() -> TestRes
             )],
             "not-entitled",
             "SERVICE_NOT_ACTIVATED: cancelled",
+        ),
+        (
+            vec![(
+                200,
+                json!({ "checkErrors": [{ "code": "SERVICE_STATUS_UNAVAILABLE", "detail": "try later" }] }),
+            )],
+            "retry",
+            "SERVICE_STATUS_UNAVAILABLE: try later",
+        ),
+        (
+            vec![(
+                200,
+                json!({ "checkErrors": [{ "code": "BILLING_STATUS_UNAVAILABLE" }] }),
+            )],
+            "retry",
+            "BILLING_STATUS_UNAVAILABLE",
+        ),
+        (
+            vec![(
+                200,
+                json!({ "checkErrors": [{ "code": "QUOTA_CHECK_UNAVAILABLE" }] }),
+            )],
+            "retry",
+            "QUOTA_CHECK_UNAVAILABLE",
+        ),
+        (
+            vec![(
+                200,
+                json!({ "checkErrors": [{ "code": "NAMESPACE_LOOKUP_UNAVAILABLE" }] }),
+            )],
+            "retry",
+            "NAMESPACE_LOOKUP_UNAVAILABLE",
         ),
         (
             vec![(

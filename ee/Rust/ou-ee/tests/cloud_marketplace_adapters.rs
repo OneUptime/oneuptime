@@ -468,6 +468,57 @@ async fn each_answer_microsoft_gives_a_usage_event_is_its_outcome() -> TestResul
     assert_eq!(api.seen().len(), sent);
     assert!(adapter.keeps_one_report_per_hour());
     assert!(!format!("{adapter:?}").contains("app-secret"));
+
+    // HTTP 401 evicts the cached Entra token and retries once with a fresh token.
+    api.clear();
+    entra.clear();
+    api.answer_json(401, json!({ "message": "token revoked" }));
+    entra.answer_json(
+        200,
+        json!({ "access_token": "entra-token-fresh", "expires_in": 3600 }),
+    );
+    api.answer_json(
+        200,
+        event("Accepted", json!({ "usageEventId": "ue-after-401" })),
+    );
+    let result = adapter
+        .report_usage(&purchase(CloudMarketplaceKind::Azure), &record())
+        .await;
+    assert_eq!(
+        outcome(&result),
+        (UsageOutcome::Accepted, Some("ue-after-401"), None, false)
+    );
+    assert_eq!(entra.seen().len(), 1);
+    let retried = api.seen();
+    assert_eq!(retried.len(), 2);
+    assert_eq!(retried[0].header("authorization"), "Bearer entra-token");
+    assert_eq!(
+        retried[1].header("authorization"),
+        "Bearer entra-token-fresh"
+    );
+
+    // If the fresh token still receives HTTP 401, do not loop; return non-retryable failure.
+    api.clear();
+    entra.clear();
+    api.answer_json(401, json!({ "message": "unauthorized-1" }));
+    entra.answer_json(
+        200,
+        json!({ "access_token": "entra-token-still-bad", "expires_in": 3600 }),
+    );
+    api.answer_json(401, json!({ "message": "unauthorized-2" }));
+    let result = adapter
+        .report_usage(&purchase(CloudMarketplaceKind::Azure), &record())
+        .await;
+    assert_eq!(result.outcome, UsageOutcome::Rejected);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|err| err.contains("HTTP 401") && err.contains("unauthorized-2")),
+        "{result:?}"
+    );
+    assert_eq!(entra.seen().len(), 1);
+    assert_eq!(api.seen().len(), 2);
     Ok(())
 }
 
@@ -813,6 +864,113 @@ async fn each_answer_service_control_gives_is_its_outcome() -> TestResult {
             false
         )
     );
+
+    // Transient Service Control checkErrors and reportErrors are retried rather than dropped.
+    for code in [
+        "SERVICE_STATUS_UNAVAILABLE",
+        "BILLING_STATUS_UNAVAILABLE",
+        "QUOTA_CHECK_UNAVAILABLE",
+        "NAMESPACE_LOOKUP_UNAVAILABLE",
+    ] {
+        fake.answer_json(
+            200,
+            json!({ "checkErrors": [{ "code": code, "detail": "transient" }] }),
+        );
+        let result = adapter.report_usage(&google_purchase(), &record()).await;
+        let expected = format!("{code}: transient");
+        assert_eq!(
+            outcome(&result),
+            (UsageOutcome::Retry, None, Some(expected.as_str()), false),
+            "{code}"
+        );
+    }
+    // Mixed transient + inactive consumer check errors remain rejected & inactive.
+    fake.answer_json(
+        200,
+        json!({ "checkErrors": [
+            { "code": "SERVICE_STATUS_UNAVAILABLE" },
+            { "code": "BILLING_DISABLED" },
+        ] }),
+    );
+    let result = adapter.report_usage(&google_purchase(), &record()).await;
+    assert_eq!(
+        outcome(&result),
+        (
+            UsageOutcome::Rejected,
+            None,
+            Some("SERVICE_STATUS_UNAVAILABLE; BILLING_DISABLED"),
+            true
+        )
+    );
+    for (code_val, label) in [
+        (json!(2), "2"),
+        (json!(4), "4"),
+        (json!(8), "8"),
+        (json!(10), "10"),
+        (json!(13), "13"),
+        (json!(14), "14"),
+        (json!("UNAVAILABLE"), "UNAVAILABLE"),
+        (json!("DEADLINE_EXCEEDED"), "DEADLINE_EXCEEDED"),
+    ] {
+        fake.answer_json(200, json!({}));
+        fake.answer_json(
+            200,
+            json!({ "reportErrors": [{ "status": { "code": code_val, "message": "try again" } }] }),
+        );
+        let result = adapter.report_usage(&google_purchase(), &record()).await;
+        let expected = format!("{label}: try again");
+        assert_eq!(
+            outcome(&result),
+            (UsageOutcome::Retry, None, Some(expected.as_str()), false),
+            "{label}"
+        );
+    }
+
+    // HTTP 401 evicts the cached Google OAuth token and retries once with a fresh token.
+    fake.clear();
+    let usage = record();
+    fake.answer_json(401, json!({ "error": "expired" }));
+    fake.answer_json(
+        200,
+        json!({ "access_token": "ya29.fresh", "expires_in": 3599 }),
+    );
+    fake.answer_json(200, json!({}));
+    fake.answer_json(200, json!({}));
+    let result = adapter.report_usage(&google_purchase(), &usage).await;
+    assert_eq!(
+        outcome(&result),
+        (
+            UsageOutcome::Accepted,
+            Some(usage.report_id.to_string().as_str()),
+            None,
+            false
+        )
+    );
+    let seen = fake.seen();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0].header("authorization"), "Bearer ya29.token");
+    assert_eq!(seen[1].uri, "/token");
+    assert_eq!(seen[2].header("authorization"), "Bearer ya29.fresh");
+    assert_eq!(seen[3].header("authorization"), "Bearer ya29.fresh");
+
+    // If the fresh Google OAuth token also gets HTTP 401, do not loop; return rejected.
+    fake.clear();
+    fake.answer_json(401, json!({ "error": "bad-1" }));
+    fake.answer_json(
+        200,
+        json!({ "access_token": "ya29.still-bad", "expires_in": 3599 }),
+    );
+    fake.answer_json(401, json!({ "error": "bad-2" }));
+    let result = adapter.report_usage(&google_purchase(), &record()).await;
+    assert_eq!(result.outcome, UsageOutcome::Rejected);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|err| err.contains("HTTP 401") && err.contains("bad-2")),
+        "{result:?}"
+    );
+    assert_eq!(fake.seen().len(), 3);
     // An entitlement whose reporting ID is not known yet waits for the next read-back.
     let sent = fake.seen().len();
     let unknown = MarketplacePurchase {

@@ -12,7 +12,8 @@ use crate::marketplace::{marketplace_usage_hour, CloudMarketplaceKind};
 use crate::marketplace_api::{
     marketplace_http_client, GoogleCloudEntitlement, GoogleCloudMarketplaceApi,
     GoogleCloudServiceControlError, GoogleCloudUsageOperation, GoogleServiceAccountKey,
-    MarketplaceApiError, MARKETPLACE_HTTP_TIMEOUT,
+    MarketplaceApiError, GOOGLE_CLOUD_RETRYABLE_CHECK_CODES, GOOGLE_CLOUD_RETRYABLE_STATUS_CODES,
+    MARKETPLACE_HTTP_TIMEOUT,
 };
 use crate::server::is_billing_enabled;
 use async_trait::async_trait;
@@ -913,20 +914,28 @@ impl GoogleCloudMarketplaceAdapter {
     ) -> Result<MarketplaceUsageResult, MarketplaceApiError> {
         let refused = self.api.check_usage(operation, Utc::now()).await?;
         if !refused.is_empty() {
+            let detail = describe_google_errors(&refused);
+            if refused
+                .iter()
+                .all(|error| GOOGLE_CLOUD_RETRYABLE_CHECK_CODES.contains(&error.code.as_str()))
+            {
+                return Ok(MarketplaceUsageResult::retry(detail));
+            }
             let is_inactive = refused
                 .iter()
                 .any(|error| GOOGLE_INACTIVE_CONSUMER_CODES.contains(&error.code.as_str()));
-            return Ok(MarketplaceUsageResult::rejected(
-                describe_google_errors(&refused),
-                is_inactive,
-            ));
+            return Ok(MarketplaceUsageResult::rejected(detail, is_inactive));
         }
         let refused = self.api.report_usage(operation, Utc::now()).await?;
         if !refused.is_empty() {
-            return Ok(MarketplaceUsageResult::rejected(
-                describe_google_errors(&refused),
-                false,
-            ));
+            let detail = describe_google_errors(&refused);
+            if refused
+                .iter()
+                .all(|error| GOOGLE_CLOUD_RETRYABLE_STATUS_CODES.contains(&error.code.as_str()))
+            {
+                return Ok(MarketplaceUsageResult::retry(detail));
+            }
+            return Ok(MarketplaceUsageResult::rejected(detail, false));
         }
         Ok(MarketplaceUsageResult::accepted(Some(
             report_id.to_string(),
