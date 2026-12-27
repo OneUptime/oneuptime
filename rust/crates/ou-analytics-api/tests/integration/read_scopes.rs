@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_ai::TelemetryReadScopes;
 use ou_analytics_api::read_scope::{
     LabelledTable, PgResourceScopeStore, ReadScopes, ResourceScopeStore,
 };
@@ -20,7 +21,10 @@ use ou_analytics_api::AnalyticsApiError;
 use ou_db_ch::{StatementGenerator, QUERY_OR_GROUPS_KEY};
 use ou_db_pg::ai_tool_services::COMPANY_TOOL_PROVIDERS;
 use ou_db_pg::deleted_resource_limits::has_telemetry;
-use ou_db_pg::{HeldPermissions, OwnerTableEntry, PermissionScope, ReadAudience, UserPermission};
+use ou_db_pg::{
+    HeldPermissions, InteractionProps, OwnerTableEntry, PermissionScope, PlanType, ReadAudience,
+    UserPermission, UserTenantAccessPermission,
+};
 use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -1848,6 +1852,102 @@ async fn cloud_cost_label_grants_and_blocks_resolve_cloud_accounts() -> TestResu
     assert_eq!(
         store.lookups(),
         vec!["labelled CloudAccount", "labelled CloudAccount"]
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn telemetry_read_scope_and_filter_enforce_billing_plan_and_unpaid_lockout() -> TestResult {
+    let store = Arc::new(NamingStore::default());
+    let billed = ReadScopes::new(Arc::clone(&store) as Arc<dyn ResourceScopeStore>)
+        .with_billing_enabled(true);
+    let unbilled = ReadScopes::new(Arc::clone(&store) as Arc<dyn ResourceScopeStore>)
+        .with_billing_enabled(false);
+
+    let make_props = |plan: Option<PlanType>, unpaid: bool, is_master_admin: bool| {
+        let mut props = if is_master_admin {
+            let mut p = InteractionProps::master_admin(Some(U.to_string()));
+            p.tenant_id = Some(P.to_string());
+            p
+        } else {
+            InteractionProps::for_user(U.to_string(), Some(P))
+        };
+        props.current_plan = plan;
+        props.is_subscription_unpaid = unpaid;
+        props.user_tenant_access_permission.insert(
+            P.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props
+    };
+
+    let exception_table = table("ExceptionItemV3")?;
+    let audit_table = table("AuditLogV2")?;
+
+    // Unpaid subscription: empty TelemetryScope and refused filter_of when billing is enabled.
+    let unpaid = make_props(Some(PlanType::Enterprise), true, false);
+    assert_eq!(
+        billed.read_scope(&unpaid, "ExceptionItemV3").await?,
+        ou_ai::TelemetryScope::nothing()
+    );
+    assert!(billed.filter_of(&unpaid, exception_table).await.is_err());
+    // Same caller passes when billing is disabled.
+    assert_eq!(
+        unbilled.read_scope(&unpaid, "ExceptionItemV3").await?,
+        ou_ai::TelemetryScope::project_wide()
+    );
+
+    // Free plan: AuditLogV2 (Enterprise) and RumSessionV1 (Growth) denied; ExceptionItemV3 allowed.
+    let free = make_props(Some(PlanType::Free), false, false);
+    assert_eq!(
+        billed.read_scope(&free, "ExceptionItemV3").await?,
+        ou_ai::TelemetryScope::project_wide()
+    );
+    assert_eq!(
+        billed.read_scope(&free, "AuditLogV2").await?,
+        ou_ai::TelemetryScope::nothing()
+    );
+    assert_eq!(
+        billed.read_scope(&free, "RumSessionV1").await?,
+        ou_ai::TelemetryScope::nothing()
+    );
+    assert!(billed.filter_of(&free, audit_table).await.is_err());
+
+    // Unknown plan with tenant fails closed on plan-gated tables.
+    let unknown_plan = make_props(None, false, false);
+    assert_eq!(
+        billed.read_scope(&unknown_plan, "AuditLogV2").await?,
+        ou_ai::TelemetryScope::nothing()
+    );
+    assert!(billed.filter_of(&unknown_plan, audit_table).await.is_err());
+
+    // Growth plan satisfies RumSessionV1 but not AuditLogV2; Enterprise satisfies both.
+    let growth = make_props(Some(PlanType::Growth), false, false);
+    assert_eq!(
+        billed.read_scope(&growth, "RumSessionV1").await?,
+        ou_ai::TelemetryScope::project_wide()
+    );
+    assert_eq!(
+        billed.read_scope(&growth, "AuditLogV2").await?,
+        ou_ai::TelemetryScope::nothing()
+    );
+
+    let enterprise = make_props(Some(PlanType::Enterprise), false, false);
+    assert_eq!(
+        billed.read_scope(&enterprise, "AuditLogV2").await?,
+        ou_ai::TelemetryScope::project_wide()
+    );
+    assert!(billed.filter_of(&enterprise, audit_table).await.is_ok());
+
+    // Master admin bypasses unpaid lockout and plan gates.
+    let admin = make_props(Some(PlanType::Free), true, true);
+    assert_eq!(
+        billed.read_scope(&admin, "AuditLogV2").await?,
+        ou_ai::TelemetryScope::project_wide()
     );
 
     Ok(())

@@ -300,7 +300,8 @@ impl PgRealtimeAuthProvider {
     }
 
     /// Loads and memoizes `reader`'s analytics read scope for `model_name`, returning `Ok(None)`
-    /// when no analytics access resolver is configured. Errors are never memoized.
+    /// when no analytics access resolver is configured or billing denies access. Errors are never
+    /// memoized.
     async fn analytics_read_scope(
         &self,
         reader: &RealtimeReader,
@@ -309,6 +310,18 @@ impl PgRealtimeAuthProvider {
         let Some(access) = &self.analytics_access else {
             return Ok(None);
         };
+        let props = reader.props();
+        if let Some(table) = find_ch_table(model_name) {
+            if !self.ch_table_billing_allowed(
+                props.is_root || props.is_master_admin,
+                props.normalized_tenant_id().is_some(),
+                props.current_plan,
+                props.is_subscription_unpaid,
+                table,
+            ) {
+                return Ok(None);
+            }
+        }
         let key = format!("analytics-read-scope:{model_name}");
         if let Some(scope) = reader.get_remembered_analytics_scope(&key) {
             return Ok(Some(scope));
@@ -655,6 +668,15 @@ impl PgRealtimeAuthProvider {
                     .is_ok();
         }
         find_ch_table(model_name).is_some_and(|table| {
+            if !self.ch_table_billing_allowed(
+                false,
+                true,
+                project.current_plan,
+                project.is_subscription_unpaid,
+                table,
+            ) {
+                return false;
+            }
             let accepted = table.read_permissions();
             let wildcard = OPERATIONAL_RESOURCE_WILDCARDS
                 .iter()
@@ -664,6 +686,36 @@ impl PgRealtimeAuthProvider {
             held.find_table_wide_block(accepted).is_none()
                 && held.is_granted_any(accepted, wildcard)
         })
+    }
+
+    /// Enforces ClickHouse `TableBillingAccessControl` and unpaid-subscription lockout,
+    /// mirroring `ou_analytics_api::scope::check_table_billing_permissions` and Node's
+    /// `AnalyticsDatabase/ModelPermission.ts`.
+    fn ch_table_billing_allowed(
+        &self,
+        is_root_or_master_admin: bool,
+        has_tenant_id: bool,
+        current_plan: Option<ou_db_pg::PlanType>,
+        is_subscription_unpaid: bool,
+        table: &ou_schema_ir::ChTableDescriptor,
+    ) -> bool {
+        if !self.sources.service.rbac().is_billing_enabled || is_root_or_master_admin {
+            return true;
+        }
+        if is_subscription_unpaid && !table.allow_access_if_subscription_is_unpaid {
+            return false;
+        }
+        let Some(required) = table
+            .table_billing_access_control
+            .and_then(|bac| bac.read)
+            .and_then(ou_db_pg::PlanType::parse)
+        else {
+            return true;
+        };
+        match current_plan {
+            Some(plan) => plan.satisfies(required),
+            None => !(has_tenant_id && !ou_db_pg::PlanType::Free.satisfies(required)),
+        }
     }
 }
 
@@ -712,4 +764,315 @@ fn no_if_refused(error: DbError) -> Result<bool, AuthProviderError> {
 /// A lookup that failed: an error, never an answer.
 fn failed(error: impl std::fmt::Display) -> AuthProviderError {
     AuthProviderError(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::{HeaderMap, HeaderValue};
+    use ou_auth::store::{InMemoryIdentityStore, UserRecord};
+    use ou_base_api::InMemoryAuthResolver;
+    use ou_db_pg::{InMemoryPgExecutor, PgServiceConfig, PlanType, RbacEngine, UserPermission};
+
+    #[derive(Debug)]
+    struct ProjectWideAnalyticsAccess;
+
+    #[async_trait]
+    impl AnalyticsRealtimeAccess for ProjectWideAnalyticsAccess {
+        async fn read_scope(
+            &self,
+            _props: &InteractionProps,
+            _table_name: &str,
+        ) -> Result<AnalyticsReadScope, AuthProviderError> {
+            Ok(AnalyticsReadScope::project_wide())
+        }
+    }
+
+    async fn make_provider(
+        billing_enabled: bool,
+        project_id: &str,
+        user_id: &str,
+        is_master_admin: bool,
+        plan: Option<PlanType>,
+        unpaid: bool,
+    ) -> Result<(PgRealtimeAuthProvider, HandshakeCredentials), Box<dyn std::error::Error>> {
+        let signing_key =
+            TokenSigningKey::from_encryption_secret(Some("test-signing-key-for-ch-billing"));
+        let identities = Arc::new(InMemoryIdentityStore::new());
+        identities
+            .upsert_user(UserRecord {
+                id: user_id.to_string(),
+                email: "member@example.com".to_string(),
+                name: "Member".to_string(),
+                timezone: None,
+                clock_format: None,
+                language: None,
+                profile_pic_id: None,
+                password_hash: format!("unused-{}", Uuid::new_v4()),
+                password_salt: None,
+                is_password_generated: false,
+                is_email_verified: true,
+                is_blocked: false,
+                is_master_admin,
+                enable_two_factor_auth: false,
+                reset_password_token: None,
+                reset_password_expires_at: None,
+                magic_link_token: None,
+                magic_link_expires_at: None,
+            })
+            .await?;
+        let session = identities.create_session(user_id, true, None, None).await?;
+        let resolver = Arc::new(InMemoryAuthResolver::new(format!(
+            "unused-{}",
+            Uuid::new_v4()
+        )));
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            requires_sso: false,
+            current_plan: plan,
+            is_subscription_unpaid: unpaid,
+        });
+        resolver.set_user_tenant_permissions(
+            user_id,
+            project_id,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let service = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig {
+                rbac: RbacEngine::new().with_billing_enabled(billing_enabled),
+                ..PgServiceConfig::default()
+            },
+        ));
+        let provider = PgRealtimeAuthProvider::new(RealtimeAuthSources {
+            signing_key: signing_key.clone(),
+            identities,
+            resolver,
+            service,
+        })
+        .with_analytics_access(Arc::new(ProjectWideAnalyticsAccess));
+
+        let token = JsonWebToken::sign_user_login_token(
+            &signing_key,
+            &UserSessionClaims {
+                user_id: user_id.to_string(),
+                email: "member@example.com".to_string(),
+                name: "Member".to_string(),
+                timezone: None,
+                is_master_admin,
+                is_global_login: true,
+                session_id: session.id,
+                signed_in_at: None,
+                last_active_at: None,
+            },
+            3600,
+            None,
+        )?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::COOKIE,
+            HeaderValue::from_str(&format!("user-token={token}"))?,
+        );
+        Ok((provider, HandshakeCredentials::from_headers(&headers)))
+    }
+
+    async fn can_join_model(
+        provider: &PgRealtimeAuthProvider,
+        creds: &HandshakeCredentials,
+        project_id: &str,
+        model_name: &str,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        match provider
+            .authenticate_join(creds, project_id, Some(model_name))
+            .await?
+        {
+            HandshakeAuthResult::Allowed { can_read_model, .. } => Ok(can_read_model),
+            other => Err(format!("expected Allowed, got {other:?}").into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn clickhouse_realtime_enforces_unpaid_lockout_and_plan_gates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let project_id = Uuid::new_v4().to_string();
+        let user_id = Uuid::new_v4().to_string();
+        let identity = RealtimeReaderIdentity {
+            user_id: user_id.clone(),
+            is_master_admin: false,
+        };
+        let ids = vec!["rec-1".to_string()];
+        let owners = HashMap::from([("rec-1".to_string(), "svc-1".to_string())]);
+
+        // Unpaid subscription: denied on ExceptionItemV3 when billing is enabled.
+        let (unpaid_provider, creds) = make_provider(
+            true,
+            &project_id,
+            &user_id,
+            false,
+            Some(PlanType::Enterprise),
+            true,
+        )
+        .await?;
+        assert!(!can_join_model(&unpaid_provider, &creds, &project_id, "ExceptionItemV3").await?);
+        let reader = unpaid_provider
+            .load_reader(&identity, &project_id)
+            .await?
+            .ok_or("reader")?;
+        assert!(
+            !unpaid_provider
+                .reads_every_record(&reader, "ExceptionItemV3")
+                .await
+        );
+        assert!(unpaid_provider
+            .get_readable_ids_with_owners(&reader, "ExceptionItemV3", &ids, &owners, false)
+            .await?
+            .is_empty());
+
+        // Free plan (paid): ExceptionItemV3 allowed, Growth/Enterprise tables denied.
+        let (free_provider, creds) = make_provider(
+            true,
+            &project_id,
+            &user_id,
+            false,
+            Some(PlanType::Free),
+            false,
+        )
+        .await?;
+        assert!(can_join_model(&free_provider, &creds, &project_id, "ExceptionItemV3").await?);
+        assert!(!can_join_model(&free_provider, &creds, &project_id, "RumSessionV1").await?);
+        assert!(!can_join_model(&free_provider, &creds, &project_id, "AuditLogV2").await?);
+        let reader = free_provider
+            .load_reader(&identity, &project_id)
+            .await?
+            .ok_or("reader")?;
+        assert!(
+            free_provider
+                .reads_every_record(&reader, "ExceptionItemV3")
+                .await
+        );
+        assert!(
+            !free_provider
+                .reads_every_record(&reader, "AuditLogV2")
+                .await
+        );
+        assert!(free_provider
+            .get_readable_ids_with_owners(&reader, "AuditLogV2", &ids, &owners, false)
+            .await?
+            .is_empty());
+
+        // Unknown plan (None) with tenant: fails closed on plan-gated tables.
+        let (unknown_plan_provider, creds) =
+            make_provider(true, &project_id, &user_id, false, None, false).await?;
+        assert!(
+            can_join_model(
+                &unknown_plan_provider,
+                &creds,
+                &project_id,
+                "ExceptionItemV3"
+            )
+            .await?
+        );
+        assert!(!can_join_model(&unknown_plan_provider, &creds, &project_id, "AuditLogV2").await?);
+
+        // Growth plan: RumSessionV1 allowed, AuditLogV2 (Enterprise) denied.
+        let (growth_provider, creds) = make_provider(
+            true,
+            &project_id,
+            &user_id,
+            false,
+            Some(PlanType::Growth),
+            false,
+        )
+        .await?;
+        assert!(can_join_model(&growth_provider, &creds, &project_id, "RumSessionV1").await?);
+        assert!(!can_join_model(&growth_provider, &creds, &project_id, "AuditLogV2").await?);
+
+        // Enterprise plan (paid): AuditLogV2 allowed at join and delivery.
+        let (enterprise_provider, creds) = make_provider(
+            true,
+            &project_id,
+            &user_id,
+            false,
+            Some(PlanType::Enterprise),
+            false,
+        )
+        .await?;
+        assert!(can_join_model(&enterprise_provider, &creds, &project_id, "AuditLogV2").await?);
+        let reader = enterprise_provider
+            .load_reader(&identity, &project_id)
+            .await?
+            .ok_or("reader")?;
+        assert!(
+            enterprise_provider
+                .reads_every_record(&reader, "AuditLogV2")
+                .await
+        );
+        assert_eq!(
+            enterprise_provider
+                .get_readable_ids_with_owners(&reader, "AuditLogV2", &ids, &owners, false)
+                .await?,
+            ids
+        );
+
+        // Master admin bypasses unpaid lockout and plan gates.
+        let admin_identity = RealtimeReaderIdentity {
+            user_id: user_id.clone(),
+            is_master_admin: true,
+        };
+        let (admin_provider, admin_creds) = make_provider(
+            true,
+            &project_id,
+            &user_id,
+            true,
+            Some(PlanType::Free),
+            true,
+        )
+        .await?;
+        assert!(can_join_model(&admin_provider, &admin_creds, &project_id, "AuditLogV2").await?);
+        let admin_reader = admin_provider
+            .load_reader(&admin_identity, &project_id)
+            .await?
+            .ok_or("admin reader")?;
+        assert!(
+            admin_provider
+                .reads_every_record(&admin_reader, "AuditLogV2")
+                .await
+        );
+
+        // Billing disabled (self-hosted): unpaid flag and Free plan do not block access.
+        let (self_hosted_provider, creds) = make_provider(
+            false,
+            &project_id,
+            &user_id,
+            false,
+            Some(PlanType::Free),
+            true,
+        )
+        .await?;
+        assert!(
+            can_join_model(
+                &self_hosted_provider,
+                &creds,
+                &project_id,
+                "ExceptionItemV3"
+            )
+            .await?
+        );
+        assert!(can_join_model(&self_hosted_provider, &creds, &project_id, "AuditLogV2").await?);
+        let reader = self_hosted_provider
+            .load_reader(&identity, &project_id)
+            .await?
+            .ok_or("reader")?;
+        assert!(
+            self_hosted_provider
+                .reads_every_record(&reader, "AuditLogV2")
+                .await
+        );
+        Ok(())
+    }
 }

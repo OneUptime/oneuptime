@@ -493,11 +493,12 @@ fn build_ai_pipeline_state(
         .with_pull_request_opened(Arc::new(pull_request_listeners))
         // A citation's telemetry loaded again for someone who may read only some resources' is read
         // from those alone, as the analytics routes work them out (#14462).
-        .with_telemetry_read_scopes(Arc::new(ou_analytics_api::read_scope::ReadScopes::new(
-            Arc::new(PgResourceScopeStore::new(
+        .with_telemetry_read_scopes(Arc::new(
+            ou_analytics_api::read_scope::ReadScopes::new(Arc::new(PgResourceScopeStore::new(
                 context.datastores.postgres.clone(),
-            )),
-        )))
+            )))
+            .with_billing_enabled(crate::billing_enabled(context.env)),
+        ))
         // The code agent's production telemetry tools resolve which services a repository
         // serves with the app's repository readers and read audience (#14464).
         .with_telemetry_scope(Arc::new(
@@ -744,7 +745,8 @@ pub(crate) fn read_only_ai_tools(
         .with_telemetry_read_scopes(Arc::new(
             ou_analytics_api::read_scope::ReadScopes::new(Arc::new(PgResourceScopeStore::new(
                 postgres.clone(),
-            ))),
+            )))
+            .with_billing_enabled(crate::billing_enabled(parts.env)),
         )),
     )
 }

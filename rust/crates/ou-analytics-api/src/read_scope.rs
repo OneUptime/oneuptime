@@ -32,10 +32,10 @@ use uuid::Uuid;
 use crate::audience_scope::{left_out_of, names_cloud_accounts, CLOUD_ACCOUNT};
 use crate::caller::caller_of;
 use crate::scope::{
-    authorize_and_scope_query, check_table_level_permissions, denied_columns_for_table,
-    granting_table_permissions, may_operate_on_table, owned_through_for_table,
-    required_table_permissions, table_wildcard, CallerContext, OperationKind, OwnedThroughSpec,
-    ProjectReadScope, TelemetryReadScope, TelemetryServiceFilter,
+    authorize_and_scope_query, check_table_billing_permissions, check_table_level_permissions,
+    denied_columns_for_table, granting_table_permissions, may_operate_on_table,
+    owned_through_for_table, required_table_permissions, table_wildcard, CallerContext,
+    OperationKind, OwnedThroughSpec, ProjectReadScope, TelemetryReadScope, TelemetryServiceFilter,
 };
 use crate::AnalyticsApiError;
 
@@ -558,6 +558,7 @@ fn permissions_of(held: &HeldPermissions) -> (BTreeSet<String>, BTreeSet<String>
 pub struct ReadScopes {
     store: Arc<dyn ResourceScopeStore>,
     ai_services: LocalCacheBackend,
+    is_billing_enabled: bool,
 }
 
 impl fmt::Debug for ReadScopes {
@@ -590,6 +591,19 @@ impl ou_ai::TelemetryReadScopes for ReadScopes {
             return Err("Telemetry is held to one project's resources at a time.".to_string());
         }
         let caller = crate::caller::caller_of(props);
+        if check_table_billing_permissions(
+            self.is_billing_enabled,
+            props.is_root || props.is_master_admin,
+            caller.tenant_id.is_some(),
+            caller.current_plan,
+            caller.is_subscription_unpaid,
+            descriptor,
+            OperationKind::Read,
+        )
+        .is_err()
+        {
+            return Ok(ou_ai::TelemetryScope::nothing());
+        }
         let rows = caller
             .tenant_id
             .as_ref()
@@ -625,7 +639,15 @@ impl ReadScopes {
         Self {
             store,
             ai_services: LocalCacheBackend::new(AI_SERVICES_CACHED_PROJECTS),
+            is_billing_enabled: false,
         }
+    }
+
+    /// Enables or disables billing plan and unpaid-subscription enforcement
+    /// (`BILLING_ENABLED`) for [`ou_ai::TelemetryReadScopes::read_scope`] and [`Self::filter_of`].
+    pub fn with_billing_enabled(mut self, enabled: bool) -> Self {
+        self.is_billing_enabled = enabled;
+        self
     }
 
     /// Underlying PostgreSQL pool exposed by the backing store, if any.
@@ -642,7 +664,8 @@ impl ReadScopes {
         table: &ChTableDescriptor,
     ) -> Result<TelemetryServiceFilter, AnalyticsApiError> {
         let read = OperationKind::Read;
-        let caller = self.scope_to_table(caller_of(props), table, read).await?;
+        let mut caller = self.scope_to_table(caller_of(props), table, read).await?;
+        caller.is_billing_enabled = self.is_billing_enabled;
         let scope = authorize_and_scope_query(&caller, table, read, &mut Map::new(), &[])?;
         Ok(scope.to_service_filter(None, None))
     }
