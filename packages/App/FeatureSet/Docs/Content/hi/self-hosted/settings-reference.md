@@ -1020,6 +1020,10 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `AWS_SESSION_TOKEN` |  | a secret |  |  | npm start / helm upgrade |
 | `AWS_SHARED_CREDENTIALS_FILE` |  | text |  |  | npm start / helm upgrade |
 | `AWS_WEB_IDENTITY_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
+| `AZURE_CLIENT_ID` |  | text |  |  | npm start / helm upgrade |
+| `AZURE_CLIENT_SECRET` |  | a secret |  |  | npm start / helm upgrade |
+| `AZURE_FEDERATED_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
+| `AZURE_TENANT_ID` |  | text |  |  | npm start / helm upgrade |
 | `BACKUP_POSTGRES_BIN_DIR` |  | text |  |  | npm start / helm upgrade |
 | `CHART_FINDINGS_FILE` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_POOLER` |  | text |  |  | npm start / helm upgrade |
@@ -1028,6 +1032,7 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `HELM_RELEASE_NAME` |  | text |  |  | npm start / helm upgrade |
 | `HOME` |  | text |  |  | npm start / helm upgrade |
 | `HOSTNAME` |  | text |  |  | npm start / helm upgrade |
+| `IDENTITY_HEADER` |  | a secret |  |  | npm start / helm upgrade |
 | `JEST_WORKER_ID` |  | text |  |  | npm start / helm upgrade |
 | `K8S_CLUSTER_NAME` |  | text |  |  | npm start / helm upgrade |
 | `K8S_DEPLOYMENT_NAME` |  | text |  |  | npm start / helm upgrade |

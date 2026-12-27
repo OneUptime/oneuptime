@@ -200,9 +200,17 @@ describe("the secrets it may set", () => {
       "utf8",
     );
 
+    const normalized = setupConfig.replace(/\s+/g, " ");
+
     expect(setupConfig).toContain("pub fn is_shipped_secret_value(");
-    expect(setupConfig).toContain(
-      `value.is_empty() || value == "${SHIPPED_FALLBACK}" || value.contains("${PLACEHOLDER_MARK}")`,
+    expect(normalized).toContain(
+      `pub const SHIPPED_SECRET_FALLBACK: &str = "${SHIPPED_FALLBACK}";`,
+    );
+    expect(normalized).toContain(
+      `pub const SHIPPED_SECRET_PLACEHOLDER_MARK: &str = "${PLACEHOLDER_MARK}";`,
+    );
+    expect(normalized).toContain(
+      "value.is_empty() || value == SHIPPED_SECRET_FALLBACK || value.contains(SHIPPED_SECRET_PLACEHOLDER_MARK)",
     );
   });
 
