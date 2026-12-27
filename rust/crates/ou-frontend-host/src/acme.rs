@@ -3,9 +3,11 @@
 //! DNS providers of a DNS-01 challenge are [`crate::dns01`]'s, and what a failed order says is
 //! [`crate::acme_order_error`]'s.
 
+mod answers;
 mod crypto;
 mod storage_and_certs;
 
+pub use answers::AcmeProblemDetails;
 pub use crypto::*;
 pub use storage_and_certs::*;
 
@@ -14,15 +16,15 @@ use crate::tls::{
     compile_certified_key, normalize_hostname, parse_pem_blocks, parse_x509_der,
     AcmeChallengeStore, AcmeConfig, TlsError,
 };
+use answers::{AcmeAuthorizationResponse, AcmeDirectory, AcmeOrderResponse};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use crypto::{AcmeAccountKey, AcmeAuthorizationResponse, AcmeDirectory, AcmeOrderResponse};
+use crypto::AcmeAccountKey;
 use ou_http_kit::{
     node_tls_config, through_the_outbound_proxy, unanswered_code, unanswered_reason,
     CertificateCheck,
 };
-use serde::Serialize;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -356,7 +358,6 @@ impl AcmeOrderExecutor {
                 let problem = order.error.unwrap_or_else(|| AcmeProblemDetails {
                     problem_type: "urn:ietf:params:acme:error:orderNotReady".to_string(),
                     detail: "ACME order became invalid during finalization.".to_string(),
-                    status: Some(403),
                     subproblems: Vec::new(),
                 });
                 return Err(refused(problem, None));
@@ -628,7 +629,6 @@ impl AcmeOrderExecutor {
                             .unwrap_or_else(|| AcmeProblemDetails {
                                 problem_type: "urn:ietf:params:acme:error:unauthorized".to_string(),
                                 detail: format!("ACME challenge validation failed for {domain}."),
-                                status: Some(403),
                                 subproblems: Vec::new(),
                             });
                         return Err(refused(problem, None));

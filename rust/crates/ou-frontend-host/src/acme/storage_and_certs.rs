@@ -1,7 +1,6 @@
-//! Uploaded custom-domain certificate validation, RFC 7807 ACME problem details,
-//! and persistent ACME storage backends (`PgAcmeStorage` + `InMemoryAcmeStorage`).
+//! Uploaded custom-domain certificate validation and persistent ACME storage backends
+//! (`PgAcmeStorage` + `InMemoryAcmeStorage`).
 
-use super::*;
 use crate::tls::{
     certificate_covers_host, normalize_hostname, parse_pem_blocks, parse_x509_der, ParsedX509Info,
     TlsError,
@@ -13,7 +12,6 @@ use ou_admin::certificates::{EncryptionSecrets, ACME_ACCOUNT_KEY_RECORD_DOMAIN};
 use parking_lot::RwLock;
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
-use serde::Deserialize;
 use sqlx::PgPool;
 #[cfg(any(test, feature = "testing"))]
 use std::collections::HashMap;
@@ -194,27 +192,6 @@ fn parse_uploaded_key_der(
     Err(UploadedCertificateError {
         message: UPLOADED_KEY_UNREADABLE_MESSAGE,
     })
-}
-
-// ============================================================================
-// The ACME server's problems (RFC 7807)
-// ============================================================================
-
-/// RFC 7807 ACME problem details object returned by an ACME server or authorization challenge.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AcmeProblemDetails {
-    /// RFC 8555 error URN (e.g. `"urn:ietf:params:acme:error:caa"`).
-    #[serde(rename = "type", default)]
-    pub problem_type: String,
-    /// Human-readable CA error detail.
-    #[serde(default)]
-    pub detail: String,
-    /// HTTP status code if reported.
-    #[serde(default)]
-    pub status: Option<u16>,
-    /// Optional subproblems.
-    #[serde(default)]
-    pub subproblems: Vec<AcmeProblemDetails>,
 }
 
 // ============================================================================

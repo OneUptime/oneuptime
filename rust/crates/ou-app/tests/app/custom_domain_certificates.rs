@@ -397,7 +397,6 @@ async fn an_order_the_ca_refuses_is_kept_with_its_reason_and_cause_and_nothing_i
     ca.fail_challenges_with(Some(AcmeProblemDetails {
         problem_type: "urn:ietf:params:acme:error:caa".to_string(),
         detail: "CAA record for acme.test prevents issuance".to_string(),
-        status: Some(403),
         subproblems: Vec::new(),
     }));
     let installation = Installation::new(pool.clone(), ca.directory_url());
@@ -443,7 +442,6 @@ async fn hosts_certificate_is_ordered_as_every_other_and_its_failure_kept() -> T
         problem_type: "urn:ietf:params:acme:error:connection".to_string(),
         detail: "203.0.113.7: Fetching http://oneuptime.acme.test/: Timeout during connect"
             .to_string(),
-        status: Some(400),
         subproblems: Vec::new(),
     }));
     let failed = installation.run_job(ENSURE_PRIMARY_HOST_CERTIFICATE).await;
