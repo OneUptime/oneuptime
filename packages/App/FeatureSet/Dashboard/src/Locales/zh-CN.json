@@ -37326,6 +37326,7 @@
   "Picking a runbook…": "正在挑选运行手册…",
   "Picks Global Runner": "选择全局 Runner",
   "Picture to post with instead of the webhook's. Mattermost uses it only where integrations may override profile picture icons.": "代替 Webhook 图片发帖时使用的图片。Mattermost 只在允许集成覆盖头像图标的地方使用它。",
+  "Pictures from your device.": "来自您设备的图片。",
   "Pie Chart": "饼图",
   "Pin": "固定",
   "Pin a color to a status value. Unpinned statuses keep their own color.": "Pin a color to a status value. Unpinned statuses keep their own color.",

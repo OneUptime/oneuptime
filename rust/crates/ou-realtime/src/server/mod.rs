@@ -1062,9 +1062,9 @@ impl RealtimeServer {
     async fn broadcast_settle_effects(&self, incident_id: &str, result: &PostmortemSettleResult) {
         self.broadcast_write_back_effects(incident_id, &result.write_back)
             .await;
-        if let (Some(ref version_id), Some(ref closed)) =
-            (&result.version_id, &result.closed_session)
-        {
+        let version_id =
+            (result.version_id.as_ref()).filter(|_| !self.postmortem_store.announces_note_writes());
+        if let (Some(version_id), Some(ref closed)) = (version_id, &result.closed_session) {
             self.emit_model_event(
                 &closed.project_id,
                 "IncidentPostmortemVersion",
@@ -1606,7 +1606,8 @@ pub async fn publish_postmortem_settle_effects(
         )
         .await;
     }
-    let written = write_back.is_note_written && !store.announces_note_writes();
+    let is_told_already = store.announces_note_writes();
+    let written = write_back.is_note_written && !is_told_already;
     let closed_in = result
         .closed_session
         .as_ref()
@@ -1622,7 +1623,7 @@ pub async fn publish_postmortem_settle_effects(
             "IncidentPostmortemVersion",
             ModelEventType::Create,
             closed_in,
-            result.version_id.as_deref(),
+            result.version_id.as_deref().filter(|_| !is_told_already),
         ),
         (
             "IncidentFeed",

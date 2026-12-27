@@ -37326,6 +37326,7 @@
   "Picking a runbook…": "런북을 고르는 중…",
   "Picks Global Runner": "글로벌 Runner 선택",
   "Picture to post with instead of the webhook's. Mattermost uses it only where integrations may override profile picture icons.": "웹훅의 이미지 대신 게시할 이미지입니다. Mattermost는 연동 기능이 프로필 사진 아이콘을 재정의할 수 있는 곳에서만 이를 사용합니다.",
+  "Pictures from your device.": "기기에 있는 이미지.",
   "Pie Chart": "원형 차트",
   "Pin": "고정",
   "Pin a color to a status value. Unpinned statuses keep their own color.": "Pin a color to a status value. Unpinned statuses keep their own color.",

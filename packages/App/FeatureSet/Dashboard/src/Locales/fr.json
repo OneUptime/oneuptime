@@ -37326,6 +37326,7 @@
   "Picking a runbook…": "Choix d'un runbook…",
   "Picks Global Runner": "Choisit l'agent Runbook global",
   "Picture to post with instead of the webhook's. Mattermost uses it only where integrations may override profile picture icons.": "Image avec laquelle publier au lieu de celle du webhook. Mattermost ne l'utilise que là où les intégrations peuvent remplacer les icônes de photo de profil.",
+  "Pictures from your device.": "Des images de votre appareil.",
   "Pie Chart": "Graphique en secteurs",
   "Pin": "Épingler",
   "Pin a color to a status value. Unpinned statuses keep their own color.": "Pin a color to a status value. Unpinned statuses keep their own color.",

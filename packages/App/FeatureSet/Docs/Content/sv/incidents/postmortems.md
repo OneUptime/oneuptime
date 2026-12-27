@@ -47,9 +47,15 @@ Klicka på en länk för att följa den: ett kort under den visar vart den leder
 
 Alla som har efteranalysen öppen kan skriva i den samtidigt: varje ändring syns för de andra medan den skrivs, med skribentens markör och namn. Kortets rubrikrad visar vilka fler som har den öppen, och om dina ändringar sparas: **Sparar…** och sedan **Sparad**.
 
+### Lägg till bilder
+
+Klistra in en skärmbild där den hör hemma, eller dra dit bilder från din dator. Du kan också skriva `/` och välja **Ladda upp bild**. En bild får vara upp till 10 MB. De andra ser den några sekunder efter att den har laddats upp. Klicka på en bild för att ändra dess storlek eller ta bort den.
+
+Alla som kan läsa efteranalysen ser dess bilder: ditt team och, när efteranalysen är publicerad där, besökarna på din statussida.
+
 ### Bifoga filer
 
-Skärmbilder, rapporter och tidslinjer läggs på kortet **Publicering**, under efteranalysen: klicka på **Redigera publicering**, lägg till dem under **Bilagor för efteranalys** och klicka på **Spara ändringar**.
+Rapporter, tidslinjer och andra filer läggs på kortet **Publicering**, under efteranalysen: klicka på **Redigera publicering**, lägg till dem under **Bilagor för efteranalys** och klicka på **Spara ändringar**.
 :::
 
 Det finns ingen Spara-knapp: varje ändring sparas medan den skrivs. Incidentens anteckning för efteranalys följer med tre sekunder efter att skrivandet gör en paus, och minst var 20:e sekund medan det pågår, så att statussidan, OneUptime AI och API:et läser det som ditt team har skrivit. De första orden flyttar efteranalysens status från **Inte påbörjad** till **Utkast**: se [Så flyttas en efteranalys](#så-flyttas-en-efteranalys).

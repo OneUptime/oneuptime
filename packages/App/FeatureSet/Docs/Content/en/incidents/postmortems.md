@@ -47,9 +47,15 @@ To follow a link, click it: a card under it shows where it goes, and clicking th
 
 Everyone who has the postmortem open can write it at the same time: each edit shows for the others as it is typed, with the writer's cursor and name. The card's header shows who else has it open, and whether your edits are kept: **Saving…**, then **Saved**.
 
+### Add pictures
+
+Paste a screenshot where it belongs, or drag pictures there from your computer. You can also type `/` and choose **Upload Image**. A picture can be up to 10 MB. The others see it a few seconds after it is uploaded. Click a picture to change its size or to take it out.
+
+Everyone who can read the postmortem sees its pictures: your team and, once the postmortem is published there, the visitors of your status page.
+
 ### Attach files
 
-Screenshots, reports and timelines go on the **Publishing** card, under the postmortem: click **Edit Publishing**, add them under **Postmortem Attachments**, and click **Save Changes**.
+Reports, timelines and other files go on the **Publishing** card, under the postmortem: click **Edit Publishing**, add them under **Postmortem Attachments**, and click **Save Changes**.
 :::
 
 There is no Save button: each edit is kept as it is typed. The incident's postmortem note follows three seconds after the typing pauses, and at least every 20 seconds while it goes on, so the status page, OneUptime AI and the API read what your team wrote. The first words move the postmortem's status from **Not Started** to **Draft**: see [How a postmortem moves](#how-a-postmortem-moves).

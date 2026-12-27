@@ -47,9 +47,15 @@ Per seguire un collegamento, fateci clic sopra: una scheda sotto di esso mostra 
 
 Chiunque abbia il post-mortem aperto può scriverlo nello stesso momento: ogni modifica compare agli altri mentre viene digitata, con il cursore e il nome di chi scrive. L'intestazione della scheda mostra chi altro lo ha aperto, e se le vostre modifiche vengono conservate: **Salvataggio…**, poi **Salvato**.
 
+### Aggiungere immagini
+
+Incollate uno screenshot nel punto giusto, oppure trascinatevi le immagini dal vostro computer. Potete anche digitare `/` e scegliere **Carica immagine**. Un'immagine può pesare fino a 10 MB. Gli altri la vedono pochi secondi dopo il caricamento. Fate clic su un'immagine per cambiarne la dimensione o toglierla.
+
+Chiunque possa leggere il post-mortem ne vede le immagini: il vostro team e, una volta che il post-mortem vi è pubblicato, i visitatori della vostra pagina di stato.
+
 ### Allegare i file
 
-Screenshot, report e cronologie vanno nella scheda **Pubblicazione**, sotto il post-mortem: fate clic su **Modifica pubblicazione**, aggiungeteli in **Allegati del postmortem** e fate clic su **Salva modifiche**.
+Report, cronologie e altri file vanno nella scheda **Pubblicazione**, sotto il post-mortem: fate clic su **Modifica pubblicazione**, aggiungeteli in **Allegati del postmortem** e fate clic su **Salva modifiche**.
 :::
 
 Non c'è un pulsante Salva: ogni modifica viene conservata mentre viene digitata. La nota del post-mortem dell'incidente segue tre secondi dopo una pausa nella digitazione, e almeno ogni 20 secondi mentre si continua a scrivere, così la pagina di stato, OneUptime AI e l'API leggono ciò che il vostro team ha scritto. Le prime parole spostano lo stato del post-mortem da **Non iniziato** a **Bozza**: vedere [Come avanza un post-mortem](#come-avanza-un-post-mortem).

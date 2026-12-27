@@ -47,9 +47,15 @@ Klikk på en lenke for å følge den: et kort under den viser hvor den fører, o
 
 Alle som har etteranalysen åpen, kan skrive den samtidig: hver endring vises for de andre mens den skrives, med markøren og navnet til den som skriver. Kortets overskrift viser hvem andre som har den åpen, og om endringene dine er tatt vare på: **Lagrer…**, deretter **Lagret**.
 
+### Legg til bilder
+
+Lim inn et skjermbilde der det hører hjemme, eller dra bilder dit fra datamaskinen din. Du kan også skrive `/` og velge **Last opp bilde**. Et bilde kan være på opptil 10 MB. De andre ser det noen sekunder etter at det er lastet opp. Klikk på et bilde for å endre størrelsen eller fjerne det.
+
+Alle som kan lese etteranalysen, ser bildene i den: teamet ditt og, når etteranalysen er publisert der, de besøkende på statussiden din.
+
 ### Legg ved filer
 
-Skjermbilder, rapporter og tidslinjer hører hjemme på kortet **Publisering**, under etteranalysen: klikk på **Rediger publisering**, legg dem til under **Vedlegg til etteranalyse**, og klikk på **Lagre endringer**.
+Rapporter, tidslinjer og andre filer hører hjemme på kortet **Publisering**, under etteranalysen: klikk på **Rediger publisering**, legg dem til under **Vedlegg til etteranalyse**, og klikk på **Lagre endringer**.
 :::
 
 Det finnes ingen Lagre-knapp: hver endring tas vare på mens den skrives. Hendelsens etteranalysenotat oppdateres tre sekunder etter at skrivingen stopper opp, og minst hvert 20. sekund mens den pågår, slik at statussiden, OneUptime AI og API-et leser det teamet ditt skrev. De første ordene flytter etteranalysens status fra **Ikke startet** til **Utkast**: se [Slik flytter en etteranalyse seg](#slik-flytter-en-etteranalyse-seg).

@@ -1,10 +1,8 @@
 import Icon from "../Icon/Icon";
-import FieldError, { getFieldErrorClassName } from "../Forms/Fields/FieldError";
-import ErrorSentence from "../ErrorMessage/ErrorSentence";
+import FieldError from "../Forms/Fields/FieldError";
 import KeyboardKey, { KeyboardKeyUtil } from "../KeyboardShortcut/KeyboardKey";
 import IconProp from "../../../Types/Icon/IconProp";
 import TinyFormDocumentation from "../TinyFormDocumentation/TinyFormDocumentation";
-import { FILE_URL } from "../../Config";
 import API from "../../Utils/API/API";
 import useTranslateValue from "../../Utils/Translation";
 import useTranslator from "../../Utils/UseTranslator";
@@ -13,14 +11,10 @@ import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
 import { translationKey, Translator } from "../../Utils/TranslateTemplate";
 import {
   FailedImageUpload,
-  getImagesRefusedMessage,
   getOffsetAfterRemoval,
   getUploadPlaceholder,
-  IMAGE_NOT_UPLOADED_SENTENCE,
   IMAGE_UPLOADING_SENTENCE,
   ImagesChoice,
-  MARKDOWN_EDITOR_IMAGE_NOT_UPLOADED_TEST_ID,
-  MARKDOWN_EDITOR_IMAGES_REFUSED_TEST_ID,
   MarkdownImagesLeftOut,
   nothingLeftOut,
   removeUploadPlaceholder,
@@ -28,13 +22,14 @@ import {
   sortImagesGiven,
   TextWithoutPlaceholder,
 } from "./MarkdownImageUploads";
+import MarkdownImagesLeftOutLines from "./MarkdownImagesLeftOutLines";
+import {
+  getMediaFileName,
+  isImageFile,
+  MediaKind,
+  uploadMedia,
+} from "./MarkdownMediaUpload";
 import { formatReaderFigure } from "../../../Types/DateLanguage";
-import type { AxiosProgressEvent } from "axios";
-import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
-import CommonURL from "../../../Types/API/URL";
-import HTTPResponse from "../../../Types/API/HTTPResponse";
-import MimeType from "../../../Types/File/MimeType";
-import FileModel from "../../../Models/DatabaseModels/File";
 import DOMPurify from "dompurify";
 import { htmlToMarkdown, markdownToHtml } from "./MarkdownConverters";
 import {
@@ -71,8 +66,6 @@ import {
   MARKDOWN_VIDEO_SRC_ATTR,
   VIDEO_ACCEPT_ATTRIBUTE,
   isSupportedVideoFile,
-  resolveVideoMimeType,
-  withMarkdownVideoFragment,
 } from "../../../Utils/Markdown/MarkdownVideo";
 import { withoutTrailingRun } from "../../../Utils/TrailingRuns";
 import {
@@ -215,41 +208,10 @@ const isEmptyRect: (rect: DOMRect | null | undefined) => boolean = (
   return !rect || (rect.width === 0 && rect.height === 0);
 };
 
-const IMAGE_MIME_BY_EXTENSION: { [key: string]: MimeType } = {
-  png: MimeType.png,
-  jpg: MimeType.jpg,
-  jpeg: MimeType.jpeg,
-  svg: MimeType.svg,
-  gif: MimeType.gif,
-  webp: MimeType.webp,
-};
-
-const resolveImageMimeType: (file: File) => MimeType = (
-  file: File,
-): MimeType => {
-  const direct: string | undefined = file.type || undefined;
-  if (direct && Object.values(MimeType).includes(direct as MimeType)) {
-    return direct as MimeType;
-  }
-  const ext: string | undefined = file.name.split(".").pop()?.toLowerCase();
-  if (ext && IMAGE_MIME_BY_EXTENSION[ext]) {
-    return IMAGE_MIME_BY_EXTENSION[ext] as MimeType;
-  }
-  return MimeType.png;
-};
-
-const isImageFile: (file: File) => boolean = (file: File): boolean => {
-  if (file.type && file.type.startsWith("image/")) {
-    return true;
-  }
-  const ext: string | undefined = file.name.split(".").pop()?.toLowerCase();
-  return Boolean(ext && IMAGE_MIME_BY_EXTENSION[ext]);
-};
-
 interface ActiveMediaUpload {
   id: string;
   fileName: string;
-  kind: "image" | "video";
+  kind: MediaKind;
   progress: number;
 }
 
@@ -1329,15 +1291,10 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
 
   const uploadAndInsertMedia: (
     file: File,
-    kind: "image" | "video",
-  ) => Promise<void> = async (
-    file: File,
-    kind: "image" | "video",
-  ): Promise<void> => {
+    kind: MediaKind,
+  ) => Promise<void> = async (file: File, kind: MediaKind): Promise<void> => {
     const isVideo: boolean = kind === "video";
-    const filename: string =
-      file.name ||
-      (isVideo ? `video-${Date.now()}.mp4` : `image-${Date.now()}.png`);
+    const filename: string = getMediaFileName(file, kind);
     const token: string = `${Date.now().toString(16)}-${Math.random()
       .toString(16)
       .slice(2)}`;
@@ -1362,71 +1319,22 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     );
 
     try {
-      const fileModel: FileModel = new FileModel();
-      fileModel.name = filename;
-      const arrayBuffer: ArrayBuffer = await file.arrayBuffer();
-      fileModel.file = Buffer.from(new Uint8Array(arrayBuffer));
-      /*
-       * Every upload starts private (the server decides it, FileService).
-       * An inline image or video becomes public only when the record it is in
-       * (a public note, an announcement, a published post-mortem) is shown to
-       * everyone - see InlineImageAccessTokenSync.
-       */
-      fileModel.fileType = isVideo
-        ? resolveVideoMimeType(file) || MimeType.mp4
-        : resolveImageMimeType(file);
-
-      const result: HTTPResponse<FileModel> = (await ModelAPI.create<FileModel>(
-        {
-          model: fileModel,
-          modelType: FileModel,
-          requestOptions: {
-            overrideRequestUrl: CommonURL.fromURL(FILE_URL),
-            apiRequestOptions: {
-              onUploadProgress: (progressEvent: AxiosProgressEvent): void => {
-                if (!progressEvent.total || progressEvent.total <= 0) {
-                  return;
-                }
-                const percent: number = Math.min(
-                  99,
-                  Math.max(
-                    0,
-                    Math.round(
-                      (progressEvent.loaded * 100) / progressEvent.total,
-                    ),
-                  ),
-                );
-                setActiveUploads(
-                  (
-                    current: Array<ActiveMediaUpload>,
-                  ): Array<ActiveMediaUpload> => {
-                    return current.map((item: ActiveMediaUpload) => {
-                      return item.id === placeholderUrl
-                        ? { ...item, progress: percent }
-                        : item;
-                    });
-                  },
-                );
-              },
+      const mediaUrl: string = await uploadMedia({
+        file: file,
+        fileName: filename,
+        kind: kind,
+        onProgress: (percent: number): void => {
+          setActiveUploads(
+            (current: Array<ActiveMediaUpload>): Array<ActiveMediaUpload> => {
+              return current.map((item: ActiveMediaUpload) => {
+                return item.id === placeholderUrl
+                  ? { ...item, progress: percent }
+                  : item;
+              });
             },
-          },
+          );
         },
-      )) as HTTPResponse<FileModel>;
-
-      const saved: FileModel | undefined = result.data as FileModel | undefined;
-      const accessToken: string | undefined = saved?.imageAccessToken;
-      if (!accessToken) {
-        throw new Error(
-          "Upload succeeded but no access token was returned for this file.",
-        );
-      }
-
-      const fileUrl: string = CommonURL.fromURL(FILE_URL)
-        .addRoute("/image/access-token/" + accessToken)
-        .toString();
-      const mediaUrl: string = isVideo
-        ? withMarkdownVideoFragment(fileUrl)
-        : fileUrl;
+      });
       replacePlaceholderInText(placeholderUrl, `![${filename}](${mediaUrl})`);
     } catch (err) {
       removePlaceholderFromText(placeholderUrl);
@@ -3004,14 +2912,6 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       ? translationKey("Switch to markdown source")
       : translationKey("Switch to visual editor");
   const modeToggleTitle: string = tx(modeToggleAction);
-  /*
-   * The files the last paste, drop or pick refused, in the reader's words:
-   * worded as the editor is drawn, so it follows a change of language.
-   */
-  const imagesRefusedMessage: string = getImagesRefusedMessage(
-    translator,
-    imagesLeftOut.refused,
-  );
 
   /*
    * How much of the toolbar is on its line (MarkdownToolbarLayout). Starts
@@ -3972,37 +3872,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
         </div>
       ) : null}
 
-      {/*
-       * What the last paste, drop or pick of images left out, and why, under
-       * the editor as the file picker says it under its zone (#10974): the
-       * files refused in the picker's own sentences, then each upload that
-       * failed. Said at once to a screen reader, in the reader's language,
-       * and never written into the text.
-       */}
-      {imagesRefusedMessage ? (
-        <FieldError
-          message={imagesRefusedMessage}
-          dataTestId={MARKDOWN_EDITOR_IMAGES_REFUSED_TEST_ID}
-        />
-      ) : null}
-      {imagesLeftOut.failed.map(
-        (failure: FailedImageUpload, index: number): ReactElement => {
-          return (
-            <p
-              key={`${index}-${failure.fileName}`}
-              role="alert"
-              data-testid={MARKDOWN_EDITOR_IMAGE_NOT_UPLOADED_TEST_ID}
-              className={getFieldErrorClassName()}
-            >
-              <ErrorSentence
-                template={IMAGE_NOT_UPLOADED_SENTENCE}
-                values={{ fileName: failure.fileName }}
-                error={failure.error}
-              />
-            </p>
-          );
-        },
-      )}
+      {/* What the last paste, drop or pick of images left out, and why. */}
+      <MarkdownImagesLeftOutLines leftOut={imagesLeftOut} />
 
       {/* Error Message */}
       {props.error && <FieldError id={errorId} message={props.error} />}

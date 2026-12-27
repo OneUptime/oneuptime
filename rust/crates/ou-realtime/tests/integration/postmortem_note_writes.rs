@@ -13,8 +13,9 @@ use base64::Engine as _;
 use chrono::Utc;
 use futures::StreamExt as _;
 use ou_db_pg::{
-    DbError, HookContext, ModelHooks, OnUpdate, PgHookRegistry, PgService, PgServiceConfig,
-    RecordingAuditEmitter, SqlxPgExecutor, UpdateBy, WriteSource,
+    find_table, DbError, HookContext, InteractionProps, ModelHooks, OnUpdate, PgHookRegistry,
+    PgRow, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor, UpdateBy,
+    WriteSource,
 };
 use ou_realtime::*;
 use ou_testkit::TestPgDatabase;
@@ -127,6 +128,50 @@ impl Incident {
         .bind(&self.id)
         .fetch_one(&self.pool)
         .await
+    }
+
+    /// The postmortem as it is, opened to write it.
+    async fn open(&self, store: &PgPostmortemDocumentStore) -> Result<Doc, Failure> {
+        let (state, _) = store.open_document(&self.project, &self.id, &[]).await?;
+        let document = Doc::new();
+        let state = Update::decode_v1(&STANDARD.decode(state)?)?;
+        document.transact_mut().apply_update(state)?;
+        Ok(document)
+    }
+
+    /// An uploaded picture, private as every upload is: its row, and how a text shows it.
+    async fn upload(&self, name: &str) -> Result<(Uuid, String), sqlx::Error> {
+        let (id, token) = (Uuid::new_v4(), Uuid::new_v4().simple().to_string());
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "version", "projectId", "file", "name", "fileType",
+                "slug", "isPublic", "imageAccessToken")
+               VALUES ($1, 1, $2::uuid, '\x89504e47'::bytea, $3, 'image/png', $4, false, $4)"#,
+        )
+        .bind(id)
+        .bind(&self.project)
+        .bind(name)
+        .bind(&token)
+        .execute(&self.pool)
+        .await?;
+        let address = format!("https://oneuptime.example.com/file/image/access-token/{token}");
+        Ok((id, format!("![{name}]({address}#width=420)")))
+    }
+
+    /// Whom the uploaded `picture` opens to, but for its uploader: the readers of these records,
+    /// while they show it, and whether everyone.
+    async fn opens_to(&self, picture: Uuid) -> Result<(Vec<(String, Uuid)>, bool), sqlx::Error> {
+        let shown = sqlx::query_as(
+            r#"SELECT "recordTableName"::text, "recordId" FROM "ShownImage"
+               WHERE "fileId" = $1 ORDER BY "recordTableName""#,
+        )
+        .bind(picture)
+        .fetch_all(&self.pool)
+        .await?;
+        let is_public = sqlx::query_scalar(r#"SELECT "isPublic" FROM "File" WHERE "_id" = $1"#)
+            .bind(picture)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok((shown, is_public))
     }
 
     /// The author writes `markdown` in `document`.
@@ -276,11 +321,7 @@ async fn edits_whose_write_back_is_refused_are_written_by_a_later_one() -> TestR
     let bus = RealtimeBus::in_memory();
     let service = service(&incident.pool, &bus, &hooks, &Arc::default())?;
     let store = PgPostmortemDocumentStore::new(incident.pool.clone()).with_pg_service(service);
-    let opened = store.open_document(&incident.project, &incident.id, &[]);
-    let (state, _) = opened.await?;
-    let document = Doc::new();
-    let state = Update::decode_v1(&STANDARD.decode(state)?)?;
-    document.transact_mut().apply_update(state)?;
+    let document = incident.open(&store).await?;
     let written = "Disk full.\n\nCleared the logs.";
     incident.edit(&store, &document, written).await?;
 
@@ -429,5 +470,79 @@ async fn what_the_workers_settle_is_told_as_what_a_server_settles() -> TestResul
         assert_eq!(told[0].user_id.as_ref(), Some(&incident.author));
         assert!(told[0].feed_markdown.contains("Postmortem Note updated"));
     }
+    Ok(())
+}
+
+/// A picture in a postmortem opens for whoever may read the postmortem, and nobody else: once it
+/// is written back, for those who may read the incident, and for everyone only while the
+/// postmortem is on the status page. The version a session leaves opens its pictures to those who
+/// may read it, also once the postmortem has lost them.
+#[tokio::test]
+async fn a_picture_opens_for_whoever_may_read_the_postmortem_it_is_in() -> TestResult {
+    let Some(incident) = Incident::create().await? else {
+        return Ok(());
+    };
+    let bus = RealtimeBus::in_memory();
+    let service = service(&incident.pool, &bus, &Arc::default(), &Arc::default())?;
+    let store =
+        PgPostmortemDocumentStore::new(incident.pool.clone()).with_pg_service(service.clone());
+    let document = incident.open(&store).await?;
+    let incident_id = Uuid::parse_str(&incident.id)?;
+    let by_incident = vec![("Incident".to_string(), incident_id)];
+
+    let (graph, shows_graph) = incident.upload("graph.png").await?;
+    let written = format!("Disk full.\n\n{shows_graph}");
+    incident.edit(&store, &document, &written).await?;
+    // Not in the note yet: its uploader's alone.
+    assert_eq!(incident.opens_to(graph).await?, (Vec::new(), false));
+    store.write_back(&incident.id).await?;
+    assert_eq!(incident.note().await?.0.as_ref(), Some(&written));
+    let is_open = (by_incident.clone(), false);
+    assert_eq!(incident.opens_to(graph).await?, is_open);
+
+    let incidents = find_table("Incident").ok_or("no incidents")?;
+    for (is_visible, is_shown, is_private, is_public) in [
+        (true, false, false, false),
+        (false, true, false, false),
+        (true, true, true, false),
+        (true, true, false, true),
+        (true, false, false, false),
+        (true, true, false, true),
+    ] {
+        let publishing = PgRow::from_iter([
+            ("isVisibleOnStatusPage".to_string(), json!(is_visible)),
+            ("showPostmortemOnStatusPage".to_string(), json!(is_shown)),
+            ("isPrivate".to_string(), json!(is_private)),
+        ]);
+        let case = format!("{publishing:?}");
+        let props = InteractionProps::root();
+        service
+            .update_one_by_id(incidents, incident_id, publishing, None, &props)
+            .await?;
+        let is_open = (by_incident.clone(), is_public);
+        assert_eq!(incident.opens_to(graph).await?, is_open, "{case}");
+    }
+
+    // Published, another picture in its place: that one is opened, and the first is private again.
+    let (table, shows_table) = incident.upload("table.png").await?;
+    let written = format!("Disk full.\n\n{shows_table}");
+    incident.edit(&store, &document, &written).await?;
+    let idle_before = Utc::now() + chrono::Duration::seconds(60);
+    let settled = store.settle(&incident.id, idle_before).await?;
+    assert_eq!(incident.opens_to(graph).await?, (by_incident, false));
+    let version = settled.version_id.ok_or("no version was kept")?;
+    let by_both = vec![
+        ("Incident".to_string(), incident_id),
+        (
+            "IncidentPostmortemVersion".to_string(),
+            Uuid::parse_str(&version)?,
+        ),
+    ];
+    assert_eq!(incident.opens_to(table).await?, (by_both.clone(), true));
+
+    // Taken out of the postmortem, it stays in the version, for those who may read that.
+    incident.edit(&store, &document, "Disk full.").await?;
+    store.write_back(&incident.id).await?;
+    assert_eq!(incident.opens_to(table).await?, (by_both, false));
     Ok(())
 }

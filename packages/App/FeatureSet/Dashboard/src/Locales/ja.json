@@ -37326,6 +37326,7 @@
   "Picking a runbook…": "Runbook を選択しています…",
   "Picks Global Runner": "グローバル Runner を選択",
   "Picture to post with instead of the webhook's. Mattermost uses it only where integrations may override profile picture icons.": "Webhook の画像の代わりに投稿に使う画像。Mattermost は、連携機能によるプロフィール画像アイコンの上書きが許可されている場所でのみこれを使います。",
+  "Pictures from your device.": "お使いのデバイスの画像。",
   "Pie Chart": "円グラフ",
   "Pin": "固定",
   "Pin a color to a status value. Unpinned statuses keep their own color.": "ステータスの値に色を固定します。固定していないステータスは固有の色のままです。",

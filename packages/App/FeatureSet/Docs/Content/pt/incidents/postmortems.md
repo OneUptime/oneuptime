@@ -47,9 +47,15 @@ Para seguir um link, clique nele: um cartão abaixo dele mostra para onde ele le
 
 Todos que estão com o post-mortem aberto podem escrevê-lo ao mesmo tempo: cada edição aparece para os outros enquanto é digitada, com o cursor e o nome de quem escreve. O cabeçalho do cartão mostra quem mais está com ele aberto, e se as suas edições foram guardadas: **Salvando…** e depois **Salvo**.
 
+### Adicionar imagens
+
+Cole uma captura de tela no lugar dela ou arraste imagens do seu computador até lá. Você também pode digitar `/` e escolher **Enviar imagem**. Uma imagem pode ter até 10 MB. Os outros a veem alguns segundos depois do envio. Clique em uma imagem para mudar o tamanho dela ou retirá-la.
+
+Todos que podem ler o post-mortem veem as imagens dele: a sua equipe e, quando o post-mortem está publicado lá, os visitantes da sua página de status.
+
 ### Anexar arquivos
 
-Capturas de tela, relatórios e linhas do tempo vão no cartão **Publicação**, abaixo do post-mortem: clique em **Editar publicação**, adicione-os em **Anexos da análise pós-incidente** e clique em **Salvar alterações**.
+Relatórios, linhas do tempo e outros arquivos vão no cartão **Publicação**, abaixo do post-mortem: clique em **Editar publicação**, adicione-os em **Anexos da análise pós-incidente** e clique em **Salvar alterações**.
 :::
 
 Não há botão de salvar: cada edição é guardada enquanto é digitada. A nota de post-mortem do incidente acompanha o texto três segundos depois que a digitação para, e pelo menos a cada 20 segundos enquanto ela continua, para que a página de status, o OneUptime AI e a API leiam o que a sua equipe escreveu. As primeiras palavras movem o status do post-mortem de **Não iniciado** para **Rascunho**: veja [Como um post-mortem avança](#como-um-post-mortem-avança).

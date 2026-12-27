@@ -374,8 +374,8 @@ pub trait PostmortemDocumentStore: Send + Sync + std::fmt::Debug {
     }
 
     /// Whether the pages are told of the incident's update when a write-back writes its note, as
-    /// they are of any update of it: the incident's hooks tell them. A store that writes without
-    /// them leaves that to whoever wrote back.
+    /// they are of any update of it, and of the version a closed session leaves: the service it
+    /// writes through tells them. A store that writes without one leaves that to whoever settled.
     fn announces_note_writes(&self) -> bool {
         false
     }

@@ -47,9 +47,15 @@ Klik på et link for at følge det: et kort under det viser, hvor det fører hen
 
 Alle, der har postmortem åben, kan skrive den på samme tid: hver ændring vises for de andre, mens den skrives, med skribentens markør og navn. Kortets hoved viser, hvem der ellers har den åben, og om dine ændringer er gemt: **Gemmer…** og derefter **Gemt**.
 
+### Tilføj billeder
+
+Indsæt et skærmbillede dér, hvor det hører til, eller træk billeder dertil fra din computer. Du kan også skrive `/` og vælge **Upload billede**. Et billede må fylde op til 10 MB. De andre ser det få sekunder efter, at det er uploadet. Klik på et billede for at ændre dets størrelse eller fjerne det.
+
+Alle, der kan læse postmortemet, ser dets billeder: dit team og, når postmortemet er offentliggjort dér, de besøgende på din statusside.
+
 ### Vedhæft filer
 
-Skærmbilleder, rapporter og tidslinjer hører til på kortet **Offentliggørelse** under postmortem: klik på **Rediger offentliggørelse**, tilføj dem under **Postmortem-vedhæftninger**, og klik på **Gem ændringer**.
+Rapporter, tidslinjer og andre filer hører til på kortet **Offentliggørelse** under postmortem: klik på **Rediger offentliggørelse**, tilføj dem under **Postmortem-vedhæftninger**, og klik på **Gem ændringer**.
 :::
 
 Der er ingen Gem-knap: hver ændring gemmes, mens den skrives. Hændelsens postmortem-note følger med tre sekunder efter, at skrivningen holder pause, og mindst hvert 20. sekund, mens den fortsætter, så statussiden, OneUptime AI og API'et læser det, dit team skrev. De første ord flytter postmortemmens status fra **Ikke startet** til **Kladde**: se [Sådan flytter en postmortem sig](#sådan-flytter-en-postmortem-sig).
