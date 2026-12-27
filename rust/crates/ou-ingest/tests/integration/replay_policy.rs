@@ -16,10 +16,10 @@ use ou_ingest::replay_artifacts::{
 };
 use ou_ingest::replay_liveness::{with_jitter, LAST_SEEN_THROTTLE_SECONDS};
 use ou_ingest::replay_policy::{
-    application_retention_in_days, frustration_signals_config, is_origin_allowed, is_sampled,
-    new_application_view, normalize_frustration_settings, policy_of, read_nullable_number,
-    read_number, read_page_rules, PolicyReadError, ProjectReplay, RumApplicationRow,
-    SessionReplayGate, SessionReplayPolicyRefusal, SessionReplayPolicySource,
+    frustration_signals_config, is_origin_allowed, is_sampled, new_application_view,
+    normalize_frustration_settings, policy_of, read_nullable_number, read_number, read_page_rules,
+    PolicyReadError, ProjectReplay, RumApplicationRow, SessionReplayGate,
+    SessionReplayPolicyRefusal, SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_usable_user_ref,
@@ -108,14 +108,6 @@ fn page_rules_and_property_keys_are_read_as_node_reads_them() -> TestResult {
             text(&case, "mode")?,
             "{}",
             case["input"]
-        );
-    }
-    for case in cases("retention")? {
-        let requested = number_of(&case["input"])?;
-        assert_eq!(
-            json!(application_retention_in_days(requested)),
-            case["days"],
-            "{requested}"
         );
     }
     Ok(())

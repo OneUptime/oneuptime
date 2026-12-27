@@ -24,6 +24,7 @@ use ou_model_hooks::rum_application::replay_settings::{
     read_allowed_origins, read_capture_trigger, read_consent_mode, read_masking_mode, StoredTexts,
 };
 use ou_telemetry::cache_generations::CacheGenerations;
+use ou_telemetry::replay_retention::session_replay_retention_in_days;
 use ou_telemetry::ttl_cache::{CacheClock, TtlCache};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -43,10 +44,6 @@ pub const POLICY_CACHE_TTL: Duration = Duration::from_secs(60);
 pub const MAX_POLICY_CACHE_ENTRIES: usize = 10_000;
 /// An application's sample percentage when its row has none.
 pub const DEFAULT_SESSION_REPLAY_SAMPLE_PERCENTAGE: f64 = 100.0;
-/// An application's retention when it asks for none (`DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS`).
-pub const DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS: i64 = 7;
-/// The retentions a replay may be kept for (`SESSION_REPLAY_ALLOWED_RETENTION_DAYS`).
-pub const SESSION_REPLAY_ALLOWED_RETENTION_DAYS: [i64; 5] = [1, 7, 14, 30, 90];
 
 /// Why an application has no policy (`SessionReplayPolicyRefusal`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -439,10 +436,9 @@ pub fn policy_of(project_id: &str, app: &RumApplicationRow) -> SessionReplayGate
         record_canvas: is_true("sessionReplayRecordCanvas"),
         capture_user_identity: is_true("sessionReplayCaptureUserIdentity"),
         capture_geo: is_true("sessionReplayCaptureGeo"),
-        retention_in_days: application_retention_in_days(read_number(
-            column("sessionReplayRetentionInDays"),
-            DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS as f64,
-        )),
+        retention_in_days: session_replay_retention_in_days(
+            column("sessionReplayRetentionInDays").and_then(Value::as_i64),
+        ),
         monthly_budget_in_gb: read_nullable_number(column("sessionReplayMonthlyBudgetInGB")),
         ignore_error_patterns: StoredTexts::read(column("sessionReplayIgnoreErrorPatterns")).texts,
         trace_propagation_origins: StoredTexts::read(column(
@@ -954,20 +950,6 @@ pub fn read_nullable_number(value: Option<&Value>) -> Option<f64> {
         Value::String(text) => Some(js_number(text)).filter(|n| n.is_finite()),
         _ => None,
     }
-}
-
-/// `getApplicationSessionReplayRetentionInDays`: the smallest allowed
-/// retention at least as long as asked for, at most the longest, and the
-/// default for none.
-pub fn application_retention_in_days(requested: f64) -> i64 {
-    if !requested.is_finite() || requested <= 0.0 {
-        return DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS;
-    }
-    SESSION_REPLAY_ALLOWED_RETENTION_DAYS
-        .iter()
-        .copied()
-        .find(|allowed| requested <= *allowed as f64)
-        .unwrap_or(90)
 }
 
 /// `readSessionReplayPagePatterns`: none is an empty list; anything but a

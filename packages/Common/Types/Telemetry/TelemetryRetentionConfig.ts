@@ -30,13 +30,9 @@ export default interface TelemetryRetentionConfig {
     default?: number | null;
   };
   /*
-   * Session replay does NOT go through resolveTelemetryRetentionInDays
-   * below. That function puts service.retainTelemetryDataForDays above the
-   * project pillar default, so an application configured for 90-day trace
-   * retention would silently inherit 90-day replay retention, and an
-   * unconfigured one would get 15 days rather than replay's 7. Replay is
-   * resolved by Common/Server/Utils/SessionReplay/SessionReplayRetention.ts,
-   * which reads only this pillar and then clamps to the allowed set.
+   * Nothing goes by this. A session replay is kept as its application says
+   * (RumApplication.sessionReplayRetentionInDays), whatever the project keeps
+   * its other telemetry for. The field stays for the settings that have it.
    */
   sessionReplay?: {
     default?: number | null;
