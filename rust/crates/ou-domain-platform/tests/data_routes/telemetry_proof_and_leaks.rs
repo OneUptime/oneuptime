@@ -9,7 +9,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::FindingSampleRecord;
 use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::metric_readers::MetricNameReference;
 use ou_domain_platform::data_security::checks::{
     SECRETS_IN_TELEMETRY, SENSITIVE_DATA_IN_TELEMETRY,
@@ -2145,6 +2145,85 @@ async fn telemetry_occurrences_covers_all_eight_clickhouse_sources_prefilters_an
         Some(OccurrencesUnavailableReason::ModelUnavailable)
     );
 
+    Ok(())
+}
+
+/// The records of a finding in recorded sessions show on a plan that opens those sessions, and
+/// on a lower one the answer says that it is the plan. The other telemetry's show on every plan,
+/// the browser's log lines too. (There is no ClickHouse here, so a read that is let through ends
+/// at the missing store.)
+#[tokio::test]
+async fn records_in_recorded_sessions_show_on_a_plan_that_opens_them() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let pool = &platform.pool;
+    let project_id = Uuid::parse_str(platform.project)?;
+    let service = insert_service(pool, project_id, "shop-api").await?;
+    let application = Uuid::new_v4();
+    let logs = kind::TELEMETRY_LOGS;
+    let replays = kind::TELEMETRY_SESSION_REPLAYS;
+    let logs = insert_telemetry_store(pool, project_id, logs, service, true, "Logs").await?;
+    let replays =
+        insert_telemetry_store(pool, project_id, replays, application, false, "Shop").await?;
+    let person = |plan: Option<PlanType>| {
+        let mut props =
+            InteractionProps::for_user(Uuid::new_v4().to_string(), Some(platform.project));
+        props.user_tenant_access_permission.insert(
+            platform.project.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props.current_plan = plan;
+        props
+    };
+    let now = Utc::now();
+    for (store, location, needs_a_plan) in [
+        (replays, "sessions.identifiedUserLabel", true),
+        (replays, "sessions.tags.customer", true),
+        (replays, "logs.attributes.user.email", false),
+        (logs, "body", false),
+    ] {
+        let finding = insert_finding(
+            pool,
+            project_id,
+            store,
+            "email-address",
+            "Email",
+            "Contact and identity",
+            location,
+            None,
+            Some(now),
+            false,
+        )
+        .await?;
+        for (plan, opens_replays) in [
+            (Some(PlanType::Free), false),
+            (Some(PlanType::Growth), true),
+            (None, true),
+        ] {
+            let caller = person(plan);
+            let shown =
+                get_finding_occurrences(pool, None, project_id, finding, &caller, now).await;
+            if needs_a_plan && !opens_replays {
+                let shown = shown?;
+                assert!(shown.occurrences.is_empty(), "{location} on {plan:?}");
+                assert_eq!(
+                    shown.unavailable_reason,
+                    Some(OccurrencesUnavailableReason::SessionReplayNotInPlan),
+                    "{location} on {plan:?}"
+                );
+            } else {
+                let read = shown.err().map(|error| error.to_string());
+                assert!(
+                    read.is_some_and(|error| error.contains(OCCURRENCES_READ_FAILED_MESSAGE)),
+                    "{location} on {plan:?}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 

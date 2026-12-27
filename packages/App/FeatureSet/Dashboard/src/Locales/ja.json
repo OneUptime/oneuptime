@@ -54473,6 +54473,7 @@
   "This project's plan and usage are billed on your {{marketplace}} bill, at the prices on oneuptime.com/pricing. You can change the plan here; the purchase itself is managed on {{marketplace}}.": "このプロジェクトのプランと使用量は、oneuptime.com/pricing に記載の価格で {{marketplace}} の請求書に含めて請求されます。プランはここで変更できます。購入自体は {{marketplace}} で管理します。",
   "This project's plan does not include calendar feeds, so a link generated here would always show an empty calendar.": "このプロジェクトのプランにはカレンダーフィードが含まれていないため、ここで生成したリンクは常に空のカレンダーを表示します。",
   "This project's plan does not include session replay, so nothing is recorded.": "このプロジェクトのプランにはセッションリプレイが含まれていないため、何も記録されません。",
+  "This project's plan does not include session replay, so the recorded sessions it was found in cannot be shown.": "このプロジェクトのプランにはセッションリプレイが含まれていないため、これが検出された録画済みセッションを表示できません。",
   "This project's plan does not include this, so nothing new can be added here.": "このプロジェクトのプランには含まれていないため、ここに新しいものを追加することはできません。",
   "This project's plan includes {{limit}} active monitors, and the project has no room left for this one. Delete monitors you no longer need, or change the plan, to bring it over.": "このプロジェクトのプランに含まれるアクティブなモニターは {{limit}} 個までで、このモニターを追加する余地がありません。取り込むには、不要になったモニターを削除するか、プランを変更してください。",
   "This project's subscription is unpaid, so AI cannot run.": "このプロジェクトのサブスクリプションが未払いのため、AI を実行できません。",
