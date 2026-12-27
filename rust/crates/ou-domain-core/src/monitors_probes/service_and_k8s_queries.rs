@@ -11,6 +11,7 @@ use ou_analytics_api::promql_loki::{
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::monitors_parity::{steps_of, unwrap_step_container};
 use crate::state::{MonitorRecord, MonitorStatusRecord};
 use crate::DomainError;
 
@@ -99,19 +100,9 @@ pub(super) fn is_kubernetes_warning_events_monitor(
     if monitor.monitor_type != "Logs" || monitor.is_monitoring_off {
         return false;
     }
-    let Some(steps) = monitor
-        .monitor_steps
-        .as_ref()
-        .and_then(|v| v.get("data"))
-        .and_then(|v| v.get("monitorStepsInstanceArray"))
-        .and_then(Value::as_array)
-    else {
-        return false;
-    };
-    steps.iter().any(|step| {
-        let attrs = step
-            .get("data")
-            .and_then(|d| d.get("logMonitor"))
+    steps_of(monitor.monitor_steps.as_ref()).iter().any(|step| {
+        let attrs = unwrap_step_container(step)
+            .and_then(|step| step.get("logMonitor"))
             .and_then(|lm| lm.get("attributes"))
             .and_then(Value::as_object);
         is_kubernetes_warning_events_filter(attrs, cluster_identifier)
@@ -685,7 +676,7 @@ fn read_host_service_promql_watch(
 }
 
 fn step_watches_service(step: &Value, subject: &HostServiceMonitorSubject) -> Option<StepWatch> {
-    let data = step.get("data")?.as_object()?;
+    let data = unwrap_step_container(step)?;
     let state = subject.kind.state();
 
     let (query_configs, is_host_in_query) =
@@ -739,14 +730,8 @@ pub(super) fn find_monitors_watching_host_service(
 
     let mut matches = Vec::new();
     for monitor in candidates {
-        let steps = monitor
-            .monitor_steps
-            .as_ref()
-            .and_then(|v| v.get("data"))
-            .and_then(|v| v.get("monitorStepsInstanceArray"))
-            .and_then(Value::as_array);
         let mut found: Option<StepWatch> = None;
-        for step in steps.into_iter().flatten() {
+        for step in steps_of(monitor.monitor_steps.as_ref()) {
             if let Some(watch) = step_watches_service(step, subject) {
                 if is_better_watch(&watch, found.as_ref()) {
                     found = Some(watch);
@@ -821,6 +806,14 @@ pub(super) fn serialize_host_service_monitor_match(
 mod tests {
     use super::*;
 
+    /// The steps of a monitor with this one, as the column holds them.
+    fn stored_steps(step: Value) -> Option<Value> {
+        Some(json!({
+            "_type": "MonitorSteps",
+            "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": step }] },
+        }))
+    }
+
     fn subject_windows() -> HostServiceMonitorSubject {
         HostServiceMonitorSubject {
             kind: HostServiceKind::WindowsService,
@@ -845,19 +838,13 @@ mod tests {
             id: "00000000-0000-4000-8000-000000000002".to_string(),
             name: "B warnings".to_string(),
             monitor_type: "Logs".to_string(),
-            monitor_steps: Some(json!({
-                "data": {
-                    "monitorStepsInstanceArray": [{
-                        "data": {
-                            "logMonitor": {
-                                "attributes": {
-                                    "resource.k8s.cluster.name": "prod-eu",
-                                    "k8s.event.type": "Warning",
-                                    "k8s.event.reason": "OOMKilling"
-                                }
-                            }
-                        }
-                    }]
+            monitor_steps: stored_steps(json!({
+                "logMonitor": {
+                    "attributes": {
+                        "resource.k8s.cluster.name": "prod-eu",
+                        "k8s.event.type": "Warning",
+                        "k8s.event.reason": "OOMKilling"
+                    }
                 }
             })),
             ..MonitorRecord::default()
@@ -871,34 +858,22 @@ mod tests {
         disabled.is_monitoring_off = true;
 
         let mut wrong_cluster = logs_match.clone();
-        wrong_cluster.monitor_steps = Some(json!({
-            "data": {
-                "monitorStepsInstanceArray": [{
-                    "data": {
-                        "logMonitor": {
-                            "attributes": {
-                                "resource.k8s.cluster.name": "staging",
-                                "k8s.event.type": "Warning"
-                            }
-                        }
-                    }
-                }]
+        wrong_cluster.monitor_steps = stored_steps(json!({
+            "logMonitor": {
+                "attributes": {
+                    "resource.k8s.cluster.name": "staging",
+                    "k8s.event.type": "Warning"
+                }
             }
         }));
 
         let mut normal_event = logs_match.clone();
-        normal_event.monitor_steps = Some(json!({
-            "data": {
-                "monitorStepsInstanceArray": [{
-                    "data": {
-                        "logMonitor": {
-                            "attributes": {
-                                "resource.k8s.cluster.name": "prod-eu",
-                                "k8s.event.type": "Normal"
-                            }
-                        }
-                    }
-                }]
+        normal_event.monitor_steps = stored_steps(json!({
+            "logMonitor": {
+                "attributes": {
+                    "resource.k8s.cluster.name": "prod-eu",
+                    "k8s.event.type": "Normal"
+                }
             }
         }));
 
@@ -1028,25 +1003,19 @@ mod tests {
             id: "00000000-0000-4000-8000-000000000001".to_string(),
             name: "Host Spooler".to_string(),
             monitor_type: "Host".to_string(),
-            monitor_steps: Some(json!({
-                "data": {
-                    "monitorStepsInstanceArray": [{
-                        "data": {
-                            "hostMonitor": {
-                                "resourceId": win.host_id,
-                                "metricViewConfig": {
-                                    "queryConfigs": [{
-                                        "metricQueryData": {
-                                            "filterData": {
-                                                "metricName": "windows.service.status",
-                                                "attributes": { "name": "Spooler" }
-                                            }
-                                        }
-                                    }]
+            monitor_steps: stored_steps(json!({
+                "hostMonitor": {
+                    "resourceId": win.host_id,
+                    "metricViewConfig": {
+                        "queryConfigs": [{
+                            "metricQueryData": {
+                                "filterData": {
+                                    "metricName": "windows.service.status",
+                                    "attributes": { "name": "Spooler" }
                                 }
                             }
-                        }
-                    }]
+                        }]
+                    }
                 }
             })),
             ..MonitorRecord::default()
@@ -1055,26 +1024,20 @@ mod tests {
             id: "00000000-0000-4000-8000-000000000002".to_string(),
             name: "Fleet services".to_string(),
             monitor_type: "Metrics".to_string(),
-            monitor_steps: Some(json!({
-                "data": {
-                    "monitorStepsInstanceArray": [{
-                        "data": {
-                            "metricMonitor": {
-                                "metricViewConfig": {
-                                    "queryConfigs": [{
-                                        "metricQueryData": {
-                                            "filterData": {
-                                                "metricName": "windows.service.status",
-                                                "attributes": {
-                                                    "resource.host.name": { "_type": "Includes", "value": ["WEB-01", "web-02"] }
-                                                }
-                                            }
-                                        }
-                                    }]
+            monitor_steps: stored_steps(json!({
+                "metricMonitor": {
+                    "metricViewConfig": {
+                        "queryConfigs": [{
+                            "metricQueryData": {
+                                "filterData": {
+                                    "metricName": "windows.service.status",
+                                    "attributes": {
+                                        "resource.host.name": { "_type": "Includes", "value": ["WEB-01", "web-02"] }
+                                    }
                                 }
                             }
-                        }
-                    }]
+                        }]
+                    }
                 }
             })),
             ..MonitorRecord::default()

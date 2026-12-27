@@ -302,6 +302,57 @@ async fn a_member_limited_to_a_label_is_told_only_of_its_monitors() -> TestResul
     Ok(())
 }
 
+/// A service's page lists the alert on failed units, and a cluster's Events page the one on its
+/// warnings, once the Dashboard made them from the recommendation; those of another host or
+/// cluster do not.
+#[tokio::test]
+async fn a_page_finds_the_monitor_made_from_a_recommendation() -> TestResult {
+    let fx = Fixture::new()?;
+    for (number, each) in written()?.recommended.iter().enumerate() {
+        if !each.key.starts_with("fleet ") {
+            fx.store
+                .insert_monitor(each.monitor(number, &each.key, &[each.step()]));
+        }
+    }
+    let unit_on = |host: &str| {
+        json!({
+            "kind": "SystemdUnit",
+            "serviceName": "nginx.service",
+            "hostId": id(0),
+            "hostIdentifier": host,
+        })
+    };
+    let cluster = |name: &str| json!({ "clusterIdentifier": name });
+    let services = "/api/monitor/host-service-monitors";
+    let warnings = "/api/monitor/kubernetes-warning-events-monitors";
+    for (path, question, listed) in [
+        (
+            services,
+            unit_on(r#"Host "Zürich\1""#),
+            json!(["Host:host-systemd-unit-failed"]),
+        ),
+        (services, unit_on("web-2"), json!([])),
+        (
+            warnings,
+            cluster(r#"Kubernetes "Zürich\1""#),
+            json!(["Kubernetes:k8s-warning-events"]),
+        ),
+        (warnings, cluster("prod-eu"), json!([])),
+    ] {
+        let reply = fx.post(path).by_owner().json(question).send().await?;
+        reply.assert_ok();
+        let found = reply.json["matches"].as_array();
+        let found = found.or(reply.json["monitors"].as_array());
+        let names: Vec<&Value> = found
+            .ok_or("no answer")?
+            .iter()
+            .map(|each| each.pointer("/monitor/name").unwrap_or(&each["name"]))
+            .collect();
+        assert_eq!(json!(names), listed, "{path}");
+    }
+    Ok(())
+}
+
 /// A step that no recommendation has, as somebody may write one through the API, reads as the
 /// Dashboard's code reads it.
 #[test]
