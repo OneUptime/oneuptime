@@ -105,41 +105,249 @@ pub fn is_device_target_monitor_type(monitor_type: &str) -> bool {
     is_device_address_monitor_type(monitor_type) || is_device_url_monitor_type(monitor_type)
 }
 
-const ALL_MONITOR_TYPES_WITH_SYNC_FIELDS: &[&str] = &[
-    "Website",
-    "API",
-    "Ping",
-    "IP",
-    "Port",
-    "SSL Certificate",
-    "NTP",
-    "Synthetic Monitor",
-    "Custom JavaScript Code",
-    "DNS",
-    "Domain",
-    "DNSSEC",
-    "SQL Query",
-    "Database",
-    "External Status Page",
-    "Probe Status",
-    "Kubernetes",
-    "Docker",
-    "Host",
-    "Podman",
-    "Proxmox",
-    "OpenStack",
-    "XCP-ng",
-    "Docker Swarm",
-    "Ceph",
-    "Storage Array",
-    "IoT Device",
-    "Logs",
-    "Security Events",
-    "Traces",
-    "AI / LLM",
-    "Metrics",
-    "Exceptions",
-    "Profiles",
+/// What the sync of a monitor template may leave as it is on a monitor of each type
+/// (`doNotSyncFields`), as the Dashboard offers it (`MonitorTemplateSyncFieldUtil.getFields`). A
+/// type that is not here has nothing to leave.
+const SYNC_FIELDS: &[(&str, &[&str])] = &[
+    (
+        "Website",
+        &[
+            "monitorDestination",
+            "requestTimeoutInMs",
+            "retryCount",
+            "doNotFollowRedirects",
+            "allowSelfSignedCertificates",
+            "tlsClientAuthentication",
+        ],
+    ),
+    (
+        "API",
+        &[
+            "monitorDestination",
+            "requestTimeoutInMs",
+            "retryCount",
+            "requestHeaders",
+            "requestType",
+            "requestBody",
+            "doNotFollowRedirects",
+            "allowSelfSignedCertificates",
+            "tlsClientAuthentication",
+        ],
+    ),
+    (
+        "Ping",
+        &["monitorDestination", "requestTimeoutInMs", "retryCount"],
+    ),
+    (
+        "IP",
+        &["monitorDestination", "requestTimeoutInMs", "retryCount"],
+    ),
+    (
+        "Port",
+        &[
+            "monitorDestination",
+            "requestTimeoutInMs",
+            "retryCount",
+            "monitorDestinationPort",
+        ],
+    ),
+    (
+        "SSL Certificate",
+        &["monitorDestination", "requestTimeoutInMs", "retryCount"],
+    ),
+    (
+        "NTP",
+        &[
+            "monitorDestination",
+            "requestTimeoutInMs",
+            "retryCount",
+            "monitorDestinationPort",
+        ],
+    ),
+    (
+        "Synthetic Monitor",
+        &[
+            "customCode",
+            "browserTypes",
+            "screenSizeTypes",
+            "retryCountOnError",
+        ],
+    ),
+    ("Custom JavaScript Code", &["customCode"]),
+    (
+        "DNS",
+        &[
+            "dnsMonitor.queryName",
+            "dnsMonitor.recordType",
+            "dnsMonitor.resolver",
+            "dnsMonitor.timeout",
+            "dnsMonitor.retries",
+        ],
+    ),
+    (
+        "Domain",
+        &[
+            "domainMonitor.domainName",
+            "domainMonitor.lookupMethod",
+            "domainMonitor.timeout",
+            "domainMonitor.retries",
+        ],
+    ),
+    (
+        "DNSSEC",
+        &[
+            "dnssecMonitor.domainName",
+            "dnssecMonitor.resolvers",
+            "dnssecMonitor.checkNameserverConsistency",
+            "dnssecMonitor.signatureExpiryWarningDays",
+            "dnssecMonitor.timeout",
+            "dnssecMonitor.retries",
+        ],
+    ),
+    (
+        "SQL Query",
+        &[
+            "sqlMonitor.connection",
+            "sqlMonitor.connectionTimeoutInMs",
+            "sqlMonitor.statementTimeoutInMs",
+            "sqlMonitor.query",
+            "sqlMonitor.maxRows",
+        ],
+    ),
+    (
+        "Database",
+        &[
+            "databaseMonitor.connection",
+            "databaseMonitor.connectionTimeoutInMs",
+            "databaseMonitor.statementTimeoutInMs",
+            "databaseMonitor.enabledMetricGroups",
+        ],
+    ),
+    (
+        "External Status Page",
+        &[
+            "externalStatusPageMonitor.statusPageUrl",
+            "externalStatusPageMonitor.provider",
+            "externalStatusPageMonitor.components",
+            "externalStatusPageMonitor.timeout",
+            "externalStatusPageMonitor.retries",
+        ],
+    ),
+    ("Probe Status", &["probeStatusMonitor.probeIds"]),
+    (
+        "Kubernetes",
+        &[
+            "kubernetesMonitor.clusterIdentifier",
+            "kubernetesMonitor.resources",
+            "kubernetesMonitor.metricViewConfig",
+            "kubernetesMonitor.rollingTime",
+        ],
+    ),
+    (
+        "Docker",
+        &[
+            "dockerMonitor.hostIdentifier",
+            "dockerMonitor.containerFilters",
+            "dockerMonitor.metricViewConfig",
+            "dockerMonitor.rollingTime",
+        ],
+    ),
+    (
+        "Host",
+        &[
+            "hostMonitor.hostIdentifier",
+            "hostMonitor.metricViewConfig",
+            "hostMonitor.rollingTime",
+        ],
+    ),
+    (
+        "Podman",
+        &[
+            "podmanMonitor.hostIdentifier",
+            "podmanMonitor.containerFilters",
+            "podmanMonitor.metricViewConfig",
+            "podmanMonitor.rollingTime",
+        ],
+    ),
+    (
+        "Proxmox",
+        &[
+            "proxmoxMonitor.clusterIdentifier",
+            "proxmoxMonitor.resourceFilters",
+            "proxmoxMonitor.metricViewConfig",
+            "proxmoxMonitor.rollingTime",
+        ],
+    ),
+    (
+        "OpenStack",
+        &[
+            "openstackMonitor.cloudIdentifier",
+            "openstackMonitor.resourceFilters",
+            "openstackMonitor.metricViewConfig",
+            "openstackMonitor.rollingTime",
+        ],
+    ),
+    (
+        "VMware",
+        &[
+            "vmwareMonitor.vcenterIdentifier",
+            "vmwareMonitor.resourceFilters",
+            "vmwareMonitor.metricViewConfig",
+            "vmwareMonitor.rollingTime",
+        ],
+    ),
+    (
+        "XCP-ng",
+        &[
+            "xcpNgMonitor.poolIdentifier",
+            "xcpNgMonitor.resourceFilters",
+            "xcpNgMonitor.metricViewConfig",
+            "xcpNgMonitor.rollingTime",
+        ],
+    ),
+    (
+        "Docker Swarm",
+        &[
+            "dockerSwarmMonitor.clusterIdentifier",
+            "dockerSwarmMonitor.resourceFilters",
+            "dockerSwarmMonitor.metricViewConfig",
+            "dockerSwarmMonitor.rollingTime",
+        ],
+    ),
+    (
+        "Ceph",
+        &[
+            "cephMonitor.clusterIdentifier",
+            "cephMonitor.resourceFilters",
+            "cephMonitor.metricViewConfig",
+            "cephMonitor.rollingTime",
+        ],
+    ),
+    (
+        "Storage Array",
+        &[
+            "storageArrayMonitor.arrayIdentifier",
+            "storageArrayMonitor.resourceFilters",
+            "storageArrayMonitor.metricViewConfig",
+            "storageArrayMonitor.rollingTime",
+        ],
+    ),
+    (
+        "IoT Device",
+        &[
+            "iotMonitor.fleetIdentifier",
+            "iotMonitor.resourceFilters",
+            "iotMonitor.metricViewConfig",
+            "iotMonitor.rollingTime",
+        ],
+    ),
+    ("Logs", &["logMonitor"]),
+    ("Security Events", &["securityEventsMonitor"]),
+    ("Traces", &["traceMonitor"]),
+    ("AI / LLM", &["llmMonitor"]),
+    ("Metrics", &["metricMonitor"]),
+    ("Exceptions", &["exceptionMonitor"]),
+    ("Profiles", &["profileMonitor"]),
 ];
 
 /// Parses an IANA time zone name (defaulting to `"UTC"` when absent/blank),
@@ -247,163 +455,6 @@ fn step_id(step: &Value) -> Option<&str> {
     unwrap_step_container(step)?
         .get("id")
         .and_then(Value::as_str)
-}
-
-/// Returns every supported `doNotSyncFields` key for `monitor_type`
-/// (exact port of `MonitorTemplateSyncFieldUtil.getFields`).
-pub fn allowed_sync_fields_for_monitor_type(monitor_type: &str) -> Vec<&'static str> {
-    let mut fields = Vec::new();
-
-    if matches!(
-        monitor_type,
-        "Website" | "API" | "Ping" | "IP" | "Port" | "SSL Certificate" | "NTP"
-    ) {
-        fields.extend(["monitorDestination", "requestTimeoutInMs", "retryCount"]);
-    }
-
-    if monitor_type == "API" {
-        fields.extend(["requestHeaders", "requestType", "requestBody"]);
-    }
-
-    if matches!(monitor_type, "Website" | "API") {
-        fields.extend([
-            "doNotFollowRedirects",
-            "allowSelfSignedCertificates",
-            "tlsClientAuthentication",
-        ]);
-    }
-
-    if matches!(monitor_type, "Port" | "NTP") {
-        fields.push("monitorDestinationPort");
-    }
-
-    if matches!(monitor_type, "Synthetic Monitor" | "Custom JavaScript Code") {
-        fields.push("customCode");
-    }
-
-    if monitor_type == "Synthetic Monitor" {
-        fields.extend(["browserTypes", "screenSizeTypes", "retryCountOnError"]);
-    }
-
-    match monitor_type {
-        "DNS" => fields.extend([
-            "dnsMonitor.queryName",
-            "dnsMonitor.recordType",
-            "dnsMonitor.resolver",
-            "dnsMonitor.timeout",
-            "dnsMonitor.retries",
-        ]),
-        "Domain" => fields.extend([
-            "domainMonitor.domainName",
-            "domainMonitor.lookupMethod",
-            "domainMonitor.timeout",
-            "domainMonitor.retries",
-        ]),
-        "DNSSEC" => fields.extend([
-            "dnssecMonitor.domainName",
-            "dnssecMonitor.resolvers",
-            "dnssecMonitor.checkNameserverConsistency",
-            "dnssecMonitor.signatureExpiryWarningDays",
-            "dnssecMonitor.timeout",
-            "dnssecMonitor.retries",
-        ]),
-        "SQL Query" => fields.extend([
-            "sqlMonitor.connection",
-            "sqlMonitor.connectionTimeoutInMs",
-            "sqlMonitor.statementTimeoutInMs",
-            "sqlMonitor.query",
-            "sqlMonitor.maxRows",
-        ]),
-        "Database" => fields.extend([
-            "databaseMonitor.connection",
-            "databaseMonitor.connectionTimeoutInMs",
-            "databaseMonitor.statementTimeoutInMs",
-            "databaseMonitor.enabledMetricGroups",
-        ]),
-        "External Status Page" => fields.extend([
-            "externalStatusPageMonitor.statusPageUrl",
-            "externalStatusPageMonitor.provider",
-            "externalStatusPageMonitor.components",
-            "externalStatusPageMonitor.timeout",
-            "externalStatusPageMonitor.retries",
-        ]),
-        "Probe Status" => fields.push("probeStatusMonitor.probeIds"),
-        "Kubernetes" => fields.extend([
-            "kubernetesMonitor.clusterIdentifier",
-            "kubernetesMonitor.resources",
-            "kubernetesMonitor.metricViewConfig",
-            "kubernetesMonitor.rollingTime",
-        ]),
-        "Docker" => fields.extend([
-            "dockerMonitor.hostIdentifier",
-            "dockerMonitor.containerFilters",
-            "dockerMonitor.metricViewConfig",
-            "dockerMonitor.rollingTime",
-        ]),
-        "Host" => fields.extend([
-            "hostMonitor.hostIdentifier",
-            "hostMonitor.metricViewConfig",
-            "hostMonitor.rollingTime",
-        ]),
-        "Podman" => fields.extend([
-            "podmanMonitor.hostIdentifier",
-            "podmanMonitor.containerFilters",
-            "podmanMonitor.metricViewConfig",
-            "podmanMonitor.rollingTime",
-        ]),
-        "Proxmox" => fields.extend([
-            "proxmoxMonitor.clusterIdentifier",
-            "proxmoxMonitor.resourceFilters",
-            "proxmoxMonitor.metricViewConfig",
-            "proxmoxMonitor.rollingTime",
-        ]),
-        "OpenStack" => fields.extend([
-            "openstackMonitor.cloudIdentifier",
-            "openstackMonitor.resourceFilters",
-            "openstackMonitor.metricViewConfig",
-            "openstackMonitor.rollingTime",
-        ]),
-        "XCP-ng" => fields.extend([
-            "xcpNgMonitor.poolIdentifier",
-            "xcpNgMonitor.resourceFilters",
-            "xcpNgMonitor.metricViewConfig",
-            "xcpNgMonitor.rollingTime",
-        ]),
-        "Docker Swarm" => fields.extend([
-            "dockerSwarmMonitor.clusterIdentifier",
-            "dockerSwarmMonitor.resourceFilters",
-            "dockerSwarmMonitor.metricViewConfig",
-            "dockerSwarmMonitor.rollingTime",
-        ]),
-        "Ceph" => fields.extend([
-            "cephMonitor.clusterIdentifier",
-            "cephMonitor.resourceFilters",
-            "cephMonitor.metricViewConfig",
-            "cephMonitor.rollingTime",
-        ]),
-        "Storage Array" => fields.extend([
-            "storageArrayMonitor.arrayIdentifier",
-            "storageArrayMonitor.resourceFilters",
-            "storageArrayMonitor.metricViewConfig",
-            "storageArrayMonitor.rollingTime",
-        ]),
-        "IoT Device" => fields.extend([
-            "iotMonitor.fleetIdentifier",
-            "iotMonitor.resourceFilters",
-            "iotMonitor.metricViewConfig",
-            "iotMonitor.rollingTime",
-        ]),
-        "Logs" => fields.push("logMonitor"),
-        "Security Events" => fields.push("securityEventsMonitor"),
-        "Traces" => fields.push("traceMonitor"),
-        "AI / LLM" => fields.push("llmMonitor"),
-        "Metrics" => fields.push("metricMonitor"),
-        "Exceptions" => fields.push("exceptionMonitor"),
-        "Profiles" => fields.push("profileMonitor"),
-        _ => {}
-    }
-
-    fields
 }
 
 #[cfg(test)]

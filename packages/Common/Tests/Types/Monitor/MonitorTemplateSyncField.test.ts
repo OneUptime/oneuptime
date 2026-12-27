@@ -2,9 +2,91 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import MonitorTemplateSyncFieldUtil, {
   MonitorTemplateSyncField,
 } from "../../../Types/Monitor/MonitorTemplateSyncField";
-import MonitorType from "../../../Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "../../../Types/Monitor/MonitorType";
+import { readRustModuleSource } from "../../Helpers/RustSource";
+import fs from "fs";
+import path from "path";
+
+const REPOSITORY: string = path.join(__dirname, "../../../../..");
+
+// The types whose monitors have no setting that a sync could leave as it is.
+const WITHOUT_SETTINGS: Array<MonitorType> = [
+  // Nothing is checked.
+  MonitorType.Manual,
+  // They are judged by what is sent to them.
+  MonitorType.IncomingRequest,
+  MonitorType.IncomingEmail,
+  MonitorType.Server,
+  // A sync always leaves its device.
+  MonitorType.NetworkDevice,
+];
+
+function pathsOf(monitorType: MonitorType): Array<string> {
+  return MonitorTemplateSyncFieldUtil.getFields(monitorType).map(
+    (field: MonitorTemplateSyncField): string => {
+      return field.path;
+    },
+  );
+}
 
 describe("MonitorTemplateSyncFieldUtil", () => {
+  test("a template of every type with settings of its own can leave them on its monitors", (): void => {
+    const without: Array<MonitorType> = Object.values(MonitorType).filter(
+      (monitorType: MonitorType): boolean => {
+        return pathsOf(monitorType).length === 0;
+      },
+    );
+    expect(without.sort()).toEqual([...WITHOUT_SETTINGS].sort());
+  });
+
+  test("the server takes the settings offered for each type, and no others", (): void => {
+    const source: string = readRustModuleSource(
+      path.join(
+        REPOSITORY,
+        "rust/crates/ou-domain-core/src/monitors_parity/mod.rs",
+      ),
+    );
+    const table: string | undefined =
+      /const SYNC_FIELDS: [^=]+= &\[([\s\S]*?)\n\];/.exec(source)?.[1];
+    const taken: Record<string, Array<string>> = {};
+    for (const [, monitorType, paths] of (table || "").matchAll(
+      /\(\s*"([^"]+)",\s*&\[([^\]]*)\]/g,
+    )) {
+      taken[monitorType!] = [...paths!.matchAll(/"([^"]+)"/g)].map(
+        (match: RegExpMatchArray): string => {
+          return match[1]!;
+        },
+      );
+    }
+    const offered: Record<string, Array<string>> = {};
+    for (const monitorType of Object.values(MonitorType)) {
+      if (!WITHOUT_SETTINGS.includes(monitorType)) {
+        offered[monitorType] = pathsOf(monitorType);
+      }
+    }
+    expect(taken).toEqual(offered);
+  });
+
+  test("the documentation names every type with settings to leave", (): void => {
+    const page: string = fs.readFileSync(
+      path.join(
+        REPOSITORY,
+        "packages/App/FeatureSet/Docs/Content/en/monitor/monitor-templates.md",
+      ),
+      "utf8",
+    );
+    expect(
+      Object.values(MonitorType).filter((monitorType: MonitorType): boolean => {
+        return (
+          !WITHOUT_SETTINGS.includes(monitorType) &&
+          !page.includes(MonitorTypeHelper.getTitle(monitorType))
+        );
+      }),
+    ).toEqual([]);
+  });
+
   test.each(Object.values(MonitorType))(
     "%s exposes distinct, validated field options",
     (monitorType: MonitorType): void => {
@@ -274,13 +356,7 @@ describe("MonitorTemplateSyncFieldUtil", () => {
     }).toThrow("Unsupported do not sync field");
   });
 
-  test.each([
-    MonitorType.Manual,
-    MonitorType.IncomingRequest,
-    MonitorType.IncomingEmail,
-    MonitorType.Server,
-    MonitorType.NetworkDevice,
-  ])(
+  test.each(WITHOUT_SETTINGS)(
     "%s has no misleading exclusions for criteria or automatically preserved bindings",
     (monitorType: MonitorType): void => {
       expect(MonitorTemplateSyncFieldUtil.getFields(monitorType)).toEqual([]);

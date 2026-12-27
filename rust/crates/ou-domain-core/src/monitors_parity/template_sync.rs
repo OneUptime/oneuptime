@@ -16,17 +16,11 @@ pub fn parse_do_not_sync_fields(
         ));
     };
 
-    let mut allowed: HashSet<&'static str> = HashSet::new();
-    match monitor_type {
-        Some(mt) => {
-            allowed.extend(allowed_sync_fields_for_monitor_type(mt));
-        }
-        None => {
-            for mt in ALL_MONITOR_TYPES_WITH_SYNC_FIELDS {
-                allowed.extend(allowed_sync_fields_for_monitor_type(mt));
-            }
-        }
-    }
+    let allowed: HashSet<&'static str> = SYNC_FIELDS
+        .iter()
+        .filter(|(of, _)| monitor_type.is_none_or(|asked| asked == *of))
+        .flat_map(|(_, fields)| fields.iter().copied())
+        .collect();
 
     let mut out = Vec::with_capacity(items.len());
     let mut seen = HashSet::with_capacity(items.len());
