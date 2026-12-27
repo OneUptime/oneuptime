@@ -2203,6 +2203,26 @@ const run = async (options) => {
     );
   }
 
+  /*
+   * Room on the disk for the new release, before git fetches it (#20761),
+   * and the images that run now written down for npm run update's last step
+   * to remove (OldImages.js, #12845). Not on the way back: the older
+   * release's images may still be here, and a rollback is no time to stop
+   * on an estimate.
+   */
+  if (
+    !rollback &&
+    !(given.checkBeforeUpdate || checkBeforeUpdate)({
+      cwd: cwd,
+      log: log,
+      env: env,
+      fileSystem: fileSystem,
+      command: command,
+    })
+  ) {
+    return 1;
+  }
+
   const plan = planCheckout({
     cwd: cwd,
     log: log,
@@ -2361,25 +2381,6 @@ const run = async (options) => {
     compareVersions(targetVersion, from.version) !== 0
   ) {
     log(ok(`Updating OneUptime ${from.version} to ${targetVersion}.`));
-  }
-
-  /*
-   * Room on the disk for the new release's images, and the images that run
-   * now written down for npm run update's last step to remove (OldImages.js,
-   * #12845). Not on the way back: the older release's images may still be
-   * here, and a rollback is no time to stop on an estimate.
-   */
-  if (
-    !rollback &&
-    !(given.checkBeforeUpdate || checkBeforeUpdate)({
-      cwd: cwd,
-      log: log,
-      env: env,
-      fileSystem: fileSystem,
-      command: command,
-    })
-  ) {
-    return 1;
   }
 
   /*
@@ -2645,6 +2646,8 @@ const run = async (options) => {
       env: env,
       log: log,
       runOnTerminal: given.runOnTerminal,
+      hasRoomToPull: given.hasRoomToPull,
+      isRollback: Boolean(rollback),
       from: from.version,
       runs: from.runs,
       to: targetVersion,

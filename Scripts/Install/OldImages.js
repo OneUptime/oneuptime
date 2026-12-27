@@ -14,6 +14,7 @@ const {
 } = require("./Preflight");
 const { ok, warn, stop, listed, gigabytes } = require("./StartOutput");
 const { ownImageFilterArgs } = require("./ImageRegistry");
+const { diskAt } = require("./DataDisk");
 
 /*
  * WHY
@@ -26,14 +27,17 @@ const { ownImageFilterArgs } = require("./ImageRegistry");
  * databases stopped. And the pull that filled it ran while the old release
  * still served (#12845).
  *
- *   - Before it pulls, npm run update checks that the disk where Docker
- *     keeps its images has room for the new release's: about as much as
- *     OneUptime's own images that run now take (the datastores' images
- *     change seldom), and 2 GB besides for the databases to go on writing.
- *     With less, it stops before anything changes, and says how much to
- *     free. ONEUPTIME_SKIP_DISK_CHECK=true goes on anyway. When nothing of
- *     this install runs, or Docker does not say where it keeps its data,
- *     nothing is said: npm start checks the disk too.
+ *   - Before it fetches the new release, npm run update checks that the
+ *     disk where Docker keeps its images has room for the release's: about
+ *     as much as OneUptime's own images that run now take (the datastores'
+ *     images change seldom), and 2 GB besides for the databases to go on
+ *     writing. The release's files count too, on the disk the checkout is
+ *     on (#20761). With less, it stops before anything changes, and says how
+ *     much to free. It looks again just before it pulls, as the backup
+ *     between them takes room as well. ONEUPTIME_SKIP_DISK_CHECK=true goes
+ *     on anyway. When nothing of this install runs, or Docker does not say
+ *     where it keeps its data, nothing is said: npm start checks the disk
+ *     too.
  *   - It writes down the images this install's containers run
  *     (.oneuptime/old-images): the ones the update leaves behind.
  *   - Once the new release is up - npm run update's last step, and npm run
@@ -103,6 +107,12 @@ const SPARED = {
  * when it fills, and each nightly backup leaves as much free.
  */
 const ROOM_FOR_DATABASES_BYTES = 2 * 1000 * 1000 * 1000;
+
+/*
+ * What git writes for one more release: its objects, which took 174 MiB from
+ * 18.7.6 to 18.8.0 and 192 from 18.6.0, and the files that changed.
+ */
+const ROOM_FOR_FILES_BYTES = 500 * 1000 * 1000;
 
 // What npm run update's and npm run rollback's last step passes: the keep settings count then.
 const AFTER_UPDATE_FLAG = "--after-update";
@@ -343,10 +353,11 @@ const dockerRootDirectoryOf = (context) => {
 /*
  * Pure: whether the disk where Docker keeps its images has room for the
  * next release's, which take about as much as OneUptime's own images that
- * run now: { estimate, needed, free, enough }, or null when it cannot tell
+ * run now, and for `files`, what git is about to write on it:
+ * { estimate, files, needed, free, enough }, or null when it cannot tell
  * (none of OneUptime's images runs, or the free space is not known).
  */
-const roomForNewImages = (images, freeBytes) => {
+const roomForNewImages = (images, freeBytes, files) => {
   const own = images.filter((image) => {
     return image.oneuptime;
   });
@@ -358,31 +369,100 @@ const roomForNewImages = (images, freeBytes) => {
   const estimate = own.reduce((sum, image) => {
     return sum + image.size;
   }, 0);
-  const needed = estimate + ROOM_FOR_DATABASES_BYTES;
+  const needed = estimate + files + ROOM_FOR_DATABASES_BYTES;
 
   return {
     estimate: estimate,
+    files: files,
     needed: needed,
     free: freeBytes,
     enough: freeBytes >= needed,
   };
 };
 
+// Where the first look at the disk leaves things when it stops an update.
+const NOTHING_CHANGED =
+  "Nothing was updated or restarted, and the checkout is where it was.";
+
+const updateAnyway = (command) => {
+  return `    To update anyway: ${SKIP_CHECK_SETTING}=true ${command}`;
+};
+
 /*
  * The lines that stop an update for want of room (roomForNewImages), with
  * `command`, the one the person ran: npm run update, or npm run upgrade,
- * which checks the disk the same way (#13098).
+ * which checks the disk the same way (#13098). `stands` says where that
+ * leaves things.
  */
-const describeNoRoom = (room, rootDirectory, command) => {
+const describeNoRoom = (room, rootDirectory, command, stands) => {
   const short = Math.max(room.needed - room.free, 100 * 1000 * 1000);
-  const again = command || "npm run update";
+  const files = room.files > 0 ? ` its files ${gigabytes(room.files)},` : "";
 
   return [
     stop(
-      `Only ${gigabytes(room.free)} is free at ${rootDirectory}, where Docker keeps its images. The new release's images take about ${gigabytes(room.estimate)}, as the ones that run now do, and the databases need ${gigabytes(ROOM_FOR_DATABASES_BYTES)} besides while they download: free up ${gigabytes(short)}, then run ${again} again. npm run cleanup removes the images of earlier releases that no container uses. Nothing was updated or restarted, and the checkout is where it was.`,
+      `Only ${gigabytes(room.free)} is free at ${rootDirectory}, where Docker keeps its images. The new release's images take about ${gigabytes(room.estimate)}, as the ones that run now do,${files} and the databases need ${gigabytes(ROOM_FOR_DATABASES_BYTES)} besides while they download: free up ${gigabytes(short)}, then run ${command} again. npm run cleanup removes the images of earlier releases that no container uses. ${stands}`,
     ),
-    `    To update anyway: ${SKIP_CHECK_SETTING}=true ${again}`,
+    updateAnyway(command),
   ];
+};
+
+// Whether nobody wants the disk checked: ONEUPTIME_SKIP_DISK_CHECK, in the shell or in config.env.
+const skipsDiskCheck = (context) => {
+  return (
+    isTruthy(context.env[SKIP_CHECK_SETTING]) ||
+    isTruthy(context.settings.get(SKIP_CHECK_SETTING))
+  );
+};
+
+/*
+ * Whether Docker's disk has room for the next release's images; said when
+ * not. `checkout` is the disk git is about to write the release's files on,
+ * which count when it is the same one. What Docker does not say stops nothing.
+ */
+const hasRoomForImages = (context, images, command, stands, checkout) => {
+  if (
+    !images ||
+    !images.some((image) => {
+      return image.oneuptime;
+    })
+  ) {
+    return true;
+  }
+
+  const rootDirectory = dockerRootDirectoryOf(context);
+  const disk = diskAt(context.run, rootDirectory);
+  const room =
+    disk &&
+    roomForNewImages(
+      images,
+      disk.freeBytes,
+      checkout && checkout.device === disk.device ? ROOM_FOR_FILES_BYTES : 0,
+    );
+
+  if (!room || room.enough) {
+    return true;
+  }
+
+  for (const line of describeNoRoom(room, rootDirectory, command, stands)) {
+    context.log(line);
+  }
+
+  return false;
+};
+
+// Whether the checkout's disk has room for the release's files; said when not.
+const hasRoomForFiles = (context, checkout, command) => {
+  if (!checkout || checkout.freeBytes >= ROOM_FOR_FILES_BYTES) {
+    return true;
+  }
+
+  context.log(
+    stop(
+      `Only ${gigabytes(checkout.freeBytes)} is free at ${context.cwd}, where this checkout is, and a release's files take about ${gigabytes(ROOM_FOR_FILES_BYTES)}: free up that much, then run ${command} again. ${NOTHING_CHANGED}`,
+    ),
+  );
+  context.log(updateAnyway(command));
+  return false;
 };
 
 // The image IDs written down before earlier updates.
@@ -417,7 +497,7 @@ const writeOldImages = (cwd, ids, fileSystem) => {
 };
 
 /*
- * npm run update's step before it moves the checkout and pulls (Update.js):
+ * npm run update's first step, before it fetches the release (Update.js):
  * the check of the disk, then the images this install runs written down.
  * true to go on; false, said, when the disk has no room, naming
  * options.command to run again. Docker that does not answer is passed over
@@ -425,38 +505,22 @@ const writeOldImages = (cwd, ids, fileSystem) => {
  */
 const checkBeforeUpdate = (options) => {
   const context = contextOf(options);
+  const command = (options && options.command) || "npm run update";
   const images = imagesOfThisInstall(context);
+
+  if (!skipsDiskCheck(context)) {
+    const checkout = diskAt(context.run, context.cwd);
+
+    if (
+      !hasRoomForImages(context, images, command, NOTHING_CHANGED, checkout) ||
+      !hasRoomForFiles(context, checkout, command)
+    ) {
+      return false;
+    }
+  }
 
   if (images === null) {
     return true;
-  }
-
-  const skip =
-    isTruthy(context.env[SKIP_CHECK_SETTING]) ||
-    isTruthy(context.settings.get(SKIP_CHECK_SETTING));
-
-  if (
-    !skip &&
-    images.some((image) => {
-      return image.oneuptime;
-    })
-  ) {
-    const rootDirectory = dockerRootDirectoryOf(context);
-    const room = rootDirectory
-      ? roomForNewImages(images, freeDiskBytes(context.run, rootDirectory))
-      : null;
-
-    if (room && !room.enough) {
-      for (const line of describeNoRoom(
-        room,
-        rootDirectory,
-        options && options.command,
-      )) {
-        context.log(line);
-      }
-
-      return false;
-    }
   }
 
   try {
@@ -476,6 +540,25 @@ const checkBeforeUpdate = (options) => {
   }
 
   return true;
+};
+
+/*
+ * Whether the images still have room just before they are pulled
+ * (PullImages.js): the backup since the first check took some. false, said
+ * with options.stands, where that leaves things, when they do not.
+ */
+const hasRoomToPull = (options) => {
+  const context = contextOf(options);
+
+  return (
+    skipsDiskCheck(context) ||
+    hasRoomForImages(
+      context,
+      imagesOfThisInstall(context),
+      options.command,
+      options.stands,
+    )
+  );
 };
 
 // "docker.io/library/postgres:15" and "postgres" as "postgres:15" and "postgres:latest".
@@ -884,6 +967,7 @@ module.exports = {
   ONEUPTIME_REPOSITORY_PREFIX,
   VENDOR_LABEL,
   ROOM_FOR_DATABASES_BYTES,
+  ROOM_FOR_FILES_BYTES,
   AFTER_UPDATE_FLAG,
   KEEP_FLAG,
   KEEP_SETTING,
@@ -893,12 +977,12 @@ module.exports = {
   SPARED,
   isOneUptimeImage,
   roomForNewImages,
-  describeNoRoom,
   normalizedReference,
   oldImagesOf,
   reasonToSpare,
   sortOldImages,
   readOldImages,
   checkBeforeUpdate,
+  hasRoomToPull,
   removeOldImages,
 };

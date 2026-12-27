@@ -16,7 +16,7 @@ use clap::Args;
 use ou_config::settings_list::is_switch_on;
 
 use crate::backup::{self, BackupArgs};
-use crate::before_update::{can_pull, has_room_for_images};
+use crate::before_update::{can_pull, has_room_for_release, has_room_to_pull};
 use crate::compose::{compose, words};
 use crate::console::{listed, Console, OK, STOP, WARN};
 use crate::doctor::services::compose_check_of;
@@ -827,6 +827,15 @@ fn pull_images(
             return false;
         }
     } else {
+        if !has_room_to_pull(
+            reloaded,
+            runner,
+            "oneuptime update",
+            "The release that ran still runs; this folder's files and config.env are the new release's now.",
+            console,
+        ) {
+            return false;
+        }
         console.say(&format!("  {OK} Pulling updated container images..."));
         let pulled = runner.run(
             &compose(&reloaded.folder, &reloaded.env, &words(&["pull"])).stdout(Output::Inherit),
@@ -1018,6 +1027,10 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
     )
     .succeeded();
 
+    // Before git fetches anything.
+    if !has_room_for_release(&install, context.runner, "oneuptime update", console) {
+        return 1;
+    }
     let Some(target) = resolve_update_target(
         &install,
         context.runner,
@@ -1030,7 +1043,6 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
     };
 
     if !guard_version(&current_version, &target.version, allow_major_skip, console)
-        || !has_room_for_images(&install, context.runner, "oneuptime update", console)
         || (bundle.is_none()
             && !can_pull(
                 &install,

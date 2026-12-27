@@ -267,6 +267,11 @@ async function runUpdate(directory, options) {
       (() => {
         return true;
       }),
+    hasRoomToPull:
+      given.hasRoomToPull ||
+      (() => {
+        return true;
+      }),
     isInteractive:
       given.isInteractive === undefined ? false : given.isInteractive,
     prompt: given.prompt,
@@ -1079,10 +1084,13 @@ describe("run: the release that runs, not the checkout, is where an update start
       expect(asked.length).toBe(1);
       expect(asked[0].cwd).toBe(directory);
       expect(asked[0].env).toEqual({ COMPOSE_PROJECT_NAME: "oneuptime" });
-      expect(result.out.lines.slice(-2)).toEqual([
-        "  ✓ Updating OneUptime 18.2.1 to 18.3.0.",
-        "  ✗ Only 1 GB is free.",
-      ]);
+      expect(result.out.lines.slice(-1)).toEqual(["  ✗ Only 1 GB is free."]);
+      // Nor does git fetch the release first (#20761).
+      expect(
+        result.git.calls.filter((call) => {
+          return /^(fetch|ls-remote|pull)\b/.test(call.command);
+        }),
+      ).toEqual([]);
       expect(result.backups).toEqual([]);
       expect(moved(result.git)).toEqual([]);
       expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
@@ -2968,6 +2976,32 @@ describe("the pull, and what one that fails leaves (#13109)", () => {
     });
   });
 
+  test("a disk the backup has left no room on: nothing is pulled, and where that leaves things is said (#20761)", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const looks = [];
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        argv: ["--run-backup"],
+        hasRoomToPull: ({ command, stands }) => {
+          looks.push({ command: command, stands: stands });
+          return false;
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.backups).toHaveLength(1);
+      expect(result.pulls).toEqual([]);
+      expect(looks).toEqual([
+        {
+          command: "npm run update",
+          stands:
+            "OneUptime 18.2.1 still runs as it was; this checkout and config.env are 18.3.0's now.",
+        },
+      ]);
+    });
+  });
+
   describe("what it needs, checked before anything changes", () => {
     test("a proxy the Docker daemon lacks is said before the backup and the checkout's move, naming npm run update, and the update goes on", () => {
       return inWorkspace("18.2.1", undefined, async (directory) => {
@@ -3891,9 +3925,11 @@ describe("npm run update", () => {
         status: 0,
         output: expect.any(String),
       });
-      expect(recorded.slice(0, 15)).toEqual([
+      expect(recorded.slice(0, 16)).toEqual([
         "docker compose ps --all --quiet app",
         "docker inspect 0123456789ab",
+        // The images this install runs, before anything is fetched (OldImages.js, #12845, #20761).
+        "docker compose ps --all --quiet",
         "git rev-parse --is-inside-work-tree",
         "git symbolic-ref --quiet --short HEAD",
         "git rev-parse --abbrev-ref --symbolic-full-name @{u}",
@@ -3904,9 +3940,9 @@ describe("npm run update", () => {
         `git merge-base --is-ancestor ${LATEST} HEAD`,
         `git merge-base --is-ancestor HEAD ${LATEST}`,
         `git show ${LATEST}:package.json`,
-        // The images this install runs, before anything moves (OldImages.js, #12845).
-        "docker compose ps --all --quiet",
         `git merge --ff-only --quiet ${LATEST}`,
+        // Again, for the room there is once the backup is made.
+        "docker compose ps --all --quiet",
         "docker compose pull",
       ]);
       /*

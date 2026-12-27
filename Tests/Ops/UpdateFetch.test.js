@@ -565,6 +565,35 @@ describe.each([
   });
 });
 
+test("on a disk without room for the release, nothing is fetched, and the checkout stays", () => {
+  const installed = install("18.7.6");
+
+  fs.writeFileSync(
+    path.join(installed.directory, "bin", "df"),
+    "#!/bin/sh\necho Filesystem 1024-blocks Used Available Capacity Mounted\necho /dev/sda1 20000000 19800000 200000 99% /\n",
+    { mode: 0o755 },
+  );
+
+  const stopped = npmRun(installed);
+
+  expect(stopped.status).not.toBe(0);
+  expect(stopped.output).toContain(
+    `✗ Only 0.2 GB is free at ${installed.folder}, where this checkout is`,
+  );
+  expect(stopped).toMatchObject({
+    came: { commits: 0, objects: 0 },
+    head: commits["18.7.6"],
+    changed: "",
+  });
+
+  const anyway = npmRun(installed, { ONEUPTIME_SKIP_DISK_CHECK: "true" });
+
+  expect({ status: anyway.status, head: anyway.head }).toEqual({
+    status: 0,
+    head: commits[NEWEST],
+  });
+});
+
 describe("a clone of one commit moved another way", () => {
   test("APP_TAG pinned to a release: the branch's newest commit is all that comes", () => {
     const updated = npmRun(install("18.7.6", { appTag: "18.7.6" }));

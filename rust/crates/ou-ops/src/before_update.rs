@@ -12,11 +12,18 @@ use crate::doctor::config_checks::image_registry_findings;
 use crate::doctor::finding::Level;
 use crate::init::preflight::gigabytes;
 use crate::install::Install;
-use crate::preflight_checks::{daemon_proxy_findings, disk_at};
+use crate::preflight_checks::{daemon_proxy_findings, disk_at, DiskInfo};
 use crate::runner::{Command, Finished, Runner};
 
 /// What the databases need beside the images while those download.
 const ROOM_FOR_DATABASES_BYTES: u64 = 2_000_000_000;
+
+/// What git writes for one more release: about 200 MB of objects, and the
+/// files that changed.
+const ROOM_FOR_FILES_BYTES: u64 = 500_000_000;
+
+/// Where the first look at the disk leaves things when it stops an update.
+const NOTHING_CHANGED: &str = "Nothing was updated or restarted, and the checkout is where it was.";
 
 const SKIP_DISK_CHECK_SETTING: &str = "ONEUPTIME_SKIP_DISK_CHECK";
 const SKIP_PREFLIGHT_SETTING: &str = "ONEUPTIME_SKIP_PREFLIGHT";
@@ -87,11 +94,10 @@ fn size_of_own_images(install: &Install, runner: &dyn Runner) -> Option<u64> {
     (size > 0).then_some(size)
 }
 
-/// `checkBeforeUpdate`: whether the disk where Docker keeps its images has
-/// room for the next release's, which take about as much as those that run
-/// now. `false`, once it has said what to do, stops the update. What Docker
-/// does not say stops nothing.
-pub(crate) fn has_room_for_images(
+/// `checkBeforeUpdate`, before git fetches the release: whether its images
+/// have room, and its files on the disk the checkout is on. `false`, once it
+/// has said what to do, stops the update.
+pub(crate) fn has_room_for_release(
     install: &Install,
     runner: &dyn Runner,
     command: &str,
@@ -100,28 +106,91 @@ pub(crate) fn has_room_for_images(
     if is_on(install, SKIP_DISK_CHECK_SETTING) {
         return true;
     }
+    let folder = install.folder.display().to_string();
+    let checkout = disk_at(runner, &folder);
+    if !has_room_for_images(
+        install,
+        runner,
+        command,
+        NOTHING_CHANGED,
+        checkout.as_ref(),
+        console,
+    ) {
+        return false;
+    }
+    match checkout.map(|disk| disk.free_bytes) {
+        Some(free) if free < ROOM_FOR_FILES_BYTES => {
+            console.say(&format!(
+                "  {STOP} Only {} is free at {folder}, where this checkout is, and a release's files take about {}: free up that much, then run {command} again. {NOTHING_CHANGED}",
+                gigabytes(free),
+                gigabytes(ROOM_FOR_FILES_BYTES),
+            ));
+            say_update_anyway(command, console);
+            false
+        }
+        _ => true,
+    }
+}
+
+/// `hasRoomToPull`: whether the images still have room just before they are
+/// pulled, as the backup since the first look took some. `stands` says where
+/// it leaves things when they do not.
+pub(crate) fn has_room_to_pull(
+    install: &Install,
+    runner: &dyn Runner,
+    command: &str,
+    stands: &str,
+    console: &mut Console<'_>,
+) -> bool {
+    is_on(install, SKIP_DISK_CHECK_SETTING)
+        || has_room_for_images(install, runner, command, stands, None, console)
+}
+
+fn say_update_anyway(command: &str, console: &mut Console<'_>) {
+    console.say(&format!(
+        "    To update anyway: {SKIP_DISK_CHECK_SETTING}=true {command}"
+    ));
+}
+
+/// Whether the disk where Docker keeps its images has room for the next
+/// release's, which take about as much as those that run now, and for its
+/// files when git is about to write them on the same disk, `checkout`. What
+/// Docker does not say stops nothing.
+fn has_room_for_images(
+    install: &Install,
+    runner: &dyn Runner,
+    command: &str,
+    stands: &str,
+    checkout: Option<&DiskInfo>,
+    console: &mut Console<'_>,
+) -> bool {
     let Some(size) = size_of_own_images(install, runner) else {
         return true;
     };
     let info = docker(install, runner, &["info", "--format", "{{.DockerRootDir}}"]);
     let root = info.stdout.trim();
-    let Some(free) = disk_at(runner, root).map(|disk| disk.free_bytes) else {
+    let Some(disk) = disk_at(runner, root) else {
         return true;
     };
-    let needed = size + ROOM_FOR_DATABASES_BYTES;
-    if free >= needed {
+    let is_same = checkout.is_some_and(|checkout| checkout.device == disk.device);
+    let files = if is_same { ROOM_FOR_FILES_BYTES } else { 0 };
+    let needed = size + files + ROOM_FOR_DATABASES_BYTES;
+    if disk.free_bytes >= needed {
         return true;
     }
+    let its_files = if is_same {
+        format!(" its files {},", gigabytes(files))
+    } else {
+        String::new()
+    };
     console.say(&format!(
-        "  {STOP} Only {} is free at {root}, where Docker keeps its images. The new release's images take about {}, as the ones that run now do, and the databases need {} besides while they download: free up {}, then run {command} again. npm run cleanup, or docker image prune --all, removes the images that no container uses. Nothing was updated or restarted, and the checkout is where it was.",
-        gigabytes(free),
+        "  {STOP} Only {} is free at {root}, where Docker keeps its images. The new release's images take about {}, as the ones that run now do,{its_files} and the databases need {} besides while they download: free up {}, then run {command} again. npm run cleanup, or docker image prune --all, removes the images that no container uses. {stands}",
+        gigabytes(disk.free_bytes),
         gigabytes(size),
         gigabytes(ROOM_FOR_DATABASES_BYTES),
-        gigabytes((needed - free).max(100_000_000)),
+        gigabytes((needed - disk.free_bytes).max(100_000_000)),
     ));
-    console.say(&format!(
-        "    To update anyway: {SKIP_DISK_CHECK_SETTING}=true {command}"
-    ));
+    say_update_anyway(command, console);
     false
 }
 

@@ -353,6 +353,10 @@ async function stubbed(script, directory, options) {
       diskChecks.push(git.calls.length);
       return true;
     },
+    hasRoomToPull: () => {
+      diskChecks.push(git.calls.length);
+      return true;
+    },
     // Nobody at the terminal, unless a case answers the backup question.
     isInteractive: Boolean(given.prompt),
     prompt: given.prompt,
