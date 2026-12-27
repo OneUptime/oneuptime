@@ -30,7 +30,7 @@ use ou_notifications::email_service::{
 };
 use ou_notifications::email_settings::server_email_environment;
 use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
+use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings, SafeHtml};
 use ou_notifications::owed_emails::OwedEmail;
 use ou_notifications::smtp_egress::EgressPolicy;
 use serde_json::{Map, Value};
@@ -72,6 +72,26 @@ pub trait BillingMailer: Send + Sync + fmt::Debug {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Sends a simple message rendered from [`EmailEnvelope::simple_message`].
+    async fn send_simple_message(
+        &self,
+        recipient: &str,
+        subject: &str,
+        message: &SafeHtml,
+        project_id: Option<Uuid>,
+    ) -> Result<(), String> {
+        let envelope = EmailEnvelope::simple_message(subject, message);
+        let template = envelope.template_type.as_deref().unwrap_or_default();
+        self.send_template(
+            recipient,
+            &envelope.subject,
+            template,
+            envelope.vars,
+            project_id,
+        )
+        .await
     }
 }
 

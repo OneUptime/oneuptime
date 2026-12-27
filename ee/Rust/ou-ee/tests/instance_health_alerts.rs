@@ -386,7 +386,7 @@ async fn a_breach_is_opened_emailed_held_and_resolved() -> TestResult {
     );
     assert!(mailer.take().is_empty());
 
-    // Cleared: resolved, with what was measured.
+    // Cleared: resolved, with what was measured, and master admins are emailed.
     let mut cleared = check(false);
     cleared.observed_percent = Some(40.0);
     assert_eq!(
@@ -402,7 +402,25 @@ async fn a_breach_is_opened_emailed_held_and_resolved() -> TestResult {
     assert_eq!(resolved["after"], 40.0);
     assert_eq!(resolved["before"], Value::Null);
     assert_eq!(resolved["metadata"]["resolutionReason"], "ConditionCleared");
+    assert_eq!(resolved["metadata"]["resolvedEmailDelivered"], true);
+    assert_eq!(
+        resolved["metadata"]["resolvedEmailDelivery"],
+        json!({ "attempted": 2, "succeeded": 2, "failed": 0 })
+    );
     assert!(resolved["completedAt"].is_string());
+    let resolved_sent = mailer.take();
+    assert_eq!(resolved_sent.len(), 2);
+    assert_eq!(resolved_sent[0].template, "SimpleMessage.hbs");
+    assert_eq!(
+        resolved_sent[0].subject,
+        "RESOLVED: PostgreSQL health warning cleared on health.test"
+    );
+    let resolved_body = resolved_sent[0].vars["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(resolved_body.contains("PostgreSQL storage returned to 40.00%."));
+    assert!(resolved_body.contains("https://health.test/admin/health/postgres"));
+    assert!(resolved_body.contains("View PostgreSQL Health"));
 
     // No email delivered: failed, held through its cooldown, retried after it.
     mailer.fail(true);
@@ -537,6 +555,221 @@ async fn a_breach_is_opened_emailed_held_and_resolved() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_warning_escalates_when_critical_and_only_emailed_breaches_send_resolved() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    add_master_admins(&pool).await?;
+    let mailer = RecordingMailer::default();
+    let env = EnvSource::from_pairs([("HOST", "health.test"), ("HTTP_PROTOCOL", "https")]);
+    let notifier = HealthNotifier::new(&pool, Some(&mailer), &env);
+    let now = Utc::now();
+
+    // 1. Open as a warning (non-critical).
+    let mut warning = check(true);
+    warning.is_critical = false;
+    warning.badge_text = "Replication Slot Warning".to_string();
+    warning.breach_message = "Slot replica_1 is retaining WAL.".to_string();
+    let slot_note = |found: HealthCheck| HealthNotification {
+        event_type: POSTGRES_REPLICATION_SLOT_EVENT,
+        template: "PostgresHealthWarning.hbs",
+        health_route: "/health/postgres",
+        button_text: "View PostgreSQL Health",
+        is_enabled: true,
+        check: Some(found),
+        told_elsewhere_by: None,
+    };
+    assert_eq!(
+        evaluate_notification(&notifier, &slot_note(warning.clone()), now).await?,
+        NotificationOutcome::Notified {
+            succeeded: 2,
+            failed: 0
+        }
+    );
+    let opened = latest(&pool, POSTGRES_REPLICATION_SLOT_EVENT).await?;
+    assert_eq!(opened["metadata"]["notifiedAsCritical"], false);
+    assert_eq!(mailer.take().len(), 2);
+
+    // Still a warning -> unchanged.
+    assert_eq!(
+        evaluate_notification(&notifier, &slot_note(warning), now).await?,
+        NotificationOutcome::Unchanged
+    );
+    assert!(mailer.take().is_empty());
+
+    // 2. Escalates to critical (e.g. slot lost WAL) -> master admins emailed again.
+    let mut critical = check(true);
+    critical.is_critical = true;
+    critical.badge_text = "Replication Slot Critical".to_string();
+    critical.breach_message = "Slot replica_1 has lost its WAL.".to_string();
+    assert_eq!(
+        evaluate_notification(&notifier, &slot_note(critical.clone()), now).await?,
+        NotificationOutcome::Notified {
+            succeeded: 2,
+            failed: 0
+        }
+    );
+    let escalated = latest(&pool, POSTGRES_REPLICATION_SLOT_EVENT).await?;
+    assert_eq!(escalated["status"], "NotificationActive");
+    assert_eq!(escalated["metadata"]["notifiedAsCritical"], true);
+    let sent = mailer.take();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].vars["badgeType"], "critical");
+    assert_eq!(sent[0].vars["badgeText"], "Replication Slot Critical");
+
+    // Stays critical -> no third email.
+    assert_eq!(
+        evaluate_notification(&notifier, &slot_note(critical.clone()), now).await?,
+        NotificationOutcome::Unchanged
+    );
+    assert!(mailer.take().is_empty());
+
+    // 3. Resolves while mailer fails -> resolved row records resolvedEmailDelivered: false.
+    mailer.fail(true);
+    assert_eq!(
+        evaluate_notification(&notifier, &slot_note(check(false)), now).await?,
+        NotificationOutcome::Resolved
+    );
+    let resolved_failed = latest(&pool, POSTGRES_REPLICATION_SLOT_EVENT).await?;
+    assert_eq!(resolved_failed["metadata"]["resolvedEmailDelivered"], false);
+    assert_eq!(
+        resolved_failed["metadata"]["resolvedEmailDelivery"],
+        json!({ "attempted": 2, "succeeded": 0, "failed": 2 })
+    );
+    assert!(mailer.take().is_empty());
+    mailer.fail(false);
+
+    // 4. Open as warning, resolve without a mailer -> records resolvedEmailDelivered: false.
+    assert_eq!(
+        evaluate_notification(&notifier, &slot_note(check(true)), now).await?,
+        NotificationOutcome::Notified {
+            succeeded: 2,
+            failed: 0
+        }
+    );
+    let _ = mailer.take();
+    let silent = HealthNotifier::new(&pool, None, &EnvSource::new());
+    assert_eq!(
+        evaluate_notification(&silent, &slot_note(check(false)), now).await?,
+        NotificationOutcome::Resolved
+    );
+    let resolved_no_mailer = latest(&pool, POSTGRES_REPLICATION_SLOT_EVENT).await?;
+    assert_eq!(
+        resolved_no_mailer["metadata"]["resolvedEmailDelivered"],
+        false
+    );
+
+    // 5. Failed initial breach resolves without sending a resolved email.
+    mailer.fail(true);
+    assert_eq!(
+        evaluate_notification(&notifier, &slot_note(check(true)), now).await?,
+        NotificationOutcome::Notified {
+            succeeded: 0,
+            failed: 2
+        }
+    );
+    mailer.fail(false);
+    assert_eq!(
+        evaluate_notification(&notifier, &slot_note(check(false)), now).await?,
+        NotificationOutcome::Resolved
+    );
+    assert!(mailer.take().is_empty());
+    let resolved_from_failed = latest(&pool, POSTGRES_REPLICATION_SLOT_EVENT).await?;
+    assert_eq!(
+        resolved_from_failed["metadata"]["resolvedEmailDelivered"],
+        Value::Null
+    );
+
+    // 6. Breach opened via toldElsewhere does not escalate or send a resolved email.
+    sqlx::query(
+        r#"INSERT INTO "InstanceHealthLog" ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message", "metadata")
+           VALUES ($1, NOW(), NOW(), 1, 'PostgresDiskCapacityNotification', 'NotificationActive', 'Disk is full.', '{}')"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        evaluate_notification(
+            &notifier,
+            &notification(
+                true,
+                Some(check(true)),
+                Some("PostgresDiskCapacityNotification")
+            ),
+            now
+        )
+        .await?,
+        NotificationOutcome::ToldElsewhere
+    );
+    assert_eq!(
+        evaluate_notification(
+            &notifier,
+            &notification(
+                true,
+                Some(critical),
+                Some("PostgresDiskCapacityNotification")
+            ),
+            now
+        )
+        .await?,
+        NotificationOutcome::Unchanged
+    );
+    assert_eq!(
+        evaluate_notification(
+            &notifier,
+            &notification(
+                true,
+                Some(check(false)),
+                Some("PostgresDiskCapacityNotification")
+            ),
+            now
+        )
+        .await?,
+        NotificationOutcome::Resolved
+    );
+    assert!(mailer.take().is_empty());
+    let resolved_told_elsewhere = latest(&pool, POSTGRES_STORAGE_EVENT).await?;
+    assert_eq!(
+        resolved_told_elsewhere["metadata"]["resolvedEmailDelivered"],
+        Value::Null
+    );
+
+    // 7. Valkey resolved email without HOST configured (no link, Valkey subject).
+    let no_host_notifier = HealthNotifier::new(&pool, Some(&mailer), &EnvSource::new());
+    let redis_note = |found: HealthCheck| HealthNotification {
+        event_type: REDIS_PERSISTENCE_EVENT,
+        template: "RedisHealthWarning.hbs",
+        health_route: "/health/redis",
+        button_text: "View Valkey Health",
+        is_enabled: true,
+        check: Some(found),
+        told_elsewhere_by: None,
+    };
+    assert_eq!(
+        evaluate_notification(&no_host_notifier, &redis_note(check(true)), now).await?,
+        NotificationOutcome::Notified {
+            succeeded: 2,
+            failed: 0
+        }
+    );
+    let _ = mailer.take();
+    assert_eq!(
+        evaluate_notification(&no_host_notifier, &redis_note(check(false)), now).await?,
+        NotificationOutcome::Resolved
+    );
+    let redis_resolved = mailer.take();
+    assert_eq!(redis_resolved.len(), 2);
+    assert_eq!(
+        redis_resolved[0].subject,
+        "RESOLVED: Valkey health warning cleared"
+    );
+    assert!(redis_resolved[0].vars["message"]
+        .as_str()
+        .is_some_and(|body| !body.contains("<a href=")));
+    Ok(())
+}
+
+#[tokio::test]
 async fn postgres_health_opens_and_resolves_what_is_switched_on() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -636,6 +869,12 @@ async fn postgres_health_opens_and_resolves_what_is_switched_on() -> TestResult 
             "ConditionCleared"
         );
     }
+    let resolved_sent = mailer.take();
+    assert_eq!(resolved_sent.len(), 6);
+    assert!(resolved_sent.iter().all(|mail| {
+        mail.template == "SimpleMessage.hbs"
+            && mail.subject == "RESOLVED: PostgreSQL health warning cleared on health.test"
+    }));
 
     // A slot that holds WAL past the limit is notified; dropped, resolved.
     let mut holder = pool.acquire().await?;
@@ -757,6 +996,15 @@ async fn valkey_health_opens_and_resolves_what_is_switched_on() -> TestResult {
     let outcomes = evaluate_redis_health(&notifier, Some(&valkey), &sample_key, now).await?;
     assert!(outcomes.contains(&(REDIS_CONNECTION_EVENT, NotificationOutcome::Resolved)));
     assert!(outcomes.contains(&(REDIS_MEMORY_EVENT, NotificationOutcome::Unchanged)));
+    let resolved_sent = mailer.take();
+    assert_eq!(resolved_sent.len(), 2);
+    assert!(resolved_sent.iter().all(|mail| {
+        mail.template == "SimpleMessage.hbs"
+            && mail.subject == "RESOLVED: Valkey health warning cleared"
+            && mail.vars["message"]
+                .as_str()
+                .is_some_and(|body| !body.contains("<a href="))
+    }));
 
     // Without Valkey nothing can be told; switched off, the open ones resolve.
     configure(
