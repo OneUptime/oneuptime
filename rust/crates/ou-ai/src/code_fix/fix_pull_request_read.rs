@@ -195,31 +195,6 @@ impl FixPullRequestReads {
             .and_then(|check| FixProductionCheck::parse(&check)))
     }
 
-    /// Whether a merged pull request is watched with `check` here: a check this server runs,
-    /// or a pull request registered for its deploy's health alone, which it watches whatever
-    /// check it names.
-    async fn is_watched_here(
-        &self,
-        pull_request: &FixPullRequestRow,
-        check: FixProductionCheck,
-    ) -> bool {
-        if check.is_checked_here() {
-            return true;
-        }
-        if pull_request.ai_run_id.is_some() {
-            return false;
-        }
-        let mode: Option<Option<String>> = sqlx::query_scalar(
-            r#"SELECT "productionBaseline" #>> '{externalWatch,mode}' FROM "AIAgentTaskPullRequest"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(pull_request.id)
-        .fetch_optional(&self.pool)
-        .await
-        .unwrap_or_default();
-        mode.flatten().as_deref() == Some("DeployGuardrail")
-    }
-
     /// Writes what was read (`record`), then what follows from a new state or CI, best
     /// effort. `next_read_at`: when the sweep reads it again, left as it is when not given.
     /// Fails when the row cannot be written.
@@ -235,10 +210,7 @@ impl FixPullRequestReads {
         let is_merged = read.state == PullRequestState::Merged;
         // Merged is not fixed: a fix whose effect production shows is watched there from now on.
         let merged = if is_merged {
-            let check = match self.production_check_of(pull_request, task_types).await? {
-                Some(check) if self.is_watched_here(pull_request, check).await => Some(check),
-                _ => None,
-            };
+            let check = self.production_check_of(pull_request, task_types).await?;
             Some(fields_when_merged(
                 read.merge_commit_sha.as_deref(),
                 read.merged_at,
