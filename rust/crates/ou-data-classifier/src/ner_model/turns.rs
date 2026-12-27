@@ -7,6 +7,7 @@
 
 use super::budget::ModelStoreBudget;
 use super::scan::{ModelScanContext, CONTENT_STORE_KEY};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 /// Key of the model's turn inside a store's `contentScanState` JSON object.
@@ -15,8 +16,29 @@ const MODEL_TURN_STATE_KEY: &str = "model";
 /// Key of a place: the scan's in the state itself, the model's in its turn.
 const RESUME_AT_KEY: &str = "resumeAt";
 
+/// Key of how much of its store the last scan got around.
+const PART_KEY: &str = "part";
+
 /// Longest table/container name stored as a resume marker.
 const MAX_RESUME_NAME_LENGTH: usize = 512;
+
+/// How much of a store one scan got around: of its tables, indices or containers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanPart {
+    /// How many it went on by; where the names-and-addresses model went on by fewer, those.
+    pub passed: usize,
+    /// How many there are.
+    pub all: usize,
+}
+
+impl ScanPart {
+    /// Takes that of the last scan out of a store's state; none when the scan got around all.
+    pub fn take_from(state: &mut Map<String, Value>) -> Option<Self> {
+        state
+            .remove(PART_KEY)
+            .and_then(|part| serde_json::from_value(part).ok())
+    }
+}
 
 /// Where a store's next content scan goes on, by the name of a table, an index or a container.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -25,6 +47,8 @@ pub struct ScanPlaces {
     pub scan: Option<String>,
     /// The first one whose free text the names-and-addresses model has not read whole.
     pub model: Option<String>,
+    /// How much of the store the last scan got around, when that was not all of it.
+    pub part: Option<ScanPart>,
 }
 
 fn is_place(name: &str) -> bool {
@@ -45,6 +69,17 @@ impl ScanPlaces {
         Self {
             scan: place_in(state),
             model: place_in(models_turn),
+            part: state
+                .and_then(|state| state.get(PART_KEY))
+                .and_then(|part| ScanPart::deserialize(part).ok()),
+        }
+    }
+
+    /// Those of a scan that read nothing: the next one goes on where it would have.
+    pub fn unmoved(self) -> Self {
+        Self {
+            part: Some(ScanPart::default()),
+            ..self
         }
     }
 
@@ -57,6 +92,7 @@ impl ScanPlaces {
     pub fn write_to(&self, state: &mut Map<String, Value>) {
         state.remove(RESUME_AT_KEY);
         state.remove(MODEL_TURN_STATE_KEY);
+        state.remove(PART_KEY);
         if let Some(name) = self.scan.as_ref().filter(|name| is_place(name)) {
             state.insert(RESUME_AT_KEY.to_string(), json!(name));
         }
@@ -65,6 +101,9 @@ impl ScanPlaces {
                 MODEL_TURN_STATE_KEY.to_string(),
                 json!({ RESUME_AT_KEY: name }),
             );
+        }
+        if let Some(part) = &self.part {
+            state.insert(PART_KEY.to_string(), json!(part));
         }
     }
 }
@@ -151,7 +190,9 @@ impl ScanTurns {
     /// Where the next scan goes on, once this one is over.
     pub fn places(&self) -> ScanPlaces {
         let name_of = |at: Option<usize>| at.and_then(|at| self.names.get(at)).cloned();
-        let scan = name_of(self.unread_from(self.scan_at));
+        let left = self.unread_from(self.scan_at);
+        let scan = name_of(left);
+        let mut passed = self.passed(self.scan_at, left);
         let model = match &self.budget {
             None => None,
             // It read nothing, so its place stays: except in a scan that was cut short, or each
@@ -161,10 +202,22 @@ impl ScanTurns {
             }
             Some(_) => {
                 let waiting = self.current.filter(|_| self.is_models_turn);
-                name_of(self.model_left.or(waiting))
+                let left = self.model_left.or(waiting);
+                // Back where it began, it had all of them.
+                let is_round = self.has_model_begun && left == Some(self.model_at);
+                passed = passed.min(self.passed(self.model_at, left.filter(|_| !is_round)));
+                name_of(left)
             }
         };
-        ScanPlaces { scan, model }
+        let all = self.names.len();
+        let part = (passed < all).then_some(ScanPart { passed, all });
+        ScanPlaces { scan, model, part }
+    }
+
+    /// How many a turn that began with number `start` went on by, when it left number `left`.
+    fn passed(&self, start: usize, left: Option<usize>) -> usize {
+        let all = self.names.len();
+        left.map_or(all, |left| (left + all - start) % all)
     }
 
     /// Notes that the one whose turn it was is read, and whether the model read all of its text.
@@ -229,6 +282,15 @@ mod tests {
         ScanPlaces {
             scan: scan.map(str::to_string),
             model: model.map(str::to_string),
+            part: None,
+        }
+    }
+
+    /// `places` after a scan that got around `passed` of `all`.
+    fn after(passed: usize, all: usize, places: ScanPlaces) -> ScanPlaces {
+        ScanPlaces {
+            part: Some(ScanPart { passed, all }),
+            ..places
         }
     }
 
@@ -248,17 +310,23 @@ mod tests {
     #[test]
     fn the_places_of_a_store_are_kept_in_its_state() {
         let mut state = Map::from_iter([("etags".to_string(), json!({ "a.csv": "1" }))]);
-        let places = at(Some("public.orders"), Some("public.users"));
+        let places = after(3, 40, at(Some("public.orders"), Some("public.users")));
         places.write_to(&mut state);
         assert_eq!(
             Value::Object(state.clone()),
             json!({
                 "etags": { "a.csv": "1" },
                 "resumeAt": "public.orders",
-                "model": { "resumeAt": "public.users" }
+                "model": { "resumeAt": "public.users" },
+                "part": { "passed": 3, "all": 40 }
             })
         );
         assert_eq!(ScanPlaces::read(Some(&state)), places);
+        assert_eq!(ScanPart::take_from(&mut state), places.part);
+        assert_eq!(ScanPart::take_from(&mut state), None);
+        let unmoved = after(0, 0, at(Some("public.orders"), Some("public.users")));
+        assert_eq!(places.unmoved(), unmoved);
+        unmoved.write_to(&mut state);
         ScanPlaces::default().write_to(&mut state);
         assert_eq!(
             Value::Object(state),
@@ -274,6 +342,8 @@ mod tests {
             json!({ "resumeAt": too_long, "model": { "resumeAt": 42 } }),
             json!({ "resumeAt": null, "model": { "resumeAt": "" } }),
             json!({ "resumeAt": {}, "model": { "resumeAt": too_long } }),
+            json!({ "part": 4 }),
+            json!({ "part": { "passed": -1, "all": "40" } }),
         ] {
             assert_eq!(
                 ScanPlaces::read(bad.as_object()),
@@ -322,7 +392,7 @@ mod tests {
             places = turns.places();
         }
         assert_eq!(scans, [["a", "b"], ["c", "d"], ["e", "a"]]);
-        assert_eq!(places, at(Some("b"), None));
+        assert_eq!(places, after(2, 5, at(Some("b"), None)));
     }
 
     #[test]
@@ -342,7 +412,7 @@ mod tests {
             }
             true
         });
-        assert_eq!(turns.places(), at(None, Some("b")));
+        assert_eq!(turns.places(), after(2, 4, at(None, Some("b"))));
 
         // The first with text that takes all of its time passes the turn on.
         let budget = ModelBudget::for_scope(BudgetScope::Content);
@@ -357,7 +427,18 @@ mod tests {
             true
         });
         assert_eq!(read, ["ids", "big", "next"]);
-        assert_eq!(turns.places(), at(None, Some("next")));
+        assert_eq!(turns.places(), after(2, 3, at(None, Some("next"))));
+
+        // Where it is the only one, the model got around all there is.
+        let budget = ModelBudget::for_scope(BudgetScope::Content);
+        let model = model_of(budget.clone());
+        let store = budget.for_store(CONTENT_STORE_KEY);
+        let mut turns = ScanTurns::new(names(&["big"]), Some(&model), ScanPlaces::default());
+        read_in_turn(&mut turns, |_| {
+            store.note_values(100, 40);
+            true
+        });
+        assert_eq!(turns.places(), at(None, Some("big")));
     }
 
     #[test]
@@ -384,7 +465,7 @@ mod tests {
 
         let (read, places) = scan(at(Some("t7"), Some("t2")));
         assert_eq!(read, ["t2", "t3", "t7", "t8"]);
-        assert_eq!(places, at(Some("t9"), Some("t4")));
+        assert_eq!(places, after(2, 9, at(Some("t9"), Some("t4"))));
 
         let mut places = ScanPlaces::default();
         let mut scans = Vec::new();
@@ -403,7 +484,7 @@ mod tests {
                 "t9 t1 t2 t3"
             ]
         );
-        assert_eq!(places, at(Some("t4"), Some("t2")));
+        assert_eq!(places, after(2, 9, at(Some("t4"), Some("t2"))));
     }
 
     #[test]
@@ -431,10 +512,10 @@ mod tests {
 
         let (read, places) = scan(at(Some("b"), Some("c")), 1);
         assert_eq!(read, ["c"]);
-        assert_eq!(places, at(Some("b"), None));
+        assert_eq!(places, after(0, 4, at(Some("b"), None)));
         let (read, places) = scan(places, 1);
         assert_eq!(read, ["b"]);
-        assert_eq!(places, at(Some("c"), None));
+        assert_eq!(places, after(1, 4, at(Some("c"), None)));
     }
 
     #[test]

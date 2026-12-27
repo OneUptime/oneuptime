@@ -6,21 +6,21 @@
 //! counts only findings seen lately, and older ones are pruned here. A finding a person confirmed
 //! keeps its High confidence whatever a later scan is sure of.
 
+use super::rounds::{ScanRounds, ROUNDS_KEY};
 use super::sampler::ContentScanResult;
 use super::setup::{CustomDataType, ScanSetup};
 use crate::data_observability::data_type_catalog::DATA_TYPE_CATALOG;
 use crate::data_security::ai::jobs::{
     queue_data_type_discovery, queue_field_suggestions, queue_finding_verdicts,
 };
-use crate::data_security::checks::counted_since;
 use crate::data_security::data_type_proving::record_store_scan as record_proving_store_scan;
 use crate::data_security::field_suggestion_state::with_pending_fields;
 use crate::data_security::fingerprints::{counted, kept, Fingerprint};
-use crate::data_security::store::SCAN_BEFORE_KEY;
 use crate::data_security::store_row::StoreRow;
 use crate::kept_by_choice::SamplesWhileKept;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::LocationFindings;
+use ou_data_classifier::ner_model::ScanPart;
 use ou_data_classifier::password_hashes::MAX_PLAINTEXT_PASSWORD_FIELDS;
 use ou_data_classifier::FieldClassification;
 use ou_database_agent::js::utf16_prefix;
@@ -510,10 +510,15 @@ async fn record_scan_with_kind(
         ],
     );
     write_scan(service, row).await;
+    let (fingerprints, scanned_at, rounds) = known_before(pool, scan.data_store_id).await?;
+    let mut rounds = ScanRounds::read(rounds.as_ref(), scanned_at);
     // What this scan read counts as read once what was found in it is saved: the next one starts
     // where this one did.
     let mut state = if missed == 0 {
-        result.next_state.clone().unwrap_or_default()
+        let mut state = result.next_state.clone().unwrap_or_default();
+        rounds.add(ScanPart::take_from(&mut state), now);
+        state.insert(ROUNDS_KEY.to_string(), json!(rounds));
+        state
     } else {
         kept_state(pool, scan.data_store_id).await?
     };
@@ -523,11 +528,7 @@ async fn record_scan_with_kind(
     password_fields.dedup();
     password_fields.truncate(MAX_PLAINTEXT_PASSWORD_FIELDS);
     state.insert(PASSWORD_FIELDS_KEY.to_string(), json!(password_fields));
-    let (fingerprints, scanned_at) = known_before(pool, scan.data_store_id).await?;
-    if let Some(at) = scanned_at {
-        state.insert(SCAN_BEFORE_KEY.to_string(), json!(iso(at)));
-    }
-    let since = counted_since(now, Duration::hours(interval_in_hours), scanned_at);
+    let since = rounds.counted_since(now, Duration::hours(interval_in_hours));
     let is_ai_enabled = if written > 0 || !result.unplaced_fields.is_empty() {
         let enabled: Option<Option<bool>> = sqlx::query_scalar(
             r#"SELECT "enableAi" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -586,7 +587,7 @@ async fn record_scan_with_kind(
         .write(Value::Object(columns))
         .await
         .map_err(|error| error.to_string())?;
-    prune_old_findings(pool, scan.data_store_id, now).await;
+    prune_old_findings(pool, scan.data_store_id, now, since).await;
 
     if !result.shadow_counts.is_empty() {
         record_proving_store_scan(pool, scan.project_id, scan.data_store_id, result, now).await;
@@ -628,15 +629,17 @@ async fn kept_state(pool: &PgPool, data_store_id: Uuid) -> Result<Map<String, Va
     })
 }
 
-/// The store's fingerprints, and when the last scan before this one was.
-async fn known_before(
-    pool: &PgPool,
-    data_store_id: Uuid,
-) -> Result<(Option<Value>, Option<DateTime<Utc>>), String> {
-    let row: Option<(Option<Value>, Option<DateTime<Utc>>)> = sqlx::query_as(
-        r#"SELECT "fingerprints", "contentScannedAt" FROM "DataStore" WHERE "_id" = $1"#,
+/// What the scans before this one left of a store: its fingerprints, when the last of them was, and
+/// how they got around it ([`ScanRounds`]).
+type KnownBefore = (Option<Value>, Option<DateTime<Utc>>, Option<Value>);
+
+async fn known_before(pool: &PgPool, data_store_id: Uuid) -> Result<KnownBefore, String> {
+    let row: Option<KnownBefore> = sqlx::query_as(
+        r#"SELECT "fingerprints", "contentScannedAt", "contentScanState" -> $2
+           FROM "DataStore" WHERE "_id" = $1"#,
     )
     .bind(data_store_id)
+    .bind(ROUNDS_KEY)
     .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;
@@ -746,13 +749,19 @@ async fn write_scan(service: &PgService, row: PgRow) {
     }
 }
 
-/// `pruneOldFindings`: what no scan has seen for ninety days goes.
-async fn prune_old_findings(pool: &PgPool, data_store_id: Uuid, now: DateTime<Utc>) {
+/// `pruneOldFindings`: what no scan has seen for ninety days goes, unless it still counts, as what
+/// one saw at `counted_since` or later does.
+async fn prune_old_findings(
+    pool: &PgPool,
+    data_store_id: Uuid,
+    now: DateTime<Utc>,
+    counted_since: DateTime<Utc>,
+) {
     let pruned = sqlx::query(
         r#"DELETE FROM "DataStoreFinding" WHERE "dataStoreId" = $1 AND "lastSeenAt" < $2"#,
     )
     .bind(data_store_id)
-    .bind(now - Duration::days(FINDING_RETENTION_IN_DAYS))
+    .bind(counted_since.min(now - Duration::days(FINDING_RETENTION_IN_DAYS)))
     .execute(pool)
     .await;
     if let Err(error) = pruned {

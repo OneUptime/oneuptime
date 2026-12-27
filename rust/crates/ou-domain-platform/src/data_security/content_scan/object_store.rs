@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::{DataStoreLocationKind, LocationFindings};
 use ou_data_classifier::finding_tally::{MAX_COUNTED_DISTINCT_VALUES, MAX_MASKED_SAMPLES};
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
-use ou_data_classifier::ner_model::{get_model_warnings, ScanPlaces, CONTENT_STORE_KEY};
+use ou_data_classifier::ner_model::{get_model_warnings, ScanPart, ScanPlaces, CONTENT_STORE_KEY};
 use ou_data_classifier::password_hashes::MAX_PLAINTEXT_PASSWORD_FIELDS;
 use ou_data_classifier::path_pattern::{object_extension, to_path_pattern};
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
@@ -1058,9 +1058,14 @@ pub async fn sample_storage_account(
         CONTAINER_STATES_KEY.to_string(),
         Value::Object(states.collect()),
     )]);
+    let first_left = parts.iter().position(|part| part.is_left);
     let places = ScanPlaces {
         scan: left.first().map(ToString::to_string),
         model: None,
+        part: first_left.map(|passed| ScanPart {
+            passed,
+            all: names.len(),
+        }),
     };
     places.write_to(&mut state);
     result.next_state = Some(state);
@@ -2684,6 +2689,8 @@ mod tests {
                 ["Containers left to the next scan, which starts with them: 14 of 24."]
             );
             assert!(known.unknown(&scan.warnings).is_empty());
+            let part = ScanPlaces::read(scan.next_state.as_ref()).part;
+            assert_eq!(part.map(|part| (part.passed, part.all)), Some((10, 24)));
             // What is in the ones that it left is still known.
             assert_eq!(scan.plaintext_password_fields.len(), with_passwords);
             read.extend(scan.read_log);

@@ -272,7 +272,7 @@ Slå **Gem maskerede prøver** fra i projektets indstillinger for kun at gemme a
 
 Kopier af data mellem datalagre findes ud fra fingeraftryk, ikke værdier: 128 tal på 16 bit for hver datatype, hashet med en nøgle, der tilhører projektet (se [Sådan forbliver fingeraftryk private](/docs/data-security/flows-access-residency#sådan-forbliver-fingeraftryk-private)).
 
-Et fund tæller med for sit datalager i 30 dage efter, at en scanning sidst så det, da en prøve kan overse noget, der stadig er der. Når et datalager scannes sjældnere end hver 15. dag, tæller det, som de seneste to scanninger så, også med. Et fund, der ikke er set i 90 dage, slettes. Et datalager gemmer højst 2.000 fund.
+Et fund tæller med for sit datalager i 30 dage efter, at en scanning sidst så det, da en prøve kan overse noget, der stadig er der. Når et datalager scannes sjældnere end hver 15. dag, tæller det, som de seneste to scanninger så, også med. Et datalager, som det tager flere scanninger at læse helt, beholder sine fund, indtil det er læst helt to gange mere uden dem. Et fund, der ikke er set i 90 dage, slettes, når det ikke længere tæller med. Et datalager gemmer højst 2.000 fund.
 
 ## Indstillinger
 
