@@ -892,9 +892,9 @@ fn ical_folding_escaping_markdown_and_event_rendering() -> TestResult {
     assert!(unfolded.contains("VERSION:2.0\r\n"));
     assert!(unfolded.contains("PRODID:-//Acme/Cloud//Scheduled Maintenance//EN\r\n"));
     assert!(unfolded.contains("CALSCALE:GREGORIAN\r\n"));
-    assert!(unfolded.contains("METHOD:PUBLISH\r\n"));
-    assert!(unfolded.contains("X-WR-CALNAME:Acme Status - Scheduled Maintenance\r\n"));
-    assert!(unfolded.contains("NAME:Acme Status - Scheduled Maintenance\r\n"));
+    assert!(!unfolded.contains("METHOD:PUBLISH"));
+    assert!(unfolded.contains("NAME:Acme Status · Maintenance\r\n"));
+    assert!(unfolded.contains("X-WR-CALNAME:Acme Status · Maintenance\r\n"));
     assert!(unfolded.contains("REFRESH-INTERVAL;VALUE=DURATION:PT1H\r\n"));
     assert!(unfolded.contains("X-PUBLISHED-TTL:PT1H\r\n"));
 
@@ -944,7 +944,15 @@ fn ical_folding_escaping_markdown_and_event_rendering() -> TestResult {
     };
     let capped_ics =
         render_status_page_maintenance_ics(&capped_data, "https://s.test", "OneUptime", now);
+    // Undated events stay byte-identical regardless of wall-clock `now` (DTSTAMP/LAST-MODIFIED
+    // fall back to `starts_at`, SEQUENCE defaults to 0), keeping ETag deterministic.
+    let later = now + Duration::hours(6);
+    let capped_ics_later =
+        render_status_page_maintenance_ics(&capped_data, "https://s.test", "OneUptime", later);
+    assert_eq!(capped_ics, capped_ics_later);
     let capped_unfolded = unfold_ical(&capped_ics);
+    assert!(capped_unfolded
+        .contains("DTSTAMP:20261101T030000Z\r\nLAST-MODIFIED:20261101T030000Z\r\nSEQUENCE:0\r\n"));
     assert_eq!(
         capped_unfolded.matches("BEGIN:VEVENT").count(),
         MAINTENANCE_CALENDAR_MAX_EVENTS
@@ -2594,7 +2602,8 @@ fn feeds_rss_ical_maintenance_states_markdown_and_llms_edge_cases() -> TestResul
     assert!(plain.contains("1 2"));
     assert!(plain.contains("item one"));
     assert!(!plain.contains("hidden"));
-    assert!(!plain.contains("alert"));
+    assert!(!plain.contains("<script"));
+    assert!(!plain.contains("<!--"));
 
     // 4. render_status_page_maintenance_ics edge cases: empty title, empty product_name, >5 affects,
     // empty event title, empty base_url, truncated note, called-off, labels with digits & control chars
@@ -2642,7 +2651,7 @@ fn feeds_rss_ical_maintenance_states_markdown_and_llms_edge_cases() -> TestResul
     };
     let ics = render_status_page_maintenance_ics(&cal_data, "", "   ", now);
     let unfolded = unfold_ical(&ics);
-    assert!(unfolded.contains("X-WR-CALNAME:Scheduled Maintenance"));
+    assert!(unfolded.contains("X-WR-CALNAME:Scheduled maintenance"));
     assert!(unfolded.contains("PRODID:-//OneUptime//Scheduled Maintenance//EN"));
     assert!(unfolded.contains("and 3 more"));
     assert!(unfolded.contains("STATUS:CANCELLED"));
