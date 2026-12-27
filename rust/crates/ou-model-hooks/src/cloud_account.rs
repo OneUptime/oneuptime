@@ -309,7 +309,7 @@ impl ModelHooks for CloudAccountHooks {
         if !settings::writes_ai_access(ANY_CLOUD, data) && !data.contains_key(LOG_READS) {
             return Ok(OnUpdate::new(update_by));
         }
-        settings::refuse_server_only(&update_by)?;
+        settings::refuse_server_only(&update_by.data, &update_by.props)?;
         let select: Map<String, Value> = ["_id", "projectId", "provider", LOG_READS]
             .into_iter()
             .map(|column| (column.to_string(), Value::Bool(true)))
