@@ -2439,6 +2439,22 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # the end of this file (#12977).
         client_max_body_size 4M;
 
+        # A proxy of one's own in front of OneUptime ends TLS and passes gRPC
+        # on over HTTP/1.1, as Caddy, Traefik, HAProxy and Apache do unless
+        # told otherwise. The status of a call is a trailer, and nginx writes
+        # trailers to an HTTP/1.1 answer only where add_trailer says there may
+        # be some: without it an exporter was told that a batch failed which
+        # OneUptime had taken. A refusal has its status in the headers, where
+        # it ends the answer; over HTTP/1.1 it is repeated as a trailer, as
+        # the proxy may send the headers on before it sees that nothing
+        # follows them. HTTP/2 needs none of this, and there add_trailer
+        # would keep a refusal's headers from ending the answer, which gRPC
+        # clients then take for a failed connection.
+        if ($server_protocol = HTTP/1.1) {
+            add_trailer grpc-status $upstream_http_grpc_status always;
+            add_trailer grpc-message $upstream_http_grpc_message always;
+        }
+
         grpc_pass ${BACKEND_INGEST_GRPC_TARGET};
     }
 
@@ -3632,6 +3648,11 @@ ${NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE}
         grpc_send_timeout 120s;
 
         client_max_body_size 4M;
+
+        if ($server_protocol = HTTP/1.1) {
+            add_trailer grpc-status $upstream_http_grpc_status always;
+            add_trailer grpc-message $upstream_http_grpc_message always;
+        }
 
         grpc_pass ${BACKEND_INGEST_GRPC_TARGET};
     }
