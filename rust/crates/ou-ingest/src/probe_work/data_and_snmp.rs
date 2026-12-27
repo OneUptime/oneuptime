@@ -1,4 +1,8 @@
 use super::*;
+use ou_domain_core::claim_set_aside::{
+    claim_set_aside_statement, run_set_aside_rounds, ClaimRowSource, ClaimSetAside, SetAsideCounts,
+    SET_ASIDE_FOR_MINUTES, SET_ASIDE_PER_CLAIM, SET_ASIDE_SPREAD_IN_MINUTES,
+};
 
 impl PgProbeWorkStore {
     /// Claims due self-managed `"DataStore"` rows for Data Security scanning
@@ -66,6 +70,9 @@ impl PgProbeWorkStore {
         .bind(&claimable_kinds)
         .fetch_all(&self.pool)
         .await?;
+
+        self.set_aside_unclaimable_content_scans(probe_uuid, now, &claimable_kinds)
+            .await;
 
         let mut stores = Vec::with_capacity(rows.len());
         let mut settings_cache: HashMap<Uuid, DataSecurityProjectConfig> = HashMap::new();
@@ -146,6 +153,72 @@ impl PgProbeWorkStore {
         }
 
         Ok(stores)
+    }
+
+    /// Sets aside stepped-over unclaimable due DataStores and schedules unscheduled
+    /// (`nextContentScanAt IS NULL`) rows (`DataSecurityProbeClaim`, issue #7919).
+    async fn set_aside_unclaimable_content_scans(
+        &self,
+        probe_id: Uuid,
+        now: DateTime<Utc>,
+        claimable_kinds: &[String],
+    ) {
+        let sources = [ClaimRowSource {
+            from: r#""DataStore" ds"#,
+            where_sql: r#"ds."scanProbeId" = $1"#,
+        }];
+        let sql = claim_set_aside_statement(&ClaimSetAside {
+            table: "DataStore",
+            alias: "ds",
+            due_column: "nextContentScanAt",
+            sources: &sources,
+            joins: r#"LEFT JOIN "Project" p ON ds."projectId" = p."_id"
+        LEFT JOIN "Probe" pr ON ds."scanProbeId" = pr."_id"
+        LEFT JOIN "DataSecuritySetting" s
+          ON s."projectId" = ds."projectId" AND s."deletedAt" IS NULL"#,
+            is_probes_row: r#"ds."scanProbeId" = $1"#,
+            claimable: r#"ds."isContentScanEnabled" = true
+          AND ds."isArchived" = false
+          AND ds."deletedAt" IS NULL
+          AND ds."kind" = ANY($7::text[])
+          AND ds."probeConnectionVariable" IS NOT NULL
+          AND ds."probeConnectionVariable" <> ''
+          AND COALESCE(s."isContentScanEnabled", true) = true
+          AND pr."_id" IS NOT NULL
+          AND pr."isGlobalProbe" = false
+          AND pr."projectId" = ds."projectId"
+          AND pr."deletedAt" IS NULL
+          AND p."_id" IS NOT NULL
+          AND p."deletedAt" IS NULL
+          AND p."isBlocked" = false
+          AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($6::text[]))
+          AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($6::text[]))"#,
+            make_unscheduled_due_when: Some("TRUE"),
+        });
+        let statuses = active_statuses();
+        let kinds = claimable_kinds.to_vec();
+        run_set_aside_rounds("claim_data_security_work", probe_id, || {
+            let sql = sql.clone();
+            let statuses = statuses.clone();
+            let kinds = kinds.clone();
+            async move {
+                let (set_aside, made_due): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(probe_id)
+                    .bind(now)
+                    .bind(SET_ASIDE_PER_CLAIM)
+                    .bind(SET_ASIDE_FOR_MINUTES)
+                    .bind(SET_ASIDE_SPREAD_IN_MINUTES)
+                    .bind(&statuses)
+                    .bind(&kinds)
+                    .fetch_one(&self.pool)
+                    .await?;
+                Ok(SetAsideCounts {
+                    set_aside,
+                    made_due,
+                })
+            }
+        })
+        .await;
     }
 
     /// Returns the soonest `nextContentScanAt > after` for scannable stores on `probe_id`

@@ -5,6 +5,7 @@
 pub mod account_emails;
 pub mod app_platforms;
 pub mod billing_projects;
+pub mod claim_set_aside;
 pub mod cloud_budgets;
 pub mod cloud_cost_groups;
 pub mod cloud_cost_reports;

@@ -60,6 +60,22 @@ fn planned(kind: CheckKind) -> Planned {
                 WHERE cloud."_id" = r."openStackCloudId")"#,
             as_json("cloud")
         ),
+        set_aside_sources: vec![
+            (
+                r#""OpenStackCloudCheck" r"#.to_string(),
+                r#"r."probeId" = $1"#.to_string(),
+            ),
+            (
+                r#""OpenStackCloudCheck" r INNER JOIN "OpenStackCloud" cloud ON cloud."_id" = r."openStackCloudId""#
+                    .to_string(),
+                r#"r."probeId" IS NULL AND cloud."collectionProbeId" = $1"#.to_string(),
+            ),
+        ],
+        set_aside_extra_joins: r#"LEFT JOIN "OpenStackCloud" cloud ON cloud."_id" = r."openStackCloudId""#,
+        set_aside_is_probes_row: r#"(r."probeId" = $1 OR (r."probeId" IS NULL AND cloud."collectionProbeId" = $1))"#,
+        set_aside_claimable_self: format!(
+            r#"{is_on} AND cloud."_id" IS NOT NULL AND cloud."deletedAt" IS NULL"#
+        ),
     }
 }
 

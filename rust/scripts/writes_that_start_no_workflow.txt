@@ -68,6 +68,10 @@ rust/crates/ou-db-pg/src/rule_emptied_limits.rs
   clear_after_switch_on: UPDATE {} - Node: RuleEmptiedLimits.clearAfterSwitchOn, raw SQL
   write_notes: UPDATE {} - Node: RuleEmptiedLimits.writeNotes, raw SQL
 
+rust/crates/ou-domain-core/src/claim_set_aside.rs
+  claim_set_aside_statement: UPDATE {table} - Node: ClaimSetAside.setAside, raw SQL pushing unclaimable due times forward
+  claim_set_aside_statement: UPDATE {table} - Node: ClaimSetAside.madeDue, raw SQL setting due times on unscheduled rows
+
 rust/crates/ou-domain-core/src/cloud_budgets/alerts.rs
   decide: UPDATE {} - the table is CloudBudget or OpenStackBudget, which have no workflows
   try_resolve_unchecked_alerts: UPDATE {table} - the table is CloudBudget or OpenStackBudget, which have no workflows

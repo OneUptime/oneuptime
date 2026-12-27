@@ -296,6 +296,13 @@ impl CollectionKind {
             } else {
                 as_json("r")
             },
+            set_aside_sources: vec![(
+                format!(r#""{}" r"#, self.table),
+                r#"r."collectionProbeId" = $1"#.to_string(),
+            )],
+            set_aside_extra_joins: "",
+            set_aside_is_probes_row: r#"r."collectionProbeId" = $1"#,
+            set_aside_claimable_self: self.is_by_probe.to_string(),
         }
     }
 
