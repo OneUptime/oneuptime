@@ -1415,4 +1415,84 @@ mod coverage_push_tests {
 
         Ok(())
     }
+
+    #[tokio::test]
+    async fn project_defaults_readers_handle_nullable_columns_without_panicking() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let reseller_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version")
+               VALUES ($1, 'NullDefCo', $2, 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("nulldef-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version")
+               VALUES ($1, $2, NULL, $3, 1)"#,
+        )
+        .bind(uid)
+        .bind(format!("nulldef-{sfx}@acme.test"))
+        .bind(format!("nulldefu-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Reseller" (
+                   "_id", "resellerId", "name", "description", "username", "password",
+                   "enableTelemetryFeatures", "version"
+               ) VALUES ($1, $2, 'NullR', 'desc', 'u', 'p', NULL, 1)"#,
+        )
+        .bind(reseller_id)
+        .bind(format!("r-null-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "defaultIncidentRetentionInDays" = NULL,
+                   "defaultAlertRetentionInDays" = NULL,
+                   "defaultTelemetryRetentionInDays" = NULL,
+                   "maxTelemetryRetentionInDays" = NULL
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .execute(&pool)
+        .await?;
+
+        let project_table = find_table("Project").ok_or("Project table")?;
+        let patch =
+            apply_server_retention_defaults(&service, project_table, &pid.to_string()).await;
+        assert!(patch.is_empty());
+
+        let records = default_records_of_new_project(
+            &service,
+            &pid.to_string(),
+            Some(&uid.to_string()),
+            Some(&reseller_id.to_string()),
+            true,
+        )
+        .await?;
+        assert!(!records.rows.is_empty());
+
+        let relay = PermissionRefreshRelay::default();
+        seed_project_defaults(
+            &service,
+            &pid.to_string(),
+            Some(&uid.to_string()),
+            false,
+            &relay,
+        )
+        .await?;
+
+        Ok(())
+    }
 }
