@@ -11,7 +11,6 @@ use ou_frontend_host::docs::{
     read_bounded_report_body, scrub_search_query_pii, DocsContentStore, DocsEngine, DocsNavGroup,
     DocsNavLink, DocsPlaceholderContext, DocsScreenManifest, SUPPORTED_DOCS_LANGUAGES,
 };
-use ou_frontend_host::ingress::EdgeRateLimiter;
 use ou_frontend_host::spa::{
     apply_product_branding_to_manifest, get_install_script_entry, install_not_found_text,
     is_frontend_static_file_path, is_route_reserved_against_spa_fallback,
@@ -123,7 +122,6 @@ async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling(
         config: Arc::new(spa_cfg),
         resolver,
         branding: Arc::new(StaticProductBrandingProvider(Some(brand))),
-        rss_limiter: Arc::new(EdgeRateLimiter::default()),
         calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     };
 

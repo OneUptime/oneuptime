@@ -11,7 +11,6 @@ use std::sync::Arc;
 use axum::http::{header, HeaderMap, HeaderValue, Uri};
 use http_body_util::BodyExt;
 use ou_config::EnvSource;
-use ou_frontend_host::ingress::EdgeRateLimiter;
 use ou_frontend_host::spa::{
     entry_script_src, files_root_from, frontend_environment, frontend_environment_script,
     image_app_public_dirs, image_files_root, is_enterprise_edition_requested,
@@ -37,7 +36,6 @@ fn host_with(config: SpaHostConfig) -> SpaHostState {
         config: Arc::new(config),
         branding: Arc::new(StaticProductBrandingProvider(None)),
         resolver: Arc::new(InMemoryFrontendResolver::default()),
-        rss_limiter: Arc::new(EdgeRateLimiter::default()),
         calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     }
 }

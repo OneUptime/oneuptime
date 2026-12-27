@@ -1,6 +1,5 @@
 //! Frontend HTTP helpers: primary-host matching, `X-Request-Id` propagation,
-//! immutable hashed static-asset cache keys & headers, per-IP edge rate limiting,
-//! and precompressed asset serving (`.br` / `.gz` + level-5 gzip fallback)
+//! immutable hashed static-asset cache keys & headers, and precompressed asset serving (`.br` / `.gz` + level-5 gzip fallback)
 //! (`#13756`, `#14410`).
 
 use crate::feeds::format_rfc2822_utc;
@@ -15,19 +14,11 @@ use flate2::Compression;
 use ou_http_kit::content_negotiation::{
     accepted_encodings_from_headers, etag_for_encoding, if_none_match_matches,
 };
-use parking_lot::Mutex;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::io::Write;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
-
-/// Default per-IP edge rate limit (`60 req/s`).
-pub const DEFAULT_EDGE_RATE_LIMIT_RPS: f64 = 60.0;
-/// Default per-IP edge burst size (`120`).
-pub const DEFAULT_EDGE_RATE_LIMIT_BURST: f64 = 120.0;
+use std::time::SystemTime;
 
 /// Minimum body length in bytes for on-the-fly gzip compression fallback (`1000 B`).
 pub const GZIP_MIN_LENGTH_BYTES: usize = 1000;
@@ -211,96 +202,6 @@ pub fn apply_static_asset_headers(
             header::CACHE_CONTROL,
             HeaderValue::from_static("public, max-age=31536000, immutable"),
         );
-    }
-}
-
-// ============================================================================
-// Per-IP Edge Rate Limiter (60 r/s, burst 120, HTTP 429)
-// ============================================================================
-
-#[derive(Debug, Clone)]
-struct TokenBucket {
-    tokens: f64,
-    last_refill: Instant,
-}
-
-/// How many clients' buckets are kept at a time.
-const MOST_BUCKETS: usize = 100_000;
-
-/// Per-IP token-bucket edge rate limiter protecting public feeds and endpoints.
-#[derive(Debug)]
-pub struct EdgeRateLimiter {
-    rps: f64,
-    burst: f64,
-    buckets: Mutex<HashMap<IpAddr, TokenBucket>>,
-}
-
-impl Default for EdgeRateLimiter {
-    fn default() -> Self {
-        Self::new(DEFAULT_EDGE_RATE_LIMIT_RPS, DEFAULT_EDGE_RATE_LIMIT_BURST)
-    }
-}
-
-impl EdgeRateLimiter {
-    /// Creates a rate limiter allowing `rps` sustained requests per second with `burst` capacity.
-    pub fn new(rps: f64, burst: f64) -> Self {
-        Self {
-            rps: rps.max(0.1),
-            burst: burst.max(1.0),
-            buckets: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Returns `true` if `path` is subject to edge rate limiting.
-    pub fn applies_to_path(path: &str) -> bool {
-        path.starts_with("/status-page-api/") || path.starts_with("/public-dashboard-api/")
-    }
-
-    /// Attempts to consume 1 token for `client_ip` at instant `now`. Returns `false` if rate-limited (`429`).
-    pub fn check(&self, client_ip: IpAddr, now: Instant) -> bool {
-        let mut guard = self.buckets.lock();
-        if guard.len() > MOST_BUCKETS {
-            // A bucket that had the time to fill up is what a client without one begins with.
-            let fills_in = (self.burst / self.rps).min(60.0);
-            guard.retain(|_, bucket| {
-                now.saturating_duration_since(bucket.last_refill)
-                    .as_secs_f64()
-                    < fills_in
-            });
-            // With so many clients at once all of them begin anew, or this would be done again
-            // at each of the next requests.
-            if guard.len() > MOST_BUCKETS / 2 {
-                guard.clear();
-            }
-        }
-        let bucket = guard.entry(client_ip).or_insert(TokenBucket {
-            tokens: self.burst,
-            last_refill: now,
-        });
-        let elapsed = now
-            .saturating_duration_since(bucket.last_refill)
-            .as_secs_f64();
-        bucket.tokens = (bucket.tokens + elapsed * self.rps).min(self.burst);
-        bucket.last_refill = now;
-        if bucket.tokens >= 1.0 {
-            bucket.tokens -= 1.0;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Standard HTTP `429 Too Many Requests` response.
-    pub fn too_many_requests_response() -> Response {
-        (
-            StatusCode::TOO_MANY_REQUESTS,
-            [
-                (header::RETRY_AFTER, "1"),
-                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            ],
-            r#"{"error":"Too many requests. Please slow down and try again."}"#,
-        )
-            .into_response()
     }
 }
 
@@ -787,17 +688,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_rate_limiter_keeps_so_many_clients_at_most() {
-        let limiter = EdgeRateLimiter::default();
-        let now = Instant::now();
-        let kept = (0..250_000_u32).map(|n| {
-            limiter.check(IpAddr::from(n.to_be_bytes()), now);
-            limiter.buckets.lock().len()
-        });
-        assert_eq!(kept.max(), Some(MOST_BUCKETS + 1));
-    }
-
-    #[test]
     fn primary_host_and_request_id_rules() {
         assert!(is_primary_host(None, "app.example.com"));
         assert!(is_primary_host(Some("localhost:3000"), "app.example.com"));
@@ -817,11 +707,6 @@ mod tests {
         assert!(is_valid_request_id(&generated));
         assert!(!is_valid_request_id("abc"));
         assert!(!is_valid_request_id(&"a".repeat(129)));
-        assert!(EdgeRateLimiter::applies_to_path("/status-page-api/foo"));
-        assert!(EdgeRateLimiter::applies_to_path(
-            "/public-dashboard-api/bar"
-        ));
-        assert!(!EdgeRateLimiter::applies_to_path("/api/other"));
 
         let root = Path::new("/tmp/fake-static");
         assert!(resolve_compressible_file(root, "/.hidden.js").is_none());

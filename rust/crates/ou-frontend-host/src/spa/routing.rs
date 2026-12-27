@@ -288,21 +288,20 @@ pub struct SpaHostState {
     pub branding: Arc<dyn ProductBrandingProvider>,
     /// Custom-domain & public page resolver.
     pub resolver: Arc<dyn FrontendDomainResolver>,
-    /// Rate limiter protecting RSS feeds.
-    pub rss_limiter: Arc<EdgeRateLimiter>,
-    /// What the maintenance calendars' requests are counted by, per page and address, with the
-    /// on-call calendars' limits.
+    /// What the requests for a page's RSS feed and for its maintenance calendar are counted by,
+    /// each per page and address, with the on-call calendars' limits.
     pub calendar_limits: OnCallCalendarFeedRateLimit,
 }
 
-/// The maintenance calendar a request names, as it is counted
-/// (`StatusPageMaintenanceCalendarFeed.getRateLimitKey`): a short hash, so a host name never
-/// becomes a raw key.
-pub(super) fn calendar_limit_key(id_or_host: &str) -> String {
+/// The page a feed's request names, as the request is counted: a short hash, so a host name
+/// never becomes a raw key. `feed` keeps a page's feeds apart: `s` is its maintenance calendar
+/// (`StatusPageMaintenanceCalendarFeed.getRateLimitKey`), `r` its RSS feed (`rssFeedRateLimit`
+/// of Node's `Frontend/Index.ts`).
+pub(super) fn feed_limit_key(feed: &str, id_or_host: &str) -> String {
     let page = id_or_host.trim().to_lowercase();
     if page.is_empty() {
-        return "none".to_string();
+        return format!("{feed}:none");
     }
     let digest = hex::encode(Sha256::digest(page.as_bytes()));
-    format!("s:{}", digest.get(..16).unwrap_or_default())
+    format!("{feed}:{}", digest.get(..16).unwrap_or_default())
 }
