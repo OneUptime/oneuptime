@@ -8,6 +8,9 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::policy_runs::severity_rule_backfill::{
+    backfill_severity, NewSeverity, SeverityKind,
+};
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
@@ -17,6 +20,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -448,5 +452,165 @@ async fn a_new_severity_gets_its_responders_rules_and_no_other_severity_is_touch
         rules_on(&pool, "incidentSeverityId", new_sev).await?,
         new_rules
     );
+    Ok(())
+}
+
+/// Reading existing `UserNotificationRule` rows before `UserEmail` rows ensures a newcomer whose
+/// email and partial default rules commit concurrently with `backfill_severity` is seen in the
+/// email snapshot and skipped by `joined_since` instead of receiving duplicate rules (#21238).
+#[tokio::test]
+async fn backfill_reads_rules_before_verified_emails_so_concurrent_join_gets_no_duplicate_rules(
+) -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Race Co', 'race-' || $1::text, NOW(), NOW())"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+
+    let old_sev = seed_severity(&pool, "IncidentSeverity", project, 1, false).await?;
+    let sev_created_at = Utc::now() - ChronoDuration::seconds(10);
+    let new_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug",
+               "color", "order", "isArchived", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Sev 2', 'sev2-' || $1::text, '#aa0000', 2, FALSE, $3, $3)"#,
+    )
+    .bind(new_sev)
+    .bind(project)
+    .bind(sev_created_at)
+    .execute(&pool)
+    .await?;
+
+    // Veteran joined two days ago and already has a rule on old_sev: must still be backfilled.
+    let (veteran, veteran_email) =
+        seed_member(&pool, project, "vet", ChronoDuration::days(2)).await?;
+    seed_rule(
+        &pool,
+        project,
+        SeedRule {
+            user: veteran,
+            rule_type: INCIDENT,
+            severity_column: "incidentSeverityId",
+            severity: old_sev,
+            method: Some(("userEmailId", veteran_email)),
+            wait: 0,
+            push: None,
+        },
+    )
+    .await?;
+
+    // Newcomer exists as a User; their verified email and partial default rule (on old_sev only,
+    // before new_sev's rule is written) commit while `UserNotificationRule` is locked.
+    let newcomer = Uuid::new_v4();
+    let newcomer_email = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, NOW(), NOW())"#,
+    )
+    .bind(newcomer)
+    .bind(format!("new-{newcomer}@example.com"))
+    .bind(format!("new-{newcomer}"))
+    .execute(&pool)
+    .await?;
+
+    let mut tx = pool.begin().await?;
+    sqlx::query(r#"LOCK TABLE "UserNotificationRule" IN ACCESS EXCLUSIVE MODE"#)
+        .execute(&mut *tx)
+        .await?;
+
+    let joined_after_sev = sev_created_at + ChronoDuration::seconds(2);
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", "version", "projectId", "userId", "email",
+               "verificationCode", "isVerified", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, 'code', TRUE, $5, $5)"#,
+    )
+    .bind(newcomer_email)
+    .bind(project)
+    .bind(newcomer)
+    .bind(format!("new-{newcomer}@example.com"))
+    .bind(joined_after_sev)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationRule" ("_id", "version", "projectId", "userId", "ruleType",
+               "incidentSeverityId", "notifyAfterMinutes", "isOptOut", "pushNotificationLevel",
+               "repeatEveryMinutes", "userEmailId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, $5, 0, FALSE, 'Critical', 0, $6, $7, $7)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(newcomer)
+    .bind(INCIDENT)
+    .bind(old_sev)
+    .bind(newcomer_email)
+    .bind(joined_after_sev)
+    .execute(&mut *tx)
+    .await?;
+
+    let severity = NewSeverity {
+        id: new_sev,
+        project_id: project,
+        kind: SeverityKind::Incident,
+        created_at: Some(sev_created_at),
+    };
+    let task_pool = pool.clone();
+    let backfill_task = tokio::spawn(async move { backfill_severity(&task_pool, &severity).await });
+
+    // Wait until `backfill_severity` blocks on `"UserNotificationRule"` so the concurrent join
+    // commits right before the rules snapshot (and after any premature `UserEmail` read).
+    let mut blocked_on_rules = false;
+    for _ in 0..100 {
+        let waiting: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1
+                   FROM pg_locks l
+                   JOIN pg_class c ON c.oid = l.relation
+                   WHERE c.relname = 'UserNotificationRule' AND NOT l.granted
+               )"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        if waiting {
+            blocked_on_rules = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tx.commit().await?;
+    let written = backfill_task.await??;
+    assert!(
+        blocked_on_rules,
+        "backfill_severity should have blocked on UserNotificationRule before commit"
+    );
+
+    let rules = rules_on(&pool, "incidentSeverityId", new_sev).await?;
+    assert!(
+        rules.iter().all(|(user, ..)| *user != newcomer),
+        "newcomer who joined concurrently must receive no backfilled rules, got: {rules:?}"
+    );
+    assert!(
+        rules.contains(&expect(
+            veteran,
+            INCIDENT,
+            format!("email:{veteran_email}"),
+            0
+        )),
+        "veteran must still receive their mirrored incident rule, got: {rules:?}"
+    );
+    assert!(
+        rules.contains(&expect(
+            veteran,
+            INCIDENT_EPISODE,
+            format!("email:{veteran_email}"),
+            0
+        )),
+        "veteran must still receive their default episode rule, got: {rules:?}"
+    );
+    assert_eq!(written, 2);
     Ok(())
 }
