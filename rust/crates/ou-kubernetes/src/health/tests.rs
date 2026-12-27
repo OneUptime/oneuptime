@@ -729,3 +729,76 @@ fn enum_strings_and_replication_controller_and_replicaset_name_helpers_cover_all
         })
     );
 }
+
+#[test]
+fn running_not_ready_pod_without_transition_time_falls_back_to_creation_time() {
+    let old_pod = HealthRow {
+        kind: Some("Pod".to_string()),
+        name: Some("web-0".to_string()),
+        namespace_key: Some("apps".to_string()),
+        last_seen_at: Some(seen()),
+        resource_creation_timestamp: Some(time_ago(15)),
+        status: Some(json!({
+            "phase": "Running",
+            "conditions": [{"type": "Ready", "status": "False"}],
+            "containerStatuses": [{"name": "app", "ready": false, "state": {"running": {}}}]
+        })),
+        ..HealthRow::default()
+    };
+    let old_assessment = assess_pod(&old_pod, seen());
+    assert_eq!(old_assessment.severity, Some(Severity::Warning));
+    assert_eq!(old_assessment.since, Some(at(15)));
+
+    let young_pod = HealthRow {
+        resource_creation_timestamp: Some(time_ago(1)),
+        ..old_pod
+    };
+    let young_assessment = assess_pod(&young_pod, seen());
+    assert_eq!(young_assessment.severity, None);
+}
+
+#[test]
+fn daemon_set_reports_misscheduled_pods_when_desired_is_zero_or_short() {
+    let zero_misscheduled = HealthRow {
+        kind: Some("DaemonSet".to_string()),
+        name: Some("agent".to_string()),
+        last_seen_at: Some(seen()),
+        resource_creation_timestamp: Some(time_ago(30)),
+        status: Some(json!({
+            "desiredNumberScheduled": 0,
+            "numberReady": 0,
+            "numberMisscheduled": 2
+        })),
+        ..HealthRow::default()
+    };
+    let warn = assess_daemon_set(&zero_misscheduled, seen());
+    assert_eq!(warn.severity, Some(Severity::Warning));
+    assert_eq!(warn.tone, Tone::Warning);
+    assert_eq!(warn.status, text(STATUS_NO_NODES));
+    assert_eq!(warn.reasons.len(), 1);
+
+    let zero_clean = HealthRow {
+        status: Some(json!({
+            "desiredNumberScheduled": 0,
+            "numberReady": 0,
+            "numberMisscheduled": 0
+        })),
+        ..zero_misscheduled.clone()
+    };
+    let neutral = assess_daemon_set(&zero_clean, seen());
+    assert_eq!(neutral.severity, None);
+    assert_eq!(neutral.tone, Tone::Neutral);
+
+    let danger_misscheduled = HealthRow {
+        status: Some(json!({
+            "desiredNumberScheduled": 3,
+            "numberReady": 0,
+            "numberMisscheduled": 1
+        })),
+        ..zero_misscheduled
+    };
+    let danger = assess_daemon_set(&danger_misscheduled, seen());
+    assert_eq!(danger.severity, Some(Severity::Critical));
+    assert_eq!(danger.tone, Tone::Danger);
+    assert_eq!(danger.reasons.len(), 2);
+}

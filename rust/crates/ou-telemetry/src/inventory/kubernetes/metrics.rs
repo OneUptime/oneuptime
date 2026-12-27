@@ -583,8 +583,11 @@ impl KubernetesMetricBatch {
     /// Writes each cluster's mirrors, those the throttle finds due. A failed write is
     /// logged and its claims let go, so the next batch writes it again.
     pub async fn flush(self, pool: &PgPool, project_id: &str) {
-        let throttle = SnapshotThrottle::global();
+        self.flush_with(pool, project_id, &SnapshotThrottle::global())
+            .await;
+    }
 
+    async fn flush_with(self, pool: &PgPool, project_id: &str, throttle: &SnapshotThrottle) {
         for (cluster_id, by_key) in self.resources {
             let selection = throttle
                 .filter_due(
@@ -1064,8 +1067,9 @@ mod tests {
             return Ok(());
         };
         let project_id = Uuid::new_v4().to_string();
-        // Flush valid UUIDs against live PG (0 matching rows, exercises all 4 update queries).
-        batch.flush(&pool, &project_id).await;
+        let throttle = SnapshotThrottle::new(60_000, None);
+        // Flush valid UUIDs with an active throttle (exercises all 4 fingerprint/key closures and commits).
+        batch.flush_with(&pool, &project_id, &throttle).await;
 
         // Flush invalid UUIDs exercises all 4 warning/release error branches.
         let mut bad = KubernetesMetricBatch::default();
@@ -1089,7 +1093,7 @@ mod tests {
             None,
             now,
         );
-        bad.flush(&pool, "bad-project").await;
+        bad.flush_with(&pool, "bad-project", &throttle).await;
         Ok(())
     }
 }

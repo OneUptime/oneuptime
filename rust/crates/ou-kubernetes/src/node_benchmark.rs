@@ -319,13 +319,6 @@ impl NodeBenchmarkTarget {
             Self::Node => "node",
         }
     }
-
-    /// The target of a name.
-    pub fn parse(value: &str) -> Option<Self> {
-        [Self::Master, Self::Etcd, Self::ControlPlane, Self::Node]
-            .into_iter()
-            .find(|target| target.as_str() == value)
-    }
 }
 
 /// `KubernetesNodeBenchmarkBlock`: what one kube-bench run found on one node.
@@ -404,13 +397,6 @@ impl NodeBenchmarkFamily {
             Self::Gke => "gke",
             Self::Aks => "aks",
         }
-    }
-
-    /// The family of a name.
-    pub fn parse(value: &str) -> Option<Self> {
-        [Self::Cis, Self::Eks, Self::Gke, Self::Aks]
-            .into_iter()
-            .find(|family| family.as_str() == value)
     }
 
     /// `NODE_BENCHMARK_FAMILY_PREFIX`: the family's prefix on its requirements, none for

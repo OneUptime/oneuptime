@@ -13,6 +13,7 @@ use chrono::{Duration, Utc};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::container_databases::{
     parent_rotation_key, DiscoveryParent, DiscoveryPlatform, CURSOR_CACHE_KEY,
+    MAX_CONTAINERS_PER_HOST,
 };
 use ou_telemetry_jobs::liveness_sweeps::DISCOVER_CONTAINER_DATABASES_JOB;
 use ou_telemetry_jobs::register_executors;
@@ -1367,8 +1368,9 @@ async fn discovery_handles_empty_cluster_container_image_fallback_over_budget_an
     assert_eq!(count_created, 1);
 
     // 3. Running with a fresh Docker host with 0 containers exercises the empty-containers path,
-    // plus a duplicate cluster identifier exercises skipped-duplicate logging, and a passed deadline
-    // stops cleanly before visiting remaining parents.
+    // a blank-identifier parent is skipped by list_connected_parents, a duplicate cluster
+    // identifier exercises skipped-duplicate logging, and a passed deadline stops cleanly before
+    // visiting remaining parents.
     let _empty_docker = seed_parent(
         &pool,
         project,
@@ -1378,16 +1380,82 @@ async fn discovery_handles_empty_cluster_container_image_fallback_over_budget_an
         "empty-docker",
     )
     .await?;
+    let _blank_docker = seed_parent(
+        &pool,
+        project,
+        "DockerHost",
+        "hostIdentifier",
+        "BlankDocker",
+        "   ",
+    )
+    .await?;
     let _dup_cluster = seed_parent(
         &pool,
         project,
         "KubernetesCluster",
         "clusterIdentifier",
         "ActiveDup",
-        "active-cluster",
+        " active-k8s ",
     )
     .await?;
     run(&d).await?;
+
+    // 4. More than MAX_CONTAINERS_PER_HOST running containers on a Docker host truncates at the
+    // cap and leaves an existing DatabaseServer un-zeroed rather than treating unseen rows as gone.
+    let crowded_docker = seed_parent(
+        &pool,
+        project,
+        "DockerHost",
+        "hostIdentifier",
+        "CrowdedDocker",
+        "crowded-docker",
+    )
+    .await?;
+    let existing_db = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DatabaseServer" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", name, slug,
+               "databaseIdentifier", "workloadIdentifier", "dbSystem", "discoverySource",
+               "workloadKind", "workloadName", "dockerHostId", "instanceCount",
+               "lastSeenAt", "workloadLastSeenAt", "isArchived"
+           ) VALUES (
+               $1, NOW() - INTERVAL '1 hour', NOW(), 1, $2, 'Postgres kept', 'postgres-kept',
+               'postgresql|docker:crowded-docker/kept', 'postgresql|docker:crowded-docker/kept',
+               'postgresql', 'docker', 'Container', 'kept', $3, 1,
+               NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour', false
+           )"#,
+    )
+    .bind(existing_db)
+    .bind(project)
+    .bind(crowded_docker)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DockerResource" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "dockerHostId",
+               "kind", "name", "containerId", "imageName", "state", "labels", "lastSeenAt",
+               "resourceCreationTimestamp"
+           )
+           SELECT gen_random_uuid(), NOW(), NOW(), 1, $1, $2,
+                  'Container', 'web-' || lpad(g::text, 5, '0'), 'cid-' || g::text,
+                  'nginx:1.27', 'running', '{}'::jsonb, NOW(), NOW() - INTERVAL '1 hour'
+           FROM generate_series(1, $3) AS g"#,
+    )
+    .bind(project)
+    .bind(crowded_docker)
+    .bind(i64::try_from(MAX_CONTAINERS_PER_HOST + 1)?)
+    .execute(&pool)
+    .await?;
+    run(&d).await?;
+    let kept_instances: i32 =
+        sqlx::query_scalar(r#"SELECT "instanceCount" FROM "DatabaseServer" WHERE "_id" = $1"#)
+            .bind(existing_db)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        kept_instances, 1,
+        "truncated container listing must not zero existing database workloads"
+    );
 
     // Passed deadline exercises stopped_at_deadline branch.
     let mut reg = DomainExecutorRegistry::ported_only();

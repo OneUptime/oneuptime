@@ -965,3 +965,77 @@ async fn live_kubelet_metrics_write_the_inventorys_latest_readings() -> TestResu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn volume_disk_pressure_refreshes_health_severity_and_preserves_or_clears_across_snapshots(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let dir = tempfile::tempdir()?;
+    let svc = make_ingest_service(pool.clone(), dir.path())?;
+    let auth = test_auth(&project_id);
+    let t1 = Utc::now() - Duration::minutes(5);
+    let t2 = t1 + Duration::minutes(2);
+    let t3 = t1 + Duration::minutes(4);
+
+    let mut pvc = claim("data-full", None);
+    pvc["metadata"]["uid"] = json!("pvc-uid-old");
+    svc.ingest_typed_logs(
+        &auth,
+        &object_logs(vec![("persistentvolumeclaims", pvc.clone(), t1)]),
+        None,
+    )
+    .await?;
+
+    let read_severity = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "healthSeverity" FROM "KubernetesResource"
+                WHERE "projectId" = $1::uuid AND "kind" = 'PersistentVolumeClaim' AND "name" = 'data-full'"#,
+        )
+        .bind(&project_id)
+        .fetch_one(&pool)
+        .await
+    };
+    assert_eq!(read_severity().await?, None);
+
+    // 95% full volume pushes stored healthSeverity from NULL to "critical" via refresh_health_severity.
+    let full = OtlpMetricsRequest {
+        resource_metrics: vec![resource_metrics(
+            &[
+                ("k8s.namespace.name", "shop"),
+                ("k8s.pod.name", "web-0"),
+                ("k8s.volume.name", "data"),
+                ("k8s.volume.type", "persistentVolumeClaim"),
+                ("k8s.persistentvolumeclaim.name", "data-full"),
+            ],
+            vec![
+                gauge("k8s.volume.capacity", "By", NumberValue::Int(10 * GIB), t1),
+                gauge("k8s.volume.available", "By", NumberValue::Int(GIB / 2), t1),
+            ],
+        )],
+    };
+    svc.ingest_typed_metrics(&auth, &full, None).await?;
+    assert_eq!(read_severity().await?.as_deref(), Some("critical"));
+
+    // A later k8sobjects snapshot for the same UID keeps the disk-pressure severity via with_stored_disk_verdicts.
+    pvc["metadata"]["resourceVersion"] = json!("4");
+    svc.ingest_typed_logs(
+        &auth,
+        &object_logs(vec![("persistentvolumeclaims", pvc.clone(), t2)]),
+        None,
+    )
+    .await?;
+    assert_eq!(read_severity().await?.as_deref(), Some("critical"));
+
+    // A recreated PVC under the same name with a new UID must not inherit the old disk-pressure severity.
+    pvc["metadata"]["uid"] = json!("pvc-uid-new");
+    pvc["metadata"]["resourceVersion"] = json!("5");
+    svc.ingest_typed_logs(
+        &auth,
+        &object_logs(vec![("persistentvolumeclaims", pvc, t3)]),
+        None,
+    )
+    .await?;
+    assert_eq!(read_severity().await?, None);
+    Ok(())
+}

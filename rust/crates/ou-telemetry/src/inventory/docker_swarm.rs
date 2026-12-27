@@ -1154,4 +1154,56 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name.as_deref(), Some("new"));
     }
+
+    #[test]
+    fn converts_json_values_as_js_string_and_reads_nested_otlp_any_values() {
+        assert_eq!(js_string_of(&Value::Null), "null");
+        assert_eq!(js_string_of(&json!(true)), "true");
+        assert_eq!(js_string_of(&json!(42)), "42");
+        assert_eq!(js_string_of(&json!("hello")), "hello");
+        assert_eq!(js_string_of(&json!([1, null, "x", false])), "1,,x,false");
+        assert_eq!(js_string_of(&json!({"a": 1})), "[object Object]");
+
+        assert_eq!(read_otlp_any_value(&json!("plain"), 0), Value::Null);
+        assert_eq!(
+            read_otlp_any_value(
+                &json!({"stringValue": "deep"}),
+                OTLP_ANY_VALUE_MAX_DEPTH + 1
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            read_otlp_any_value(&json!({"boolValue": "true"}), 0),
+            json!(true)
+        );
+        assert_eq!(
+            read_otlp_any_value(&json!({"bool_value": false}), 0),
+            json!(false)
+        );
+        assert_eq!(
+            read_otlp_any_value(
+                &json!({"arrayValue": {"values": [{"stringValue": "a"}, {"intValue": "3"}]}}),
+                0
+            ),
+            json!(["a", 3])
+        );
+        assert_eq!(
+            read_otlp_any_value(&json!({"array_value": {}}), 0),
+            json!([])
+        );
+        assert_eq!(
+            read_otlp_any_value(
+                &json!({"kvlist_value": {"values": [
+                    "not-an-object",
+                    {"key": 123, "value": {"stringValue": "skip"}},
+                    {"key": "__proto__", "value": {"stringValue": "blocked"}},
+                    {"key": "missing_value"},
+                    {"key": "ok", "value": {"stringValue": "yes"}}
+                ]}}),
+                0
+            ),
+            json!({"missing_value": null, "ok": "yes"})
+        );
+        assert_eq!(read_otlp_any_value(&json!({"unknown": 1}), 0), Value::Null);
+    }
 }

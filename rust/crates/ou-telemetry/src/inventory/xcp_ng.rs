@@ -437,7 +437,24 @@ impl XcpNgInventory {
 }
 
 async fn flush_resources(pool: &PgPool, project_id: &str, pool_id: &str, entries: Vec<XcpNgEntry>) {
-    let selection = SnapshotThrottle::global()
+    flush_resources_with(
+        pool,
+        project_id,
+        pool_id,
+        entries,
+        &SnapshotThrottle::global(),
+    )
+    .await;
+}
+
+async fn flush_resources_with(
+    pool: &PgPool,
+    project_id: &str,
+    pool_id: &str,
+    entries: Vec<XcpNgEntry>,
+    throttle: &SnapshotThrottle,
+) {
+    let selection = throttle
         .filter_due(
             "xcpng-resource",
             entries,
@@ -1283,9 +1300,14 @@ mod tests {
         let pool_ident = "11223344-5566-7788-99aa-bbccddeeff00";
 
         let mut tx = pool.begin().await?;
-        sqlx::query("SET LOCAL session_replication_role = replica")
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'xcp-pool-test', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("xcp-pool-proj-{}", project_id.simple()))
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             r#"INSERT INTO "XcpNgPool"
                ("_id", "projectId", "name", "slug", "poolIdentifier", "collectionMethod",
@@ -1436,6 +1458,41 @@ mod tests {
         ));
         bad_inv.pools.insert("bad-uuid".to_string(), bad_snap);
         bad_inv.flush(&pool, "bad-uuid").await;
+
+        // Enabled throttle exercises the entity-key & fingerprint closures plus commit/skip/release.
+        let mut throttled_snap = XcpNgSnapshot::default();
+        throttled_snap.observe(&mk_reading(
+            "xcp_vm_status",
+            1.0,
+            now,
+            false,
+            &[
+                kv("uuid", "vm-throttled"),
+                kv("vm_name", "throttled"),
+                kv("power_state", "Running"),
+            ],
+        ));
+        let entries: Vec<XcpNgEntry> = throttled_snap.entries.into_values().collect();
+        let throttle = SnapshotThrottle::new(60_000, None);
+        flush_resources_with(
+            &pool,
+            &project_id.to_string(),
+            &pool_id.to_string(),
+            entries.clone(),
+            &throttle,
+        )
+        .await;
+        // Second identical flush is suppressed by the L1 throttle window.
+        flush_resources_with(
+            &pool,
+            &project_id.to_string(),
+            &pool_id.to_string(),
+            entries.clone(),
+            &throttle,
+        )
+        .await;
+        // Write failure releases the claim cleanly.
+        flush_resources_with(&pool, "bad-uuid", &pool_id.to_string(), entries, &throttle).await;
         Ok(())
     }
 }

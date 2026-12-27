@@ -487,13 +487,30 @@ async fn flush_resources(
     cluster_id: &str,
     snapshot: &ProxmoxSnapshot,
 ) -> bool {
+    flush_resources_with(
+        pool,
+        project_id,
+        cluster_id,
+        snapshot,
+        &SnapshotThrottle::global(),
+    )
+    .await
+}
+
+async fn flush_resources_with(
+    pool: &PgPool,
+    project_id: &str,
+    cluster_id: &str,
+    snapshot: &ProxmoxSnapshot,
+    throttle: &SnapshotThrottle,
+) -> bool {
     let entries: Vec<ProxmoxEntry> = snapshot
         .entries
         .values()
         .filter(|entry| entry.reports_status)
         .cloned()
         .collect();
-    let selection = SnapshotThrottle::global()
+    let selection = throttle
         .filter_due(
             "proxmox-resource",
             entries,
@@ -829,4 +846,88 @@ async fn record_power_tasks(
         );
     query.build().execute(pool).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn flush_resources_with_throttle_dedupes_unchanged_rows_and_releases_on_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let cluster_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'pve-throttle', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("pve-throttle-proj-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ProxmoxCluster"
+               ("_id", "projectId", "name", "slug", "aiRemediationMode", "isAiInvestigationEnabled", "isArchived", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'pve-throttle', $3, 'Disabled', FALSE, FALSE, 1, NOW(), NOW())"#,
+        )
+        .bind(cluster_id)
+        .bind(project_id)
+        .bind(format!("pve-throttle-{}", cluster_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let now = Utc::now();
+        let mut entry = ProxmoxEntry {
+            kind: "Guest",
+            external_id: "qemu/100".to_string(),
+            name: Some("web-1".to_string()),
+            vmid: Some(100.0),
+            guest_type: Some("qemu".to_string()),
+            parent_node_name: Some("pve1".to_string()),
+            is_up: Some(true),
+            ha_state: Some("started".to_string()),
+            onboot: Some(true),
+            uptime_seconds: Some(120.0),
+            cpu_percent: Some(12.5),
+            memory_bytes: None,
+            max_memory_bytes: None,
+            disk_bytes: None,
+            max_disk_bytes: None,
+            is_template: Some(false),
+            tags: Some("prod".to_string()),
+            lock: Some(("backup".to_string(), now)),
+            cpu_count: Some(2.0),
+            storage_type: None,
+            storage_content: None,
+            is_shared: None,
+            subscription_level: None,
+            reports_status: true,
+            observed_at: now,
+        };
+        let mut snap = ProxmoxSnapshot::default();
+        snap.entries
+            .insert("Guest\0qemu/100".to_string(), entry.clone());
+
+        let throttle = SnapshotThrottle::new(60_000, None);
+        let project_str = project_id.to_string();
+        let cluster_str = cluster_id.to_string();
+
+        // First flush writes and commits to the throttle window.
+        assert!(flush_resources_with(&pool, &project_str, &cluster_str, &snap, &throttle).await);
+        // Identical snapshot within the throttle window is skipped.
+        assert!(!flush_resources_with(&pool, &project_str, &cluster_str, &snap, &throttle).await);
+
+        // Changing a fingerprinted attribute makes the row due again.
+        entry.is_up = Some(false);
+        snap.entries.insert("Guest\0qemu/100".to_string(), entry);
+        assert!(flush_resources_with(&pool, &project_str, &cluster_str, &snap, &throttle).await);
+
+        // Write error releases the throttle claim and returns false.
+        assert!(!flush_resources_with(&pool, "bad-uuid", &cluster_str, &snap, &throttle).await);
+        Ok(())
+    }
 }

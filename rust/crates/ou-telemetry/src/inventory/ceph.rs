@@ -304,7 +304,11 @@ impl CephInventory {
 
     /// `flushCephSnapshotBuffers`. Never fails: a failure is logged.
     pub async fn flush(self, pool: &PgPool, project_id: &str) {
-        let throttle = SnapshotThrottle::global();
+        self.flush_with(pool, project_id, &SnapshotThrottle::global())
+            .await;
+    }
+
+    async fn flush_with(self, pool: &PgPool, project_id: &str, throttle: &SnapshotThrottle) {
         for (cluster_id, snapshot) in self.clusters {
             let extras = snapshot.extras();
             let selection = throttle
@@ -445,4 +449,93 @@ pub async fn write_entries(
         query.build().execute(pool).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn ceph_flush_with_throttle_dedupes_unchanged_entries_and_releases_on_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let cluster_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'ceph-throttle', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("ceph-throttle-proj-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CephCluster" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, 'ceph-throttle', $3)"#,
+        )
+        .bind(cluster_id)
+        .bind(project_id)
+        .bind(format!("ceph-throttle-{}", cluster_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let now = Utc::now();
+        let mut entry = CephEntry::empty("Osd", "osd.0", now);
+        entry.name = Some("osd.0".to_string());
+        entry.hostname = Some("node-1".to_string());
+        entry.daemon_version = Some("18.2.4".to_string());
+        entry.device_class = Some("ssd".to_string());
+        entry.is_up = Some(true);
+        entry.is_in = Some(true);
+        entry.in_quorum = None;
+
+        let make_inventory = |entry: CephEntry| {
+            let mut snap = CephSnapshot::default();
+            snap.entries.insert("Osd\0osd.0".to_string(), entry);
+            let mut inv = CephInventory::default();
+            inv.clusters.insert(cluster_id.to_string(), snap);
+            inv
+        };
+
+        let throttle = SnapshotThrottle::new(60_000, None);
+        let project_str = project_id.to_string();
+        make_inventory(entry.clone())
+            .flush_with(&pool, &project_str, &throttle)
+            .await;
+
+        let is_up: Option<bool> = sqlx::query_scalar(
+            r#"SELECT "isUp" FROM "CephResource" WHERE "projectId" = $1 AND "externalId" = 'osd.0'"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(is_up, Some(true));
+
+        // Identical snapshot within the throttle window is skipped cleanly.
+        make_inventory(entry.clone())
+            .flush_with(&pool, &project_str, &throttle)
+            .await;
+
+        // Changing a fingerprinted field writes through the throttle immediately.
+        entry.is_up = Some(false);
+        make_inventory(entry.clone())
+            .flush_with(&pool, &project_str, &throttle)
+            .await;
+        let is_up_after: Option<bool> = sqlx::query_scalar(
+            r#"SELECT "isUp" FROM "CephResource" WHERE "projectId" = $1 AND "externalId" = 'osd.0'"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(is_up_after, Some(false));
+
+        // Write error releases the throttle claim and logs warning without panicking.
+        make_inventory(entry)
+            .flush_with(&pool, "bad-uuid", &throttle)
+            .await;
+        Ok(())
+    }
 }

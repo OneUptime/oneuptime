@@ -352,5 +352,8 @@ mod tests {
         assert!(
             TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES.contains(&"oneuptime.telemetry.usage.bytes")
         );
+        for product in UsageProduct::ALL {
+            assert_eq!(product.to_string(), product.as_str());
+        }
     }
 }

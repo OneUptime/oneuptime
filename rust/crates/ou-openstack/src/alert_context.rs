@@ -1158,4 +1158,35 @@ mod tests {
             "{maint_md}"
         );
     }
+
+    #[test]
+    fn region_wide_service_title_maps_all_known_services_and_passes_through_unknown() {
+        for (service, expected) in [
+            ("identity", "Identity (Keystone)"),
+            ("compute", "Compute (Nova)"),
+            ("placement", "Placement"),
+            ("network", "Networking (Neutron)"),
+            ("volume", "Block Storage (Cinder)"),
+            ("image", "Images (Glance)"),
+            ("orchestration", "Orchestration (Heat)"),
+            ("container-infra", "Kubernetes Clusters (Magnum)"),
+            ("rating", "Rating (CloudKitty)"),
+            ("baremetal", "Bare Metal (Ironic)"),
+            ("sharev2", "Shared File Systems (Manila)"),
+            ("load-balancer", "Load Balancers (Octavia)"),
+            ("database", "Databases (Trove)"),
+            ("key-manager", "Key Manager (Barbican)"),
+            ("object-store", "Object Storage (Swift)"),
+            ("gnocchi", "Metrics (Gnocchi)"),
+            ("dns", "DNS (Designate)"),
+            ("custom-service", "custom-service"),
+        ] {
+            let rw = RegionWide {
+                region_name: Some("RegionOne".to_string()),
+                service: service.to_string(),
+                is_whole_cloud: service == "identity",
+            };
+            assert_eq!(rw.service_title(), expected, "service={service}");
+        }
+    }
 }
