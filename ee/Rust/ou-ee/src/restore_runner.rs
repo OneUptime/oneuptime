@@ -375,15 +375,7 @@ impl BackupRunner<'_> {
         .bind(id)
         .fetch_optional(self.store.pool())
         .await?;
-        Ok(row.map(|row| BackupRow {
-            id: row.get("_id"),
-            name: row.get("name"),
-            status: row.get("status"),
-            started_at: row.get("startedAt"),
-            destination_fingerprint: row.get("destinationFingerprint"),
-            destination_type: row.get("destinationType"),
-            includes_clickhouse: row.get("includesClickhouse"),
-        }))
+        row.as_ref().map(backup_row_from_pg).transpose()
     }
 
     async fn check_backup(
@@ -998,6 +990,18 @@ impl BackupRunner<'_> {
     }
 }
 
+fn backup_row_from_pg(row: &sqlx::postgres::PgRow) -> Result<BackupRow, sqlx::Error> {
+    Ok(BackupRow {
+        id: row.try_get("_id")?,
+        name: row.try_get("name")?,
+        status: row.try_get("status")?,
+        started_at: row.try_get("startedAt")?,
+        destination_fingerprint: row.try_get("destinationFingerprint")?,
+        destination_type: row.try_get("destinationType")?,
+        includes_clickhouse: row.try_get("includesClickhouse")?,
+    })
+}
+
 /// How many of the records people recognise a database holds, in words (`describeCounts`).
 pub fn describe_counts(counts: &Map<String, Value>) -> String {
     [
@@ -1016,4 +1020,50 @@ pub fn describe_counts(counts: &Map<String, Value>) -> String {
     })
     .collect::<Vec<_>>()
     .join(", ")
+}
+
+#[cfg(test)]
+mod row_get_tests {
+    use ou_testkit::or_skip;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn backup_row_reader_handles_nullable_columns_and_errors_without_panicking(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let run_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "BackupRun" (
+                   "_id", "version", "kind", "trigger", "status",
+                   "includesPostgres", "includesClickhouse",
+                   "name", "startedAt", "destinationFingerprint", "destinationType"
+               ) VALUES ($1, 1, 'backup', 'manual', 'queued', TRUE, FALSE, NULL, NULL, NULL, NULL)"#,
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await?;
+
+        let row = sqlx::query(
+            r#"SELECT _id, name, status, "startedAt", "destinationFingerprint", "destinationType",
+                      "includesClickhouse"
+               FROM "BackupRun" WHERE _id = $1"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await?;
+        let parsed = backup_row_from_pg(&row)?;
+        assert_eq!(parsed.id, run_id);
+        assert!(parsed.name.is_none());
+        assert!(parsed.started_at.is_none());
+        assert!(parsed.destination_fingerprint.is_none());
+        assert!(parsed.destination_type.is_none());
+        assert!(!parsed.includes_clickhouse);
+
+        let bad_row = sqlx::query(r#"SELECT 1 AS "wrong""#)
+            .fetch_one(&pool)
+            .await?;
+        assert!(backup_row_from_pg(&bad_row).is_err());
+        Ok(())
+    }
 }
