@@ -112,6 +112,19 @@ fn renders_as_node(
     Ok(same_body && subject == case["subject"].as_str().ok_or("subject")?)
 }
 
+/// The templates that say something else than Node's, and why. None of their renders is Node's.
+const WRITTEN_ANEW: [(&str, &str); 1] = [(
+    "EnterpriseLicenseExpiryReminder.hbs",
+    "It names everything that stops with the license. Node's named three things, and said that on-call was not affected.",
+)];
+
+/// Whether the case called `name` renders a template that was written anew.
+fn is_written_anew(name: &str) -> bool {
+    WRITTEN_ANEW
+        .iter()
+        .any(|(template, _)| name.starts_with(template))
+}
+
 #[test]
 fn every_template_renders_as_nodes() -> TestResult {
     let fixture: Value = serde_json::from_str(RENDERS)?;
@@ -132,14 +145,14 @@ fn every_template_renders_as_nodes() -> TestResult {
         if let Some(template) = case["envelope"]["templateType"].as_str() {
             templates.insert(template.to_string());
         }
-        if !renders_as_node(&email, case, placeholder)? {
+        if renders_as_node(&email, case, placeholder)? == is_written_anew(name) {
             differ.push(name.to_string());
         }
     }
     assert_eq!(
         differ,
         Vec::<String>::new(),
-        "rendered other than Node renders them"
+        "rendered other than Node renders them, or written anew and still Node's"
     );
     let ours = TEMPLATE_SOURCES.iter().map(|(name, _)| *name);
     let without: Vec<&str> = ours.filter(|name| !templates.contains(*name)).collect();
@@ -214,7 +227,7 @@ fn every_template_renders_in_german_and_arabic_as_nodes_but_for_numbers() -> Tes
         let mut envelope = (*envelopes.get(name).ok_or(name)?).clone();
         envelope["language"] = Value::from(language);
         let email = rendered(&envelope).map_err(|error| format!("{name}: {error}"))?;
-        if !renders_as_node(&email, case, placeholder)? {
+        if renders_as_node(&email, case, placeholder)? == is_written_anew(name) {
             differ.push(format!("{name} [{language}]"));
         }
     }

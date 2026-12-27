@@ -244,14 +244,15 @@ Ce qui s'arrête lorsqu'une licence expire :
 - **La journalisation d'audit cesse d'enregistrer.** Les journaux d'audit déjà enregistrés sont conservés.
 - **Les remplacements de rétention cessent de s'appliquer.** La nouvelle télémétrie est conservée pendant la rétention par défaut du projet. La télémétrie déjà stockée garde la rétention avec laquelle elle a été écrite. Vous pouvez toujours effacer un remplacement par l'API, mais pas en définir un.
 - **Les pages de statut affichent de nouveau Powered by OneUptime.** Une page qui masque la ligne l'affiche jusqu'à ce qu'une licence soit activée. Le paramètre est conservé.
-- **Les sauvegardes planifiées s'arrêtent.** Aucune nouvelle sauvegarde n'est effectuée. Les sauvegardes déjà effectuées restent à leur destination, et vous pouvez toujours les restaurer et les supprimer.
+- **Les sauvegardes planifiées et les exercices de restauration s'arrêtent.** Aucune nouvelle sauvegarde n'est effectuée. Les sauvegardes déjà effectuées restent à leur destination, et vous pouvez toujours les restaurer et les supprimer.
 - **Les canaux personnalisés s'arrêtent.** Aucune alerte ni notification n'est envoyée à un canal personnalisé, et aucun n'est proposé dans les règles d'astreinte. Les canaux et les règles qui les utilisent sont conservés, et vous pouvez toujours supprimer un canal.
+- **Les alertes de santé PostgreSQL et Valkey s'arrêtent.** Elles ne sont plus envoyées par e-mail aux administrateurs principaux. Les tableaux de bord Santé OneUptime d'Enterprise et la Console de requêtes sont verrouillés.
 - **Aide et support revient aux valeurs par défaut de OneUptime.** Chaque lien et message affiche la valeur par défaut de OneUptime jusqu'à l'activation d'une licence. Vos paramètres enregistrés sont conservés.
 
 Ce qui ne s'arrête **pas** :
 
 - **L'authentification unique.** La connexion SAML et OIDC aux projets, aux pages de statut privées, à toute l'instance (SSO global) et aux applications mobiles, ainsi que « Require SSO to sign in », font partie de chaque édition. Une licence expirée n'y change rien, et la configuration de l'authentification unique reste modifiable.
-- **La supervision de base n'est jamais affectée** : moniteurs, alertes, incidents, astreinte, pages de statut et télémétrie continuent tous de fonctionner.
+- **La supervision de base n'est jamais affectée** : moniteurs, alertes, incidents, astreinte, pages de statut et télémétrie continuent tous de fonctionner. Les alertes sont toujours envoyées par e-mail, SMS, appel, notification push et chat.
 - **Les administrateurs principaux peuvent toujours se connecter avec leur mot de passe.**
 - **Les rôles personnalisés, les listes d'autorisation IP et les contrôles d'accès des pages de statut continuent de s'appliquer.** Vous pouvez les supprimer, mais pas les créer ni les modifier.
 - **Les durées de session continuent de s'appliquer.** Vous pouvez les supprimer, mais pas les définir ni les modifier.

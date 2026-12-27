@@ -564,9 +564,13 @@ impl PgLicenseStore {
                         "usersOverLimit".to_string(),
                         serde_json::json!(user_count.saturating_sub(limit).to_string()),
                     );
+                    // Those whose users were counted, not every installation there ever was.
+                    let counted = usage_records
+                        .iter()
+                        .filter(|instance| is_instance_counted_towards_usage(instance, now));
                     vars.insert(
                         "instanceCount".to_string(),
-                        serde_json::json!(instances.len().to_string()),
+                        serde_json::json!(counted.count().to_string()),
                     );
                     let outcome = Box::pin(self.send_claimed_license_email(
                             license,
@@ -618,6 +622,11 @@ impl PgLicenseStore {
             "expiryStatusMessage".to_string(),
             serde_json::json!(copy.expiry_status_message),
         );
+        vars.insert(
+            "whatStopsWhen".to_string(),
+            serde_json::json!(copy.what_stops_when),
+        );
+        vars.insert("whatStops".to_string(), what_stops_with_the_license());
         let outcome = Box::pin(self.send_claimed_license_email(
             license,
             &PreparedLicenseEmail {
@@ -945,14 +954,73 @@ pub struct LicenseExpiryReminderCopy {
     pub expiry_status: String,
     /// What happens, and when.
     pub expiry_status_message: String,
+    /// What the list of what stops says first: since when, or from when.
+    pub what_stops_when: String,
 }
 
 /// The last OneUptime release where single sign-on stops with the license (Node's
 /// `LAST_RELEASE_WHERE_SSO_STOPS_WITH_THE_LICENSE`).
 pub const LAST_RELEASE_WHERE_SSO_STOPS_WITH_THE_LICENSE: &str = "14.0.10";
 
+/// What stops with a feature when the grace period ends without a renewed license, as the guide
+/// lists it ("What stops when a license lapses"): its name, and what that means. `None` for a
+/// feature whose settings go on applying and can only no longer be changed.
+fn what_stops(feature: EnterpriseFeature) -> Option<(&'static str, &'static str)> {
+    use EnterpriseFeature as Feature;
+    Some(match feature {
+        Feature::CustomNotificationChannels => (
+            "Custom channels",
+            "Nobody is paged or notified over one. Everybody on call who is paged that way needs another one.",
+        ),
+        Feature::Backups => (
+            "Scheduled backups",
+            "No new backup is made, and no restore drill runs. The backups you have can still be restored.",
+        ),
+        Feature::Scim => (
+            "SCIM provisioning",
+            "Your identity provider can no longer provision or deprovision users.",
+        ),
+        Feature::AuditLogs => ("Audit logging", "Nothing new is recorded."),
+        Feature::InstanceHealth => (
+            "PostgreSQL and Valkey health alerts",
+            "Your master admins are no longer emailed what is wrong with these databases. The enterprise OneUptime Health dashboards and the Query Console are locked.",
+        ),
+        Feature::TelemetryRetention => (
+            "Retention overrides",
+            "New telemetry is kept for the default retention of its project.",
+        ),
+        Feature::StatusPageBranding => (
+            "Hiding \"Powered by OneUptime\"",
+            "Status pages show this line again.",
+        ),
+        Feature::HelpAndSupport => (
+            "Help and Support",
+            "Links and messages lead to OneUptime again, not to your own team.",
+        ),
+        Feature::All
+        | Feature::TeamCompliance
+        | Feature::CustomRoles
+        | Feature::IpAllowlists
+        | Feature::StatusPageAccessControls
+        | Feature::SessionLength => return None,
+    })
+}
+
+/// The list of what stops, as the reminder's template draws it.
+fn what_stops_with_the_license() -> serde_json::Value {
+    EnterpriseFeature::EACH
+        .into_iter()
+        .filter_map(what_stops)
+        .map(|(name, effect)| serde_json::json!({ "name": name, "effect": effect }))
+        .collect()
+}
+
+/// What stops, in short, for a sentence.
+const WHAT_STOPS_IN_SHORT: &str =
+    "pages over custom channels, scheduled backups, SCIM provisioning, audit logging and more";
+
 /// Node's `getLicenseExpiryReminderCopy`: it says what actually happens - the instances keep
-/// running; at the end of the grace period SCIM and audit logging stop and enterprise
+/// running; at the end of the grace period what [`what_stops`] names stops, and enterprise
 /// configuration becomes read-only.
 pub fn license_expiry_reminder_copy(
     company_name: &str,
@@ -960,8 +1028,8 @@ pub fn license_expiry_reminder_copy(
     now: DateTime<Utc>,
     is_evaluation: bool,
 ) -> LicenseExpiryReminderCopy {
-    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-    let days_until_expiry = (expires_at.timestamp_millis() - now.timestamp_millis()) / DAY_MS;
+    // From date to date, as the email names the day it expires on.
+    let days_until_expiry = (expires_at.date_naive() - now.date_naive()).num_days();
     let is_expired = expires_at <= now;
     let grace_ends_at = expires_at + ChronoDuration::days(GRACE_PERIOD_DAYS);
     let grace_ends_on = format_license_email_date(grace_ends_at);
@@ -969,6 +1037,7 @@ pub fn license_expiry_reminder_copy(
     let older_releases =
         format!("On OneUptime {LAST_RELEASE_WHERE_SSO_STOPS_WITH_THE_LICENSE} and earlier");
     let days = |n: i64| format!("{n} day{}", if n == 1 { "" } else { "s" });
+    let stops_on = format!("Stops on {grace_ends_on}, until a renewed license is activated:");
 
     if is_expired {
         let days_ago = days_until_expiry.abs();
@@ -979,15 +1048,20 @@ pub fn license_expiry_reminder_copy(
         };
         let in_grace = now <= grace_ends_at;
         return LicenseExpiryReminderCopy {
+            what_stops_when: if in_grace {
+                stops_on
+            } else {
+                format!("Stopped since {grace_ends_on}, until a renewed license is activated:")
+            },
             subject: format!(
                 "[Action Required] OneUptime Enterprise license for {company_name} has expired"
             ),
             email_title: "Your OneUptime Enterprise license has expired".to_string(),
             expiry_status: format!("Expired {days_ago_text}"),
             expiry_status_message: if in_grace {
-                format!("Your OneUptime Enterprise license expired {days_ago_text}. Your self-hosted OneUptime instances keep running, and every enterprise feature stays on until its {grace_period} ends on {grace_ends_on}. Please renew it before then: when the grace period ends, SCIM provisioning and audit logging stop and enterprise configuration becomes read-only until a renewed license is activated. {older_releases}, single sign-on (SSO) stops then too. Here are the details:")
+                format!("Your OneUptime Enterprise license expired {days_ago_text}. Your self-hosted OneUptime instances keep running, and every enterprise feature stays on until its {grace_period} ends on {grace_ends_on}. Please renew it before then: when the grace period ends, {WHAT_STOPS_IN_SHORT} stop and enterprise configuration becomes read-only until a renewed license is activated. {older_releases}, single sign-on (SSO) stops then too. Here are the details:")
             } else {
-                format!("Your OneUptime Enterprise license expired {days_ago_text}, and its {grace_period} ended on {grace_ends_on}. Your self-hosted OneUptime instances keep running, but SCIM provisioning and audit logging have stopped and enterprise configuration is read-only. {older_releases}, single sign-on (SSO) has stopped too. Please renew the license: everything resumes as soon as the renewed license is activated. Here are the details:")
+                format!("Your OneUptime Enterprise license expired {days_ago_text}, and its {grace_period} ended on {grace_ends_on}. Your self-hosted OneUptime instances keep running, but {WHAT_STOPS_IN_SHORT} have stopped and enterprise configuration is read-only. {older_releases}, single sign-on (SSO) has stopped too. Please renew the license: everything resumes as soon as the renewed license is activated. Here are the details:")
             },
         };
     }
@@ -1004,7 +1078,8 @@ pub fn license_expiry_reminder_copy(
             ),
             email_title: format!("Your OneUptime Enterprise evaluation ends {days_left_text}"),
             expiry_status: format!("Evaluation ends {days_left_text}"),
-            expiry_status_message: format!("Your OneUptime Enterprise evaluation license expires {days_left_text}. To keep using the Enterprise features, talk to us about a license before then: reply to this email or write to sales@oneuptime.com. Your self-hosted OneUptime instances keep running either way, but without a license, SCIM provisioning and audit logging stop and enterprise configuration becomes read-only when the {grace_period} after the expiry ends, on {grace_ends_on}. Here are the details:"),
+            expiry_status_message: format!("Your OneUptime Enterprise evaluation license expires {days_left_text}. To keep using the Enterprise features, talk to us about a license before then: reply to this email or write to sales@oneuptime.com. Your self-hosted OneUptime instances keep running either way, but without a license, {WHAT_STOPS_IN_SHORT} stop and enterprise configuration becomes read-only when the {grace_period} after the expiry ends, on {grace_ends_on}. Here are the details:"),
+            what_stops_when: stops_on,
         };
     }
     LicenseExpiryReminderCopy {
@@ -1013,7 +1088,8 @@ pub fn license_expiry_reminder_copy(
         ),
         email_title: format!("Your OneUptime Enterprise license expires {days_left_text}"),
         expiry_status: format!("Expires {days_left_text}"),
-        expiry_status_message: format!("Your OneUptime Enterprise license expires {days_left_text}. Please renew it before then. Your self-hosted OneUptime instances keep running either way, but without a renewal, SCIM provisioning and audit logging stop and enterprise configuration becomes read-only when the {grace_period} after the expiry ends, on {grace_ends_on}. {older_releases}, single sign-on (SSO) stops then too. Here are the details:"),
+        expiry_status_message: format!("Your OneUptime Enterprise license expires {days_left_text}. Please renew it before then. Your self-hosted OneUptime instances keep running either way, but without a renewal, {WHAT_STOPS_IN_SHORT} stop and enterprise configuration becomes read-only when the {grace_period} after the expiry ends, on {grace_ends_on}. {older_releases}, single sign-on (SSO) stops then too. Here are the details:"),
+        what_stops_when: stops_on,
     }
 }
 

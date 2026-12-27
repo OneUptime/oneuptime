@@ -244,14 +244,15 @@ Cosa si ferma quando una licenza scade:
 - **La registrazione di audit smette di registrare.** I log di audit registrati finora vengono conservati.
 - **Le sostituzioni della conservazione smettono di applicarsi.** La nuova telemetria viene conservata per la conservazione predefinita del progetto. La telemetria già memorizzata mantiene la conservazione con cui è stata scritta. Potete ancora cancellare una sostituzione tramite l'API, ma non impostarne una.
 - **Le pagine di stato mostrano di nuovo Powered by OneUptime.** Una pagina che nasconde la riga la mostra finché non viene attivata una licenza. L'impostazione viene conservata.
-- **I backup pianificati si fermano.** Non viene creato alcun nuovo backup. I backup già creati restano nella loro destinazione, e potete ancora ripristinarli ed eliminarli.
+- **I backup pianificati e le prove di ripristino si fermano.** Non viene creato alcun nuovo backup. I backup già creati restano nella loro destinazione, e potete ancora ripristinarli ed eliminarli.
 - **I canali personalizzati si fermano.** Nessun avviso né notifica viene inviato a un canale personalizzato, e nessuno viene offerto nelle regole di reperibilità. I canali e le regole che li usano vengono conservati, e potete ancora eliminare un canale.
+- **Gli avvisi sullo stato di salute di PostgreSQL e Valkey si fermano.** Non vengono più inviati via email ai master admin. Le dashboard Integrità di OneUptime di Enterprise e la Console di query sono bloccate.
 - **Aiuto e supporto torna ai valori predefiniti di OneUptime.** Ogni collegamento e messaggio mostra il valore predefinito di OneUptime finché non viene attivata una licenza. Le impostazioni salvate vengono mantenute.
 
 Cosa **non** si ferma:
 
 - **Il single sign-on.** L'accesso SAML e OIDC per progetti, pagine di stato private, l'intera istanza (SSO globale) e le app mobili, e «Require SSO to sign in», fanno parte di ogni edizione. Una licenza scaduta non cambia nulla di tutto ciò, e la configurazione del single sign-on resta modificabile.
-- **Il monitoraggio di base non è mai interessato**: monitor, avvisi, incidenti, reperibilità, pagine di stato e telemetria continuano tutti a funzionare.
+- **Il monitoraggio di base non è mai interessato**: monitor, avvisi, incidenti, reperibilità, pagine di stato e telemetria continuano tutti a funzionare. Gli avvisi vengono ancora inviati tramite email, SMS, chiamata, notifica push e chat.
 - **I master admin possono sempre accedere con la propria password.**
 - **I ruoli personalizzati, le liste di IP consentiti e i controlli di accesso delle pagine di stato continuano ad applicarsi.** Potete rimuoverli, ma non crearli né modificarli.
 - **Le durate della sessione continuano ad applicarsi.** Potete rimuoverle, ma non impostarle né modificarle.

@@ -244,14 +244,15 @@ Vad som stoppas när en licens löper ut:
 - **Granskningsloggningen slutar registrera.** Granskningsloggar som har registrerats hittills behålls.
 - **Åsidosättningar av lagringstid slutar gälla.** Ny telemetri behålls enligt projektets standardlagringstid. Telemetri som redan har lagrats behåller den lagringstid den skrevs med. Du kan fortfarande rensa en åsidosättning via API:t, men inte ställa in en.
 - **Statussidor visar Powered by OneUptime igen.** En sida som döljer raden visar den tills en licens aktiveras. Inställningen behålls.
-- **Schemalagda säkerhetskopior upphör.** Ingen ny säkerhetskopia görs. Säkerhetskopior som redan har gjorts finns kvar på sitt mål, och du kan fortfarande återställa och ta bort dem.
+- **Schemalagda säkerhetskopior och återställningsövningar upphör.** Ingen ny säkerhetskopia görs. Säkerhetskopior som redan har gjorts finns kvar på sitt mål, och du kan fortfarande återställa och ta bort dem.
 - **Anpassade kanaler upphör.** Inga larm eller aviseringar skickas till en anpassad kanal, och ingen erbjuds i jourregler. Kanalerna och reglerna som använder dem behålls, och du kan fortfarande ta bort en kanal.
+- **Hälsolarmen för PostgreSQL och Valkey upphör.** De skickas inte längre med e-post till huvudadministratörerna. Enterprise-instrumentpanelerna under OneUptime-hälsa och Frågekonsol är låsta.
 - **Hjälp och support återgår till OneUptimes standardvärden.** Varje länk och meddelande visar OneUptimes standard tills en licens aktiveras. Dina sparade inställningar behålls.
 
 Vad som **inte** stoppas:
 
 - **Enkel inloggning.** Inloggning med SAML och OIDC för projekt, privata statussidor, hela instansen (global SSO) och mobilapparna, liksom "Require SSO to sign in", ingår i alla utgåvor. En utgången licens ändrar inget av detta, och konfigurationen för enkel inloggning går fortfarande att redigera.
-- **Grundövervakningen påverkas aldrig**: monitorer, larm, incidenter, jour, statussidor och telemetri fortsätter alla att fungera.
+- **Grundövervakningen påverkas aldrig**: monitorer, larm, incidenter, jour, statussidor och telemetri fortsätter alla att fungera. Larm skickas fortfarande via e-post, SMS, samtal, pushavisering och chatt.
 - **Huvudadministratörer kan alltid logga in med sitt lösenord.**
 - **Anpassade roller, IP-tillåtelselistor och åtkomstkontroller för statussidor fortsätter att gälla.** Du kan ta bort dem, men inte skapa eller ändra dem.
 - **Sessionslängder fortsätter att gälla.** Du kan ta bort dem, men inte ange eller ändra dem.

@@ -1,18 +1,23 @@
 //! The emails an Enterprise license's customer gets (#14512), as Node's
 //! `CustomerLicenseEmailRun` and `SendLicenseNotificationEmails` sent them: the license email to
 //! its contacts, a renewal to its contacts and its installations' master admins, an email the
-//! mail service refused tried again a quarter hour later up to four times, the expiry reminders
-//! in Node's words, and the weekly email while its installations are over its user limit.
+//! mail service refused tried again a quarter hour later up to four times, the expiry reminders,
+//! which name everything that stops, and the weekly email while its installations are over its
+//! user limit.
+
+use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
+use ou_ee::license::EnterpriseFeature;
 use ou_ee::pg_billing::BillingMailer;
 use ou_ee::pg_license::{
     customer_license_email_dedup_key, decide_customer_license_email, license_expiry_reminder_copy,
     CustomerLicenseEmailAction, PgLicenseStore, ACTIVITY_RENEWAL_EMAIL, ACTIVITY_USER_LIMIT_EMAIL,
     MAX_LICENSE_EMAIL_ATTEMPTS,
 };
+use ou_notifications::email_templates::render_email_template;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -567,6 +572,8 @@ async fn a_license_over_its_user_limit_emails_everyone_at_most_once_a_week() -> 
     )
     .await?;
     insert_instance(&pool, license, 8, &["admin@acme.test"], now).await?;
+    // One that was taken down months ago: its users are not counted, so neither is it.
+    insert_instance(&pool, license, 3, &[], now - ChronoDuration::days(200)).await?;
     sqlx::query(
         r#"INSERT INTO "GlobalConfig" (_id, version, "enterpriseLicenseNotificationEmail")
            VALUES ($1, 1, 'licenses@oneuptime.test')
@@ -618,10 +625,12 @@ async fn a_license_over_its_user_limit_emails_everyone_at_most_once_a_week() -> 
     }
     // The installation went on reporting every day.
     sqlx::query(
-        r#"UPDATE "EnterpriseLicenseInstance" SET "lastReportedAt" = $2 WHERE "enterpriseLicenseId" = $1"#,
+        r#"UPDATE "EnterpriseLicenseInstance" SET "lastReportedAt" = $2
+           WHERE "enterpriseLicenseId" = $1 AND "lastReportedAt" = $3"#,
     )
     .bind(license)
     .bind(now + ChronoDuration::days(7) - ChronoDuration::hours(1))
+    .bind(now)
     .execute(&pool)
     .await?;
     store
@@ -637,14 +646,111 @@ async fn a_license_over_its_user_limit_emails_everyone_at_most_once_a_week() -> 
     Ok(())
 }
 
+/// What stops with the license, in the reminder's order: the feature, what the reminder calls
+/// it, and how the guide begins to say so (`self-hosted/enterprise.md`).
+const STOPS_WITH_THE_LICENSE: [(EnterpriseFeature, &str, &str); 8] = [
+    (
+        EnterpriseFeature::CustomNotificationChannels,
+        "Custom channels",
+        "Custom channels stop.",
+    ),
+    (
+        EnterpriseFeature::Backups,
+        "Scheduled backups",
+        "Scheduled backups and restore drills stop.",
+    ),
+    (
+        EnterpriseFeature::Scim,
+        "SCIM provisioning",
+        "SCIM provisioning stops.",
+    ),
+    (
+        EnterpriseFeature::AuditLogs,
+        "Audit logging",
+        "Audit logging stops recording.",
+    ),
+    (
+        EnterpriseFeature::InstanceHealth,
+        "PostgreSQL and Valkey health alerts",
+        "PostgreSQL and Valkey health alerts stop.",
+    ),
+    (
+        EnterpriseFeature::TelemetryRetention,
+        "Retention overrides",
+        "Retention overrides stop applying.",
+    ),
+    (
+        EnterpriseFeature::StatusPageBranding,
+        "Hiding \"Powered by OneUptime\"",
+        "Status pages show Powered by OneUptime again.",
+    ),
+    (
+        EnterpriseFeature::HelpAndSupport,
+        "Help and Support",
+        "Help and Support returns to OneUptime's defaults.",
+    ),
+];
+
+/// What goes on applying without a license, and can only no longer be changed.
+const GOES_ON_APPLYING: [EnterpriseFeature; 5] = [
+    EnterpriseFeature::TeamCompliance,
+    EnterpriseFeature::CustomRoles,
+    EnterpriseFeature::IpAllowlists,
+    EnterpriseFeature::StatusPageAccessControls,
+    EnterpriseFeature::SessionLength,
+];
+
+/// A feature added later has to be decided here too: it stops with the license, and the
+/// reminder and the guide say so, or it goes on applying.
+#[test]
+fn every_enterprise_feature_either_stops_with_the_license_or_goes_on_applying() -> TestResult {
+    let every: BTreeSet<&str> = EnterpriseFeature::EACH
+        .into_iter()
+        .map(EnterpriseFeature::as_str)
+        .collect();
+    let the_frontends: BTreeSet<&str> =
+        include_str!("../../../../packages/Common/Types/EnterpriseLicense/EnterpriseFeature.ts")
+            .lines()
+            .filter_map(|line| line.split_once(" = \"")?.1.strip_suffix("\","))
+            .collect();
+    assert_eq!(every, the_frontends);
+    for feature in EnterpriseFeature::EACH {
+        let stops = STOPS_WITH_THE_LICENSE
+            .iter()
+            .any(|(stops, ..)| *stops == feature);
+        assert_ne!(stops, GOES_ON_APPLYING.contains(&feature), "{feature:?}");
+    }
+
+    // The guide lists the same, no more and no less.
+    let guide = include_str!(
+        "../../../../packages/App/FeatureSet/Docs/Content/en/self-hosted/enterprise.md"
+    );
+    let (_, list) = guide
+        .split_once("What stops when a license lapses:")
+        .ok_or("the guide's list")?;
+    let (list, _) = list
+        .split_once("What does **not** stop:")
+        .ok_or("the list's end")?;
+    let bullets: BTreeSet<&str> = list
+        .lines()
+        .filter_map(|line| Some(line.strip_prefix("- **")?.split_once("**")?.0))
+        .collect();
+    assert_eq!(
+        bullets,
+        BTreeSet::from(STOPS_WITH_THE_LICENSE.map(|(_, _, says)| says))
+    );
+    Ok(())
+}
+
 #[tokio::test]
-async fn an_expiry_reminder_says_in_nodes_words_what_happens_and_goes_once() -> TestResult {
+async fn an_expiry_reminder_says_what_happens_and_goes_once() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let now = now_in_micros();
-    // The one-week reminder came due an hour ago.
-    let expires = now + ChronoDuration::days(7) - ChronoDuration::hours(1);
+    // The job runs in the morning, and a license runs out at midnight: the one-week reminder
+    // came due eight hours ago.
+    let now: DateTime<Utc> = "2031-03-10T08:00:00Z".parse()?;
+    let expires: DateTime<Utc> = "2031-03-17T00:00:00Z".parse()?;
     insert_license(
         &pool,
         "Acme",
@@ -668,14 +774,42 @@ async fn an_expiry_reminder_says_in_nodes_words_what_happens_and_goes_once() -> 
     assert_eq!(sent[0].subject, copy.subject);
     assert_eq!(
         sent[0].subject,
-        "[Reminder] OneUptime Enterprise license for Acme expires in 6 days"
+        "[Reminder] OneUptime Enterprise license for Acme expires in 7 days"
     );
     assert_eq!(sent[0].template, "EnterpriseLicenseExpiryReminder.hbs");
     assert_eq!(sent[0].vars["emailTitle"], json!(copy.email_title));
-    assert_eq!(sent[0].vars["expiryStatus"], json!("Expires in 6 days"));
+    assert_eq!(sent[0].vars["expiresAt"], json!("Mar 17, 2031"));
+    assert_eq!(sent[0].vars["expiryStatus"], json!("Expires in 7 days"));
     assert!(sent[0].vars["expiryStatusMessage"]
         .as_str()
         .is_some_and(|m| m.contains("30-day grace period")));
+
+    // It names what stops, each with what that means, and calls none of it unaffected.
+    let read = render_email_template(&sent[0].template, &Value::Object(sent[0].vars.clone()))?
+        .replace("&quot;", "\"");
+    let (_, list) = read
+        .split_once("Stops on Apr 16, 2031, until a renewed license is activated:")
+        .ok_or("the list")?;
+    let mut rest = list;
+    for (feature, name, _) in STOPS_WITH_THE_LICENSE {
+        let (_, after) = rest
+            .split_once(&format!(">{name}</p>"))
+            .ok_or_else(|| format!("{feature:?} after those before it"))?;
+        rest = after;
+    }
+    assert_eq!(
+        list.matches("class=\"st-DetailCard-value\"").count(),
+        STOPS_WITH_THE_LICENSE.len()
+    );
+    for says in [
+        "Nobody is paged or notified over one.",
+        "No new backup is made, and no restore drill runs.",
+        "The enterprise OneUptime Health dashboards and the Query Console are locked.",
+        "Monitoring, alerts and incidents are not affected, and people are still paged by email, text message, call, push notification and chat.",
+    ] {
+        assert!(list.contains(says), "{says}");
+    }
+    assert_eq!(read.matches("not affected").count(), 1);
     // Once for its stage.
     store
         .process_expiry_reminders_with_mailer(Some(&mailbox), URL, now + ChronoDuration::hours(2))
@@ -734,8 +868,8 @@ async fn a_reminder_sent_before_an_update_is_not_sent_again() -> TestResult {
 }
 
 #[test]
-fn the_expiry_copy_says_what_happens_before_during_and_after_the_grace_period() {
-    let now = now_in_micros();
+fn the_expiry_copy_says_what_happens_before_during_and_after_the_grace_period() -> TestResult {
+    let now: DateTime<Utc> = "2031-03-10T08:00:00Z".parse()?;
     let evaluation = license_expiry_reminder_copy("Acme", now + ChronoDuration::days(1), now, true);
     assert_eq!(
         evaluation.subject,
@@ -743,6 +877,10 @@ fn the_expiry_copy_says_what_happens_before_during_and_after_the_grace_period() 
     );
     let today = license_expiry_reminder_copy("Acme", now + ChronoDuration::hours(3), now, false);
     assert_eq!(today.expiry_status, "Expires today");
+    // Sixteen hours are left, and the day beside it is tomorrow's.
+    let midnight = "2031-03-11T00:00:00Z".parse()?;
+    let tomorrow = license_expiry_reminder_copy("Acme", midnight, now, false);
+    assert_eq!(tomorrow.expiry_status, "Expires in 1 day");
     let expired = license_expiry_reminder_copy("Acme", now - ChronoDuration::days(3), now, false);
     assert_eq!(
         expired.subject,
@@ -754,6 +892,29 @@ fn the_expiry_copy_says_what_happens_before_during_and_after_the_grace_period() 
     assert!(lapsed.expiry_status_message.contains("have stopped"));
     let just = license_expiry_reminder_copy("Acme", now, now, false);
     assert_eq!(just.expiry_status, "Expired today");
+
+    // Each says in short what stops, and since when or from when.
+    for (copy, when) in [
+        (evaluation, "Stops on Apr 10, 2031"),
+        (today, "Stops on Apr 9, 2031"),
+        (tomorrow, "Stops on Apr 10, 2031"),
+        (expired, "Stops on Apr 6, 2031"),
+        (lapsed, "Stopped since Feb 28, 2031"),
+        (just, "Stops on Apr 9, 2031"),
+    ] {
+        assert!(
+            copy.expiry_status_message.contains(
+                "pages over custom channels, scheduled backups, SCIM provisioning, audit logging and more"
+            ),
+            "{}",
+            copy.expiry_status_message
+        );
+        assert_eq!(
+            copy.what_stops_when,
+            format!("{when}, until a renewed license is activated:")
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]
