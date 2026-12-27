@@ -31,7 +31,9 @@ const PAGE_COLUMNS: &str = r#"SELECT p."_id", p."name", p."pageTitle", p."isPubl
            p."sendSubscriberNotifications",
            p."allowSubscribersToChooseResources", p."allowSubscribersToChooseEventTypes",
            p."limitSubscribersToPrivateUsers", p."allowedSubscriberEmailDomains",
-           p."subscriberTimezones", p."onlyShowScopedIncidents",
+           p."subscriberTimezones",
+           COALESCE(p."showIncidentsOnStatusPage", TRUE) AS "showIncidentsOnStatusPage",
+           p."onlyShowScopedIncidents",
            COALESCE(p."defaultLanguage", 'en') AS "defaultLanguage",
            CASE WHEN p."enableCustomSubscriberEmailNotificationFooterText"
                 THEN p."subscriberEmailNotificationFooterText" END AS "footer""#;
@@ -466,6 +468,7 @@ fn read_status_page(row: &PgRow, project_id: Uuid) -> Result<LoadedStatusPage, s
             row.try_get::<Option<serde_json::Value>, _>("subscriberTimezones")?
                 .as_ref(),
         ),
+        show_incidents: row.try_get("showIncidentsOnStatusPage")?,
         only_show_scoped_incidents: row.try_get("onlyShowScopedIncidents")?,
     })
 }

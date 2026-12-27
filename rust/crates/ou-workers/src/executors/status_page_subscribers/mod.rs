@@ -600,6 +600,7 @@ struct LoadedStatusPage {
     limit_to_private_users: bool,
     allowed_email_domains: Vec<String>,
     subscriber_timezones: Vec<String>,
+    show_incidents: bool,
     only_show_scoped_incidents: bool,
 }
 

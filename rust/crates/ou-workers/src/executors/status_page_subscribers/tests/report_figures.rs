@@ -133,3 +133,170 @@ async fn a_report_rounds_uptime_down_to_the_decimals_of_each_resource_and_group(
     assert_eq!(average, "99.99%");
     Ok(())
 }
+
+/// An emailed report counts only the incidents the status page shows (#21027): zero when Show
+/// Incidents is off, while keeping uptime and downtime; visible incidents when it is on, respecting
+/// Only Show Incidents Scoped to This Page.
+#[tokio::test]
+async fn a_report_counts_only_incidents_the_page_shows() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let up = shop
+        .row(
+            "MonitorStatus",
+            json!({ "name": "Up", "color": "#22c55e", "priority": 1, "isOperationalState": true }),
+        )
+        .await?;
+    let down = shop
+        .row(
+            "MonitorStatus",
+            json!({ "name": "Down", "color": "#ef4444", "priority": 2, "isOperationalState": false }),
+        )
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageDownMonitorStatus" ("statusPageId", "monitorStatusId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(shop.page)
+    .bind(down)
+    .execute(&shop.pool)
+    .await?;
+    let began = now - ChronoDuration::days(10);
+    let failed = now - ChronoDuration::hours(2);
+    let recovered = now - ChronoDuration::hours(1);
+    sqlx::query(r#"UPDATE "Monitor" SET "firstMeasuredAt" = $2 WHERE "_id" = $1"#)
+        .bind(shop.monitor)
+        .bind(began)
+        .execute(&shop.pool)
+        .await?;
+    for (status, from, until) in [
+        (up, began, Some(failed)),
+        (down, failed, Some(recovered)),
+        (up, recovered, None),
+    ] {
+        shop.row(
+            "MonitorStatusTimeline",
+            json!({
+                "monitorId": shop.monitor,
+                "monitorStatusId": status,
+                "startsAt": from,
+                "endsAt": until,
+                "isMonitoringOff": false,
+            }),
+        )
+        .await?;
+    }
+
+    let unscoped = shop
+        .incident(json!({ "isVisibleOnStatusPage": true, "createdAt": failed }))
+        .await?;
+    let scoped = shop
+        .incident(json!({
+            "isVisibleOnStatusPage": true,
+            "isScopedToStatusPages": true,
+            "createdAt": recovered,
+        }))
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId") VALUES ($1, $2)"#,
+    )
+    .bind(scoped)
+    .bind(shop.page)
+    .execute(&shop.pool)
+    .await?;
+    let _ = unscoped;
+
+    let mail = shop.deps.mail_service.as_deref().ok_or("no mail service")?;
+    for (show_incidents, only_scoped, expected) in [
+        (false, false, 0_i64),
+        (false, true, 0_i64),
+        (true, false, 2_i64),
+        (true, true, 1_i64),
+    ] {
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "showIncidentsOnStatusPage" = $2, "onlyShowScopedIncidents" = $3
+               WHERE "_id" = $1"#,
+        )
+        .bind(shop.page)
+        .bind(show_incidents)
+        .bind(only_scoped)
+        .execute(&shop.pool)
+        .await?;
+        let built = build_test_status_page_report(
+            &shop.pool,
+            mail,
+            &shop.deps.page_addresses(),
+            shop.project,
+            shop.page,
+            "reader@example.com",
+            now,
+        )
+        .await?
+        .map_err(|refusal| refusal.message().to_owned())?;
+        let report = &built.email.envelope.vars["report"];
+        assert_eq!(
+            report["totalIncidents"].as_i64(),
+            Some(expected),
+            "show={show_incidents}, scoped={only_scoped}"
+        );
+        let rows = report["rows"].as_array().ok_or("a report has rows")?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0]["totalIncidentCount"].as_i64(),
+            Some(expected),
+            "show={show_incidents}, scoped={only_scoped}"
+        );
+        assert_ne!(
+            rows[0]["uptimePercentAsString"].as_str(),
+            Some(EMPTY_VALUE_MARK),
+            "uptime stays measured when incidents are hidden"
+        );
+        let expected_downtime = write_downtime(Some(60), "en");
+        assert_eq!(
+            report["totalDowntimeInHoursAndMinutes"].as_str(),
+            Some(expected_downtime.as_str())
+        );
+    }
+
+    // Scheduled emailed report with Show Incidents off also sends 0 incidents and keeps downtime.
+    sqlx::query(
+        r#"UPDATE "StatusPage"
+           SET "showIncidentsOnStatusPage" = FALSE,
+               "onlyShowScopedIncidents" = FALSE,
+               "isReportEnabled" = TRUE,
+               "sendNextReportBy" = $2,
+               "reportRecurringInterval" = $3,
+               "reportTimezone" = 'UTC'
+           WHERE "_id" = $1"#,
+    )
+    .bind(shop.page)
+    .bind(now - ChronoDuration::minutes(1))
+    .bind(super::next_reports::every("Month", 1))
+    .execute(&shop.pool)
+    .await?;
+    assert_eq!(
+        send_status_page_reports(&shop.deps, &JobDeadline::none()).await?,
+        1
+    );
+    let sent = shop.emails.lock().await;
+    assert_eq!(sent.len(), 1);
+    let html = &sent[0].2;
+    let expected_downtime = write_downtime(Some(60), "en");
+    assert!(html.contains(&expected_downtime), "{html}");
+    let after_incidents = html
+        .split_once("Incidents</p>")
+        .ok_or("missing Incidents stat label")?
+        .1;
+    let stat_value = after_incidents
+        .split_once("</div>")
+        .ok_or("missing stat value end")?
+        .0;
+    assert!(
+        stat_value.ends_with(">0"),
+        "scheduled report must count 0 incidents when Show Incidents is off: {stat_value}"
+    );
+    Ok(())
+}

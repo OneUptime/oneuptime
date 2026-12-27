@@ -1606,7 +1606,7 @@ async fn load_report_page_incidents(
 ) -> Result<(HashMap<Uuid, HashSet<Uuid>>, HashSet<Uuid>), sqlx::Error> {
     let mut incidents_by_monitor: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
     let mut page_incidents: HashSet<Uuid> = HashSet::new();
-    if all_monitor_ids.is_empty() {
+    if !page.show_incidents || all_monitor_ids.is_empty() {
         return Ok((incidents_by_monitor, page_incidents));
     }
     let inc_rows: Vec<(Uuid, Uuid)> = if page.only_show_scoped_incidents {
