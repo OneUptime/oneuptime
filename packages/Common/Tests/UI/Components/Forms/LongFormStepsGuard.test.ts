@@ -531,6 +531,12 @@ export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
       "Edits a record's custom field values: its fields are the project's custom field definitions, as many as the customer made, with no grouping between them to make steps of.",
   },
   {
+    file: "packages/Common/UI/Components/DuplicateModel/useDuplicateDialog.tsx",
+    form: "BasicFormModal #1",
+    reason:
+      "Duplicate asks what the plan of the record's kind names (Utils/DuplicatePlans): the copy's name and, of a monitor and an SLO, whether it starts on. One or two fields on one page, which DuplicatePlans.test.ts counts plan by plan.",
+  },
+  {
     file: "packages/Common/UI/Components/Workflow/ArgumentsForm.tsx",
     form: "BasicForm #1",
     reason:

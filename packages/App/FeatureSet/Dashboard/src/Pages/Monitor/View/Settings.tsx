@@ -6,6 +6,7 @@ import KeepMonitoringDuringIncidentsCard from "../../../Components/Monitor/KeepM
 import ResponseContentCard from "../../../Components/Monitor/ResponseContentCard";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import MonitorDuplicatePlan from "../../../Utils/DuplicatePlans/MonitorDuplicatePlan";
 import PageComponentProps from "../../PageComponentProps";
 import Route from "Common/Types/API/Route";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -14,7 +15,6 @@ import ObjectID from "Common/Types/ObjectID";
 import DuplicateModel from "Common/UI/Components/DuplicateModel/DuplicateModel";
 import ExportModelCard from "Common/UI/Components/ImportExport/ExportModelCard";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import InlineCode from "Common/UI/Components/InlineCode/InlineCode";
 import ResetObjectID from "Common/UI/Components/ResetObjectID/ResetObjectID";
 import { GetReactElementFunction } from "Common/UI/Types/FunctionTypes";
@@ -241,54 +241,12 @@ const MonitorCriteria: FunctionComponent<
         )}
 
         <div className="mt-5">
-          <DuplicateModel
+          <DuplicateModel<Monitor>
+            plan={MonitorDuplicatePlan}
             modelId={modelId}
-            modelType={Monitor}
-            fieldsToDuplicate={{
-              description: true,
-              monitorType: true,
-              monitorSteps: true,
-              monitoringInterval: true,
-              labels: true,
-              customFields: true,
-              // A copy keeps what its incidents keep of a check.
-              keepResponseContent: true,
-            }}
             navigateToOnSuccess={RouteUtil.populateRouteParams(
               RouteMap[PageMap.MONITORS] as Route,
             )}
-            fieldsToChange={[
-              {
-                field: {
-                  name: true,
-                },
-                title: "New Monitor Name",
-                fieldType: FormFieldSchemaType.Text,
-                required: true,
-                placeholder: "New Monitor Name",
-                hideColumnDescription: true,
-                validation: {
-                  minLength: 2,
-                },
-              },
-              {
-                field: {
-                  disableActiveMonitoring: true,
-                },
-                /*
-                 * On by default: a copy checks what the original checks,
-                 * so it would otherwise alert on the same problem twice.
-                 * Named for what "on" does, so it reads right either way
-                 * (it was "Disable Monitor", explained as if always on).
-                 */
-                title: "Start with monitoring off",
-                description:
-                  "So the copy does not alert twice for the same problem. Turn monitoring on later from its Settings.",
-                fieldType: FormFieldSchemaType.Toggle,
-                defaultValue: true,
-                required: false,
-              },
-            ]}
           />
         </div>
 

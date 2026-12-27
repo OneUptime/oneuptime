@@ -104,6 +104,8 @@ Alle andre typer unntatt Manual opprettes fra trinnet **Kriterier**.
 
 En monitormal, og lenkene som oppretter en monitor andre steder i OneUptime (på et målingsdiagram, en nettverksenhet eller en deteksjonsregel), åpner **Opprett monitor** med typen valgt og resten fylt ut. Klikk på **Endre** for å velge en annen type. Skjemaet til en mal bruker den samme typevelgeren: se [Monitormaler](/docs/monitor/monitor-templates).
 
+For å lage en monitor maken til en du har, klikker du på **Dupliser** i menyen på raden dens under **Monitorer**, eller på **Dupliser Monitor** på siden **Innstillinger** til monitoren. Kopien har originalens innstillinger, avhengigheter og sonder, hver av dem på eller av som der. Den starter med overvåkingen slått av, så den ikke varsler to ganger om det samme problemet. Eiere og koblingen til en mal blir hos originalen, og det gjør også tilgangen til [monitorhemmeligheter](/docs/monitor/monitor-secrets): velg også kopien på hver hemmelighet som sjekkene dens bruker.
+
 Hver monitortype har sin egen side med innstillingene sine, standardkriteriene og eksempler. Gode steder å gå videre:
 
 :::cards

@@ -169,7 +169,7 @@ For å sette en arbeidsflyt på pause uten å slette den slår du av **Aktivert*
 - Dra blokker for å flytte dem. Oppsettet lagres.
 - For å slette en linje drar du en av endene bort fra punktet og slipper den på et tomt sted på lerretet.
 - For å slette en blokk klikker du på den og bruker **Slett** nederst i innstillingsdialogen. Å merke en blokk eller en linje og trykke på Backspace fjerner den også.
-- Det finnes ingen måte å duplisere én enkelt blokk på. **Dupliser Arbeidsflyt** på arbeidsflytens side **Innstillinger** kopierer alt. Navnet på kopien er fylt ut og nummerert forbi prosjektets arbeidsflyter ("Nightly Sync" kopieres som "Nightly Sync 2"), og kopien åpnes, deaktivert.
+- Det finnes ingen måte å duplisere én enkelt blokk på. **Dupliser Arbeidsflyt** på arbeidsflytens side **Innstillinger** kopierer arbeidsflyten, med beskrivelsen og etikettene. Variablene, **Kjør som**, webhook-hemmeligheten og eierne blir hos originalen. Navnet på kopien er fylt ut og nummerert forbi prosjektets arbeidsflyter ("Nightly Sync" kopieres som "Nightly Sync 2"), og kopien åpnes, deaktivert.
 - Plasser blokkene ovenfra og ned, slik at de leses i den retningen de kjører — inngangen er på den øverste kanten, utgangene på den nederste, så flyten naturlig går nedover.
 
 ## Angre, gjør om og versjonshistorikk

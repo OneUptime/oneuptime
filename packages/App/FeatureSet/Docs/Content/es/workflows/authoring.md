@@ -169,7 +169,7 @@ Para pausar un flujo de trabajo sin eliminarlo, desactiva **Habilitado**. Su dis
 - Arrastra los bloques para moverlos. La disposición se guarda.
 - Para eliminar una línea, arrastra uno de sus extremos fuera del punto y suéltalo en una zona vacía del lienzo.
 - Para eliminar un bloque, haz clic en él y usa **Eliminar** al pie de su diálogo de ajustes. Seleccionar un bloque o una línea y pulsar la tecla de retroceso también lo quita.
-- No hay forma de duplicar un solo bloque. **Duplicar Flujo de trabajo** en la página **Ajustes** del flujo de trabajo copia todo. El nombre de la copia viene rellenado, numerado a partir de los flujos de trabajo del proyecto ("Nightly Sync" se copia como "Nightly Sync 2"), y la copia se abre, deshabilitada.
+- No hay forma de duplicar un solo bloque. **Duplicar Flujo de trabajo** en la página **Ajustes** del flujo de trabajo copia el flujo de trabajo, con su descripción y sus etiquetas. Sus variables, **Ejecutar como**, el secreto del webhook y los propietarios se quedan en el original. El nombre de la copia viene rellenado, numerado a partir de los flujos de trabajo del proyecto ("Nightly Sync" se copia como "Nightly Sync 2"), y la copia se abre, deshabilitada.
 - Apila los bloques de arriba abajo para que se lean en la dirección en la que se ejecutan: las entradas están en el borde superior y las salidas en el inferior, así que el flujo va naturalmente hacia abajo.
 
 ## Deshacer, rehacer e historial de versiones

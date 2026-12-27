@@ -104,6 +104,8 @@ Alla andra typer utom Manual skapas från steget **Kriterier**.
 
 En monitormall, och de länkar som skapar en monitor på andra ställen i OneUptime (på ett mätvärdesdiagram, en nätverksenhet eller en detekteringsregel), öppnar **Skapa monitor** med typen vald och resten ifylld. Klicka på **Ändra** för att välja en annan typ. En malls formulär använder samma typväljare: se [Monitormallar](/docs/monitor/monitor-templates).
 
+För att skapa en monitor till, lik en du har, klickar du på **Duplicera** i menyn på dess rad under **Monitorer**, eller på **Duplicera Monitor** på dess sida **Inställningar**. Kopian har originalets inställningar, beroenden och sonder, var och en på eller av som där. Den börjar med övervakningen avstängd, så att den inte larmar två gånger om samma problem. Ägare och kopplingen till en mall stannar hos originalet, och det gör även åtkomsten till [övervakningshemligheter](/docs/monitor/monitor-secrets): välj också kopian på varje hemlighet som dess kontroller använder.
+
 Varje monitortyp har en egen sida med sina inställningar, sina standardkriterier och exempel. Bra ställen att fortsätta till:
 
 :::cards

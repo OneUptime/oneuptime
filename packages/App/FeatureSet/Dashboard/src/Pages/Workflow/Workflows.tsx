@@ -38,10 +38,9 @@ import ObjectID from "Common/Types/ObjectID";
 import CreateFormAddress from "Common/UI/Utils/CreateFormAddress";
 import Route from "Common/Types/API/Route";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import WorkflowDuplicatePlan from "../../Utils/DuplicatePlans/WorkflowDuplicatePlan";
 import PageMap from "../../Utils/PageMap";
 import CreateWorkflowModal from "../../Components/Workflow/CreateWorkflowModal";
-import DuplicateModelModal from "Common/UI/Components/DuplicateModel/DuplicateModelModal";
-import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import WorkflowPlanNotice from "../../Components/Workflow/WorkflowPlanNotice";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -70,8 +69,6 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
   });
   const translator: Translator = useTranslator();
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
-  const [workflowToDuplicate, setWorkflowToDuplicate] =
-    useState<Workflow | null>(null);
 
   const startDate: Date = OneUptimeDate.getSomeDaysAgo(30);
   const endDate: Date = OneUptimeDate.getCurrentDate();
@@ -203,10 +200,7 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
           deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
           isEditable={false}
           isCreateable={true}
-          showDuplicateButton={true}
-          onDuplicate={(item: Workflow) => {
-            setWorkflowToDuplicate(item);
-          }}
+          duplicatePlan={WorkflowDuplicatePlan}
           /*
            * Search's Create Workflow opens this list with ?create=1, and the
            * table opens the wizard from it (#7035).
@@ -376,40 +370,6 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   { modelId: workflow.id as ObjectID },
                 ),
               );
-            }}
-          />
-        ) : (
-          <></>
-        )}
-
-        {workflowToDuplicate?.id ? (
-          <DuplicateModelModal<Workflow>
-            modelId={workflowToDuplicate.id}
-            modelType={Workflow}
-            fieldsToDuplicate={{
-              description: true,
-              graph: true,
-              labels: true,
-            }}
-            navigateToOnSuccess={RouteUtil.populateRouteParams(
-              new Route(RouteMap[PageMap.WORKFLOWS]?.toString()),
-            )}
-            fieldsToChange={[
-              {
-                field: {
-                  name: true,
-                },
-                title: "New Workflow Name",
-                fieldType: FormFieldSchemaType.Text,
-                required: true,
-                placeholder: "New Workflow Name",
-                validation: {
-                  minLength: 2,
-                },
-              },
-            ]}
-            onClose={() => {
-              setWorkflowToDuplicate(null);
             }}
           />
         ) : (

@@ -296,7 +296,7 @@ const NOTICES: Record<string, NoticeEntry> = {
     count: 2,
     why: WHY.report,
   },
-  "packages/Common/UI/Components/DuplicateModel/DuplicateModel.tsx": {
+  "packages/Common/UI/Components/DuplicateModel/useDuplicateDialog.tsx": {
     count: 1,
     why: WHY.error,
   },

@@ -42,8 +42,8 @@ The suite checks what jsdom cannot:
 - an edit dialog that reads its record first (`?read=<ms>`) starts on its
   first field once it draws - a switch, which no autoFocus reaches - and a
   person who moved the focus first keeps their place;
-- Duplicate says the copy opens and Reset what stops working, in English,
-  German and Persian, never "Are you sure";
+- Duplicate says what the copy has and what stays with the original, and Reset
+  what stops working, in English, German and Persian, never "Are you sure";
 - the Duplicate, Reset and Delete cards keep their descriptions on a phone and
   beside a side menu (`?layout=side-menu`) at 1024 and 768 pixels, dark and in
   Persian;

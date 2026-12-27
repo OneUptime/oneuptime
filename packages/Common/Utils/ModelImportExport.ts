@@ -1,9 +1,7 @@
 import BaseModel, {
   DatabaseBaseModelType,
 } from "../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import { ColumnAccessControl } from "../Types/BaseDatabase/AccessControl";
 import Select from "../Types/BaseDatabase/Select";
-import ServerOwned from "../Types/Database/ServerOwned";
 import { TableColumnMetadata } from "../Types/Database/TableColumn";
 import TableColumnType from "../Types/Database/TableColumnType";
 import OneUptimeDate from "../Types/Date";
@@ -14,34 +12,10 @@ import MaintenanceTemplateSchedule, {
 } from "../Types/ScheduledMaintenance/MaintenanceTemplateSchedule";
 import BadDataException from "../Types/Exception/BadDataException";
 import { JSONArray, JSONObject } from "../Types/JSON";
+import { getNewRecordColumns, getSingleRelations } from "./NewRecordColumns";
 
 export const MODEL_EXPORT_FILE_TYPE: string = "oneuptime-resource-export";
 export const MODEL_EXPORT_SCHEMA_VERSION: number = 1;
-
-/*
- * Columns that are always server-managed and must never be exported or
- * imported, regardless of model metadata.
- */
-const SYSTEM_COLUMNS: Array<string> = [
-  "_id",
-  "createdAt",
-  "updatedAt",
-  "deletedAt",
-  "version",
-];
-
-/*
- * Lifecycle state rather than configuration. An export is a copy of a
- * resource to recreate somewhere else; whether the original happens to be
- * archived right now is not part of that, and an import that quietly created
- * archived - hidden, never-running - resources would look like an import
- * that lost them.
- */
-const LIFECYCLE_STATE_COLUMNS: Array<string> = [
-  "isArchived",
-  "archivedAt",
-  "archivedByUserId",
-];
 
 /*
  * Column types that never make sense in an export file: relations to other
@@ -98,92 +72,27 @@ export default class ModelImportExport {
     modelType: DatabaseBaseModelType,
   ): Array<string> {
     const model: BaseModel = new modelType();
-
-    const tenantColumn: string | null = model.getTenantColumn();
-
-    const foreignKeyColumns: Array<string> = [];
-
-    for (const columnName of model.getTableColumns().columns) {
-      const metadata: TableColumnMetadata | undefined =
-        model.getTableColumnMetadata(columnName);
-
-      if (metadata?.manyToOneRelationColumn) {
-        foreignKeyColumns.push(metadata.manyToOneRelationColumn);
-      }
-    }
-
+    const foreignKeyColumns: Set<string> = new Set<string>(
+      getSingleRelations(modelType).keys(),
+    );
     const excludedColumnsForTable: Array<string> =
       EXCLUDED_COLUMNS_BY_TABLE[model.tableName || ""] || [];
 
-    const exportableColumns: Array<string> = [];
+    return getNewRecordColumns(modelType).filter(
+      (columnName: string): boolean => {
+        const metadata: TableColumnMetadata =
+          model.getTableColumnMetadata(columnName);
 
-    for (const columnName of model.getTableColumns().columns) {
-      if (SYSTEM_COLUMNS.includes(columnName)) {
-        continue;
-      }
-
-      if (LIFECYCLE_STATE_COLUMNS.includes(columnName)) {
-        continue;
-      }
-
-      if (excludedColumnsForTable.includes(columnName)) {
-        continue;
-      }
-
-      if (tenantColumn && columnName === tenantColumn) {
-        continue;
-      }
-
-      if (foreignKeyColumns.includes(columnName)) {
-        continue;
-      }
-
-      const metadata: TableColumnMetadata | undefined =
-        model.getTableColumnMetadata(columnName);
-
-      if (!metadata) {
-        continue;
-      }
-
-      if (EXCLUDED_COLUMN_TYPES.includes(metadata.type)) {
-        continue;
-      }
-
-      if (metadata.computed || metadata.hashed || metadata.encrypted) {
-        continue;
-      }
-
-      /*
-       * What only OneUptime writes (ServerOwned.Always) is the source
-       * record's runtime state - a status page's next report, a monitor's
-       * last evaluation - and no create takes a value for it (#10053): an
-       * export of it would seed the copy with the original's state, and a
-       * file exported before now has it dropped on import, since the import
-       * reads only these columns.
-       */
-      if (metadata.serverOwned === ServerOwned.Always) {
-        continue;
-      }
-
-      if (metadata.forceGetDefaultValueOnCreate) {
-        continue;
-      }
-
-      const accessControl: ColumnAccessControl | null =
-        model.getColumnAccessControlFor(columnName);
-
-      if (
-        !accessControl ||
-        accessControl.read.length === 0 ||
-        accessControl.create.length === 0
-      ) {
-        continue;
-      }
-
-      exportableColumns.push(columnName);
-    }
-
-    return exportableColumns;
+        return (
+          !foreignKeyColumns.has(columnName) &&
+          !excludedColumnsForTable.includes(columnName) &&
+          !EXCLUDED_COLUMN_TYPES.includes(metadata.type) &&
+          !metadata.hashed &&
+          !metadata.encrypted &&
+          (model.getColumnAccessControlFor(columnName)?.read.length || 0) > 0
+        );
+      },
+    );
   }
 
   public static getImportExportSelect<TBaseModel extends BaseModel>(modelType: {
