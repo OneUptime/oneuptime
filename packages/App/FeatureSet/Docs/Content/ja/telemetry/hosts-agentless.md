@@ -55,15 +55,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 プローブは TCP ポート `22` 経由で `/proc`、`df`、`systemctl`、`ps` を読み取る厳格な読み取り専用コマンドのみを実行します。
 
 @tab Windows (WinRM)
-TCP ポート `5986` で HTTPS 経由の WinRM を有効にし、読み取り専用の WMI およびパフォーマンスカウンター権限を持つ専用のローカルアカウントまたは Active Directory アカウントを作成します（ローカルの Administrators グループへの所属は不要です）。
+TCP ポート `5986` で HTTPS 経由の WinRM を有効にし、専用のローカルアカウントまたは Active Directory アカウントを作成します。CPU、メモリ、ディスク、ネットワーク、プロセスの読み取りに管理者権限は不要です。
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-`wmimgmt.msc`（またはドメイン全体のグループポリシー）で、`root\cimv2` WMI 名前空間に対する **Execute Methods**、**Enable Account**、**Remote Enable** をこのアカウントに付与します。**WinRM Basic** よりも **WinRM NTLM** （HTTPS `5986` 上の NTLMv2）を推奨します。
+`wmimgmt.msc`（またはドメイン全体のグループポリシー）で、`root\cimv2` WMI 名前空間に対する **Enable Account** と **Remote Enable** をこのアカウントに付与します。ドメインコントローラーでは、この 2 つのグループはドメインのグループです。`Add-ADGroupMember` でアカウントを追加してください。**WinRM Basic** よりも **WinRM NTLM** （HTTPS `5986` 上の NTLMv2）を推奨します。
+
+Windows サービスにはさらに権限が必要です。ネットワーク経由では、Windows はサーバーの管理者か、[サービスを一覧表示して照会する権限](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights)を与えられたアカウントにしかサービスを一覧表示しません。ドメインアカウントが最適です。`LocalAccountTokenFilterPolicy` が設定されていない限り、Windows はネットワーク経由のローカル管理者の権限を制限します。サービスを収集しない場合は、**その他の項目** の **サービス状態を収集** をオフにするか、あとからホストの **設定** ページでオフにします。
 
 @tab SNMP
 UDP ポート `161` で `snmpd` を構成し、読み取り専用の SNMPv3 `authPriv` ユーザー（認証に SHA-256 または SHA-512、プライバシーに AES-128 または AES-256）を設定します。SNMPv2c コミュニティ文字列は、隔離されたレガシーネットワークでのみ使用してください。
@@ -93,11 +95,11 @@ TCP ポート `443` で到達可能なサーバーの BMC Web インターフェ
 
 ### プロトコル、プローブ、プロファイルを選ぶ
 
-**Linux / BSD (SSH)**、**Windows (WinRM / WMI)**、**SNMP**、または **ベアメタル BMC (Redfish)** を選択します。ホストの IP アドレスまたはホスト名を入力し、カスタムプローブと認証情報プロファイルを選びます。ポート、TLS 設定、収集間隔（1〜60 分）、プロセスやサービスのオプションを変更するには **詳細** を開きます。
+**Linux / BSD (SSH)**、**Windows (WinRM / WMI)**、**SNMP**、または **ベアメタル BMC (Redfish)** を選択します。ホストの IP アドレスまたはホスト名を入力し、カスタムプローブと認証情報プロファイルを選びます。ポート、TLS 設定、収集間隔（1〜60 分）、プロセスやサービスのオプションを変更するには **その他の項目** を開きます。
 
 ### 接続をテストしてフィンガープリントを信頼する
 
-**接続をテスト** をクリックします。プローブがホストに接続して認証を検証し、検出された OS、CPU コア数、メモリ、ファイルシステムを報告します。
+**接続をテスト** をクリックします。プローブがホストに接続して認証を検証し、検出された OS、CPU コア数、メモリ、ファイルシステムを報告します。Windows では、アカウントがサービスやパフォーマンスカウンターを読み取れない場合もここで知らせます。
 
 SSH ホストおよび自己署名証明書を使う WinRM HTTPS や Redfish の場合、最初のテストは認証情報を送信する前で停止（または証明書検証で失敗）し、ホストの SHA-256 フィンガープリントを表示します。対象ホストでフィンガープリントを照合し、**このフィンガープリントを信頼して再テスト** をクリックします。
 
@@ -180,7 +182,7 @@ OneUptime は Active Directory のロックアウトや `fail2ban` による遮�
 :::
 
 :::details メトリクスまたはサービスの読み取りで権限が拒否された
-Linux ユーザーが `/proc` を読み取り `systemctl list-units` を実行できること、Windows アカウントが `WinRMRemoteWMIUsers__` と `Performance Monitor Users` に所属し `root\cimv2` の読み取り専用アクセス権を持つこと、または Redfish ユーザーに **ReadOnly** ロールが付与されていることを確認してください。
+Linux ユーザーが `/proc` を読み取り `systemctl list-units` を実行できること、Windows アカウントが `Remote Management Users` と `Performance Monitor Users` に所属し `root\cimv2` の読み取り専用アクセス権を持つこと、または Redfish ユーザーに **ReadOnly** ロールが付与されていることを確認してください。Windows サービスのように一部だけが拒否された場合、残りは収集され、ホストの **設定** ページに何がなぜ除外されたかが表示されます。
 :::
 
 :::details ホストに到達できない、または接続がタイムアウトした

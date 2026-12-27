@@ -55,15 +55,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 La sonde exécute uniquement des commandes en lecture seule lisant `/proc`, `df`, `systemctl` et `ps` sur le port TCP `22`.
 
 @tab Windows (WinRM)
-Activez WinRM sur HTTPS sur le port TCP `5986` et créez un compte local ou Active Directory dédié disposant de droits en lecture seule sur WMI et les compteurs de performances (l'appartenance au groupe local Administrateurs n'est pas nécessaire) :
+Activez WinRM sur HTTPS sur le port TCP `5986` et créez un compte local ou Active Directory dédié. Pour le CPU, la mémoire, les disques, le réseau et les processus, il n'a besoin d'aucun droit d'administrateur :
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-Accordez au compte les droits **Execute Methods**, **Enable Account** et **Remote Enable** sur l'espace de noms WMI `root\cimv2` via `wmimgmt.msc` (ou par stratégie de groupe dans un domaine). Préférez **WinRM NTLM** (NTLMv2 sur HTTPS `5986`) à **WinRM Basic**.
+Accordez au compte les droits **Enable Account** et **Remote Enable** sur l'espace de noms WMI `root\cimv2` via `wmimgmt.msc` (ou par stratégie de groupe dans un domaine). Sur un contrôleur de domaine, les deux groupes sont des groupes du domaine : ajoutez le compte avec `Add-ADGroupMember`. Préférez **WinRM NTLM** (NTLMv2 sur HTTPS `5986`) à **WinRM Basic**.
+
+Les services Windows demandent davantage. Par le réseau, Windows ne les liste qu'à un administrateur du serveur, ou à un compte qui a reçu [le droit de les lister et de les interroger](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights). Le mieux est un compte de domaine : par le réseau, Windows retient les droits d'un administrateur local tant que `LocalAccountTokenFilterPolicy` n'est pas défini. Pour vous passer des services, désactivez **Collecter les états des services** sous **Plus de champs**, ou plus tard sur la page **Paramètres** de l'hôte.
 
 @tab SNMP
 Configurez `snmpd` sur le port UDP `161` avec un utilisateur SNMPv3 `authPriv` en lecture seule (authentification SHA-256 ou SHA-512 et chiffrement AES-128 ou AES-256). N'utilisez des chaînes de communauté SNMPv2c que sur des réseaux anciens isolés :
@@ -93,11 +95,11 @@ Ouvrez **Produits → Infrastructure → Hôtes**, cliquez sur **Ajouter un hôt
 
 ### Choisir un protocole, une sonde et un profil
 
-Choisissez **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** ou **BMC bare-metal (Redfish)**. Saisissez l'adresse IP ou le nom d'hôte, sélectionnez votre sonde personnalisée et choisissez le profil d'identifiants. Ouvrez **Avancé** pour modifier le port, le réglage TLS, l'intervalle de collecte (de 1 à 60 minutes) ou les options de processus et de services.
+Choisissez **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** ou **BMC bare-metal (Redfish)**. Saisissez l'adresse IP ou le nom d'hôte, sélectionnez votre sonde personnalisée et choisissez le profil d'identifiants. Ouvrez **Plus de champs** pour modifier le port, le réglage TLS, l'intervalle de collecte (de 1 à 60 minutes) ou les options de processus et de services.
 
 ### Tester la connexion et approuver l'empreinte
 
-Cliquez sur **Tester la connexion**. La sonde se connecte à l'hôte, vérifie l'authentification et indique le système d'exploitation détecté, le nombre de cœurs CPU, la mémoire et les systèmes de fichiers.
+Cliquez sur **Tester la connexion**. La sonde se connecte à l'hôte, vérifie l'authentification et indique le système d'exploitation détecté, le nombre de cœurs CPU, la mémoire et les systèmes de fichiers. Sous Windows, elle indique aussi si le compte ne peut pas lire les services ou les compteurs de performances.
 
 Pour les hôtes SSH et les certificats auto-signés WinRM HTTPS ou Redfish, le premier test s'arrête avant d'envoyer les identifiants (ou échoue lors de la validation du certificat) et affiche l'empreinte SHA-256 de l'hôte. Vérifiez l'empreinte sur l'hôte, puis cliquez sur **Approuver cette empreinte et retester**.
 
@@ -180,7 +182,7 @@ OneUptime met automatiquement l'interrogation en pause en cas de `Authentication
 :::
 
 :::details Accès refusé lors de la lecture des métriques ou des services
-Vérifiez que l'utilisateur Linux peut lire `/proc` et exécuter `systemctl list-units`, que le compte Windows appartient aux groupes `WinRMRemoteWMIUsers__` et `Performance Monitor Users` avec un accès en lecture seule à `root\cimv2`, ou que l'utilisateur Redfish dispose du rôle **ReadOnly**.
+Vérifiez que l'utilisateur Linux peut lire `/proc` et exécuter `systemctl list-units`, que le compte Windows appartient aux groupes `Remote Management Users` et `Performance Monitor Users` avec un accès en lecture seule à `root\cimv2`, ou que l'utilisateur Redfish dispose du rôle **ReadOnly**. Quand une partie seulement est refusée, comme les services Windows, le reste est collecté, et la page **Paramètres** de l'hôte indique ce qui manque et pourquoi.
 :::
 
 :::details Hôte injoignable ou délai de connexion dépassé

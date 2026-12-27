@@ -2,6 +2,9 @@ import AppLink from "../AppLink/AppLink";
 import { formatCompactDuration } from "../../Utils/Milliseconds";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import HostCollectionOptionSwitches, {
+  hasHostCollectionOptionSwitches,
+} from "./HostCollectionOptionSwitches";
 import Host from "Common/Models/DatabaseModels/Host";
 import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
 import Probe from "Common/Models/DatabaseModels/Probe";
@@ -10,6 +13,7 @@ import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMeth
 import HostCollectionProtocol, {
   HostCollectionProtocolUtil,
 } from "Common/Types/HostCollection/HostCollectionProtocol";
+import { HostCollectionOptions } from "Common/Types/HostCollection/HostProbeCollection";
 import ObjectID from "Common/Types/ObjectID";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -90,6 +94,10 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
   const [probeId, setProbeId] = useState<string>("");
   const [credentialProfileId, setCredentialProfileId] = useState<string>("");
   const [intervalMinutes, setIntervalMinutes] = useState<number>(1);
+  const [options, setOptions] = useState<HostCollectionOptions>({
+    collectProcesses: false,
+    collectServices: true,
+  });
   const [rawInput, setRawInput] = useState<string>("");
 
   const [probes, setProbes] = useState<Array<Probe>>([]);
@@ -258,10 +266,7 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
         host.collectionProbeId = new ObjectID(probeId);
         host.hostCredentialProfileId = new ObjectID(credentialProfileId);
         host.collectionIntervalInMinutes = intervalMinutes;
-        host.collectionOptions = {
-          collectProcesses: false,
-          collectServices: true,
-        };
+        host.collectionOptions = options;
 
         if (row.trustedIdentityFingerprint) {
           host.trustedIdentityFingerprint = row.trustedIdentityFingerprint;
@@ -534,6 +539,15 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
               "From 1 to 60 minutes. The less often it is read, the later you hear that it stopped: once two readings in a row are missing.",
             )}
           </p>
+          {hasHostCollectionOptionSwitches(protocol) && (
+            <div className="mt-4">
+              <HostCollectionOptionSwitches
+                protocol={protocol}
+                options={options}
+                onChange={setOptions}
+              />
+            </div>
+          )}
         </div>
       </FoldedSection>
 

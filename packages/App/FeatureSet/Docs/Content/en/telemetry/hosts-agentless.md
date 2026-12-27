@@ -55,15 +55,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 The probe runs strictly read-only commands reading `/proc`, `df`, `systemctl`, and `ps` over TCP port `22`.
 
 @tab Windows (WinRM)
-Enable WinRM over HTTPS on TCP port `5986` and create a dedicated local or Active Directory account with read-only WMI and performance counter permissions (no local Administrator membership required):
+Enable WinRM over HTTPS on TCP port `5986` and create a dedicated local or Active Directory account. For CPU, memory, disks, network and processes, it needs no administrator rights:
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-Grant the account **Execute Methods**, **Enable Account**, and **Remote Enable** on the `root\cimv2` WMI namespace via `wmimgmt.msc` (or Group Policy across a domain). Prefer **WinRM NTLM** (NTLMv2 over HTTPS `5986`) over **WinRM Basic**.
+Grant the account **Enable Account** and **Remote Enable** on the `root\cimv2` WMI namespace via `wmimgmt.msc` (or Group Policy across a domain). On a domain controller, the two groups are groups of the domain: add the account with `Add-ADGroupMember`. Prefer **WinRM NTLM** (NTLMv2 over HTTPS `5986`) over **WinRM Basic**.
+
+Windows services need more. Over the network, Windows lists them only to an administrator of the server, or to an account that was given [the right to list and query them](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights). A domain account works best: over the network, Windows holds back the rights of a local administrator unless `LocalAccountTokenFilterPolicy` is set. To go without services, turn off **Collect service states** under **More fields**, or later on the host's **Settings** page.
 
 @tab SNMP
 Configure `snmpd` on UDP port `161` with a read-only SNMPv3 `authPriv` user (SHA-256 or SHA-512 authentication and AES-128 or AES-256 privacy). Use SNMPv2c community strings only on isolated legacy networks:
@@ -93,11 +95,11 @@ Open **Products → Infrastructure → Hosts**, click **Add Host**, and select *
 
 ### Pick a protocol, probe and profile
 
-Choose **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP**, or **Bare-Metal BMC (Redfish)**. Enter the host's IP address or hostname, pick your custom probe, and select the credential profile. Open **Advanced** to change the port, TLS setting, collection interval (1 to 60 minutes), or process and service options.
+Choose **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP**, or **Bare-Metal BMC (Redfish)**. Enter the host's IP address or hostname, pick your custom probe, and select the credential profile. Open **More fields** to change the port, TLS setting, collection interval (1 to 60 minutes), or process and service options.
 
 ### Test connection and trust the fingerprint
 
-Click **Test Connection**. The probe connects to the host, verifies authentication, and reports the detected OS, CPU cores, memory, and filesystems.
+Click **Test Connection**. The probe connects to the host, verifies authentication, and reports the detected OS, CPU cores, memory, and filesystems. On Windows, it also says when the account may not read services or performance counters.
 
 For SSH hosts and self-signed WinRM HTTPS or Redfish certificates, the first test stops before sending credentials (or fails certificate validation) and displays the host's SHA-256 fingerprint. Verify the fingerprint against the host and click **Trust this fingerprint & re-test**.
 
@@ -180,7 +182,7 @@ OneUptime pauses polling automatically on `AuthenticationFailed` to protect agai
 :::
 
 :::details Permission denied reading metrics or services
-Verify that the Linux user can read `/proc` and run `systemctl list-units`, that the Windows account belongs to `WinRMRemoteWMIUsers__` and `Performance Monitor Users` with read-only `root\cimv2` access, or that the Redfish user has the **ReadOnly** role.
+Verify that the Linux user can read `/proc` and run `systemctl list-units`, that the Windows account belongs to `Remote Management Users` and `Performance Monitor Users` with read-only `root\cimv2` access, or that the Redfish user has the **ReadOnly** role. When only a part is refused, such as Windows services, the rest is collected, and the host's **Settings** page lists what was left out and why.
 :::
 
 :::details Host unreachable or connection timed out
