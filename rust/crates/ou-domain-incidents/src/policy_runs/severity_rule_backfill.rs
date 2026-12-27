@@ -666,15 +666,26 @@ async fn create_rule_logged(
 }
 
 /// Gives a new severity's responders their rules (`backfillSeverity`). How many it wrote.
+///
+/// Reads existing rules for every rule type first, then verified emails — both before writing any
+/// rule (`BackfillNotificationRulesForNewSeverities.ts`, `18326c6831e`, #21238). A new project
+/// creator or concurrently joining member gets their verified `UserEmail` before their default
+/// `UserNotificationRule` rows, so reading rules before emails guarantees that anyone appearing in
+/// a rules snapshot already has their email (and join timestamp) in the email snapshot and is
+/// skipped by `joined_since` instead of receiving duplicate rules.
 pub async fn backfill_severity(pool: &PgPool, severity: &NewSeverity) -> Result<u64, sqlx::Error> {
     let cells = severity_cells(pool, severity.project_id, severity.kind).await?;
     let email_waits = new_severity_email_waits(pool, severity.project_id).await?;
+    let mut rules_by_type = Vec::new();
+    for rule_type in severity.kind.rule_types() {
+        let rules = rules_of_type(pool, severity.project_id, rule_type, severity.kind).await?;
+        rules_by_type.push((rule_type, rules));
+    }
     let verified = verified_emails(pool, severity.project_id).await?;
     let joined_at = |user_id: &Uuid| verified.get(user_id).and_then(|(_, joined_at)| *joined_at);
 
     let mut written = 0u64;
-    for rule_type in severity.kind.rule_types() {
-        let rules = rules_of_type(pool, severity.project_id, rule_type, severity.kind).await?;
+    for (rule_type, rules) in rules_by_type {
         for (user_id, user_rules) in &rules {
             if user_rules
                 .iter()
