@@ -74,7 +74,7 @@ fn the_models_that_tell_their_writes_are_node_s() -> TestResult {
     assert_eq!(rust, node);
     for (name, on) in REALTIME_EVENT_MODELS {
         assert_eq!(realtime_events_on(name), Some(*on));
-        let table = find_table(name).ok_or("a model of the database")?;
+        let _table = find_table(name).ok_or("a model of the database")?;
         assert_eq!(
             sends_realtime_event(name, ModelEventType::Create),
             on.create
@@ -83,13 +83,28 @@ fn the_models_that_tell_their_writes_are_node_s() -> TestResult {
             sends_realtime_event(name, ModelEventType::Delete),
             on.delete
         );
-        // An update is told only where the update workflow trigger is on too.
+        // `sends_realtime_event` checks `enableRealtimeEventsOn` alone so direct writers
+        // (AIRun, DataSecurityIssuePullRequest, SecurityCasePullRequest, SecurityCaseStepCheck)
+        // are delivered; generic PgService updates apply `workflow_update` in PgService.
         assert_eq!(
             sends_realtime_event(name, ModelEventType::Update),
-            on.update && table.workflow_update
+            on.update
         );
     }
     assert!(sends_realtime_event("Incident", ModelEventType::Update));
+    assert!(sends_realtime_event("AIRun", ModelEventType::Update));
+    assert!(sends_realtime_event(
+        "DataSecurityIssuePullRequest",
+        ModelEventType::Update
+    ));
+    assert!(sends_realtime_event(
+        "SecurityCasePullRequest",
+        ModelEventType::Update
+    ));
+    assert!(sends_realtime_event(
+        "SecurityCaseStepCheck",
+        ModelEventType::Update
+    ));
     assert_eq!(realtime_events_on("Project"), None);
     assert!(!sends_realtime_event("Project", ModelEventType::Create));
     Ok(())

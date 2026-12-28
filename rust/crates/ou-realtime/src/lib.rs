@@ -25,8 +25,8 @@ pub use access::{
     SESSION_RENEWAL_NOTICE_MS,
 };
 pub use bus::{
-    tag_of, waiting_events, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer,
-    ModelEventBatcher, RealtimeBus, MAX_EVENTS_PER_DELIVERY, MAX_WAITING_EVENTS,
+    tag_of, waiting_events, ActiveRoomRegistry, BatchKey, ClusterFeedItem, ClusterMessage,
+    EngineAnswer, ModelEventBatcher, RealtimeBus, MAX_EVENTS_PER_DELIVERY, MAX_WAITING_EVENTS,
     REALTIME_CLUSTER_CHANNEL,
 };
 #[cfg(any(test, feature = "testkit"))]

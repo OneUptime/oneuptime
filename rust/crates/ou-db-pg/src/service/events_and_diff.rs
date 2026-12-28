@@ -447,6 +447,13 @@ impl PgService {
                 .mark_table_write(tenant, table.table_name)
                 .await;
         }
+        // Generic PgService updates emit realtime events only where the model's update workflow
+        // trigger is on (`DatabaseService.sendsRealtimeUpdateEvents`, #7235). Direct callers
+        // (such as AI code tasks and linked pull-request followers) call `emit_realtime` on the
+        // emitter directly and are gated only by `enableRealtimeEventsOn`.
+        if op == DatabaseRequestType::Update && !table.workflow_update {
+            return;
+        }
         if let Some(rt) = self.realtime_emitter() {
             let event = RealtimeEvent {
                 table_name: table.table_name.to_string(),
@@ -477,6 +484,9 @@ impl PgService {
         update_by: &UpdateBy,
         valid_row_sql_cols: &[String],
     ) -> Option<RealtimeWriteDecision> {
+        if !table.workflow_update {
+            return None;
+        }
         let rt = self.realtime_emitter()?;
         if ids_by_tenant.is_empty()
             || (update_by.data.is_empty()

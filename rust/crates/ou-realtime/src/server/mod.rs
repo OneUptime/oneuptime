@@ -8,8 +8,8 @@ pub(super) use crate::access::{
     RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions,
 };
 pub(super) use crate::bus::{
-    tag_of, waiting_events, ActiveRoomRegistry, ClusterMessage, EngineAnswer, ReadersBeforeAnswer,
-    RealtimeBus,
+    tag_of, waiting_events, ActiveRoomRegistry, ClusterFeedItem, ClusterMessage, EngineAnswer,
+    ReadersBeforeAnswer, RealtimeBus,
 };
 #[cfg(any(test, feature = "testkit"))]
 use crate::postmortem::InMemoryPostmortemDocumentStore;
@@ -66,9 +66,15 @@ pub(super) use std::time::{Duration, Instant};
 pub(super) use tokio::sync::{mpsc, oneshot, Notify};
 pub(super) use uuid::Uuid;
 
+mod delivery;
 mod transport;
 
+pub use delivery::DEFAULT_DELIVERY_DECISION_TIMEOUT;
+
 use axum::middleware;
+use delivery::{
+    ModelDeliveryKey, PendingModelDelivery, PendingPostmortemDelivery, PostmortemDeliveryKey,
+};
 use ou_runtime::faults::{caught, essential};
 use ou_runtime::requests::end_with_client;
 use transport::*;
@@ -478,6 +484,9 @@ pub struct RealtimeServer {
     timings: EngineTimings,
     limits: SocketLimits,
     postmortem_timings: PostmortemWriteBackTimings,
+    delivery_decision_timeout: Duration,
+    model_deliveries: Mutex<HashMap<ModelDeliveryKey, PendingModelDelivery>>,
+    postmortem_deliveries: Mutex<HashMap<PostmortemDeliveryKey, PendingPostmortemDelivery>>,
     relays: Mutex<HashMap<String, RelayWaiter>>,
     /// Whether `start_cluster_listeners` has subscribed to the cluster bus.
     cluster_listening: AtomicBool,
@@ -540,6 +549,7 @@ pub struct RealtimeServerBuilder {
     timings: EngineTimings,
     limits: SocketLimits,
     postmortem_timings: PostmortemWriteBackTimings,
+    delivery_decision_timeout: Duration,
     session_tick: Duration,
     connection_counts: Option<Arc<RealtimeConnectionCounts>>,
     session_cache: Option<SessionCache>,
@@ -561,6 +571,7 @@ impl RealtimeServerBuilder {
             timings: EngineTimings::default(),
             limits: SocketLimits::default(),
             postmortem_timings: PostmortemWriteBackTimings::default(),
+            delivery_decision_timeout: DEFAULT_DELIVERY_DECISION_TIMEOUT,
             session_tick: Duration::from_secs(1),
             connection_counts: None,
             session_cache: None,
@@ -626,6 +637,15 @@ impl RealtimeServerBuilder {
         self
     }
 
+    /// Sets the maximum time a permission read during event delivery may take before being given
+    /// up (`DEFAULT_DELIVERY_DECISION_TIMEOUT` = 10s by default).
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn delivery_decision_timeout(mut self, timeout: Duration) -> Self {
+        self.delivery_decision_timeout = timeout;
+        self
+    }
+
     /// The server, not yet listening to its bus.
     pub fn build(self) -> Arc<RealtimeServer> {
         let awareness_ownership = self.awareness_ownership.unwrap_or_else(|| {
@@ -642,6 +662,7 @@ impl RealtimeServerBuilder {
             self.timings,
             self.limits,
             self.postmortem_timings,
+            self.delivery_decision_timeout,
             self.session_cache,
             awareness_ownership,
         );
@@ -702,6 +723,7 @@ impl RealtimeServer {
             EngineTimings::default(),
             SocketLimits::default(),
             PostmortemWriteBackTimings::default(),
+            DEFAULT_DELIVERY_DECISION_TIMEOUT,
             None,
             AwarenessOwnershipStore::new(None),
         )
@@ -716,6 +738,7 @@ impl RealtimeServer {
         timings: EngineTimings,
         limits: SocketLimits,
         postmortem_timings: PostmortemWriteBackTimings,
+        delivery_decision_timeout: Duration,
         session_cache: Option<SessionCache>,
         postmortem_awareness: AwarenessOwnershipStore,
     ) -> Arc<Self> {
@@ -734,6 +757,9 @@ impl RealtimeServer {
             timings,
             limits,
             postmortem_timings,
+            delivery_decision_timeout,
+            model_deliveries: Mutex::new(HashMap::new()),
+            postmortem_deliveries: Mutex::new(HashMap::new()),
             relays: Mutex::new(HashMap::new()),
             cluster_listening: AtomicBool::new(false),
             known_peers: Mutex::new(HashSet::new()),
@@ -802,16 +828,27 @@ impl RealtimeServer {
         self: &Arc<Self>,
     ) -> Result<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>), ou_cache::CacheError>
     {
-        let mut cluster_rx = self.bus.subscribe_cluster().await?;
+        let mut cluster_rx = self.bus.subscribe_cluster_events().await?;
         self.cluster_listening.store(true, Ordering::Release);
         let srv_c = self.clone();
         // Each message on its own: every server hears it, and one it cannot take must not
-        // end what hears the next.
+        // end what hears the next. Slow deliveries run on per-project/table and per-incident
+        // queues so relays and other projects never wait behind them.
         let cluster_handle = tokio::spawn(essential(
             "What other servers' realtime messages do",
             async move {
-                while let Some(msg) = cluster_rx.recv().await {
-                    let _ = caught(srv_c.handle_remote_cluster_message(msg)).await;
+                while let Some(item) = cluster_rx.recv().await {
+                    match item {
+                        ClusterFeedItem::Message(msg) => {
+                            let _ = caught(srv_c.handle_remote_cluster_message(msg)).await;
+                        }
+                        ClusterFeedItem::ResyncRequired => {
+                            let srv_r = srv_c.clone();
+                            tokio::spawn(async move {
+                                let _ = caught(srv_r.handle_cluster_resync()).await;
+                            });
+                        }
+                    }
                 }
             },
         ));
@@ -1335,9 +1372,9 @@ impl RealtimeServer {
             return None;
         }
 
-        let readable = self
-            .audience
-            .get_readable_ids_with_owners(
+        let readable = match tokio::time::timeout(
+            self.delivery_decision_timeout,
+            self.audience.get_readable_ids_with_owners(
                 self.provider.clone(),
                 self.readers.clone(),
                 AudienceQuery {
@@ -1350,8 +1387,30 @@ impl RealtimeServer {
                     include_deleted: event_type == ModelEventType::Delete,
                 },
                 owner_ids,
-            )
-            .await;
+            ),
+        )
+        .await
+        {
+            Ok(readable) => readable,
+            Err(_) => {
+                tracing::warn!(
+                    tenant_id = %tenant_id,
+                    model_name = %model_name,
+                    event_type = %event_type.as_str(),
+                    record_count = model_ids.len(),
+                    timeout_ms = self.delivery_decision_timeout.as_millis(),
+                    "Timed out deciding realtime event delivery"
+                );
+                let dropped = u64::try_from(model_ids.len()).unwrap_or(u64::MAX);
+                count_events(
+                    model_name,
+                    event_type.as_str(),
+                    EventOutcome::Dropped,
+                    dropped,
+                );
+                return None;
+            }
+        };
         Some(Listeners {
             sockets: candidate_sockets,
             identities: socket_identities,
@@ -1407,8 +1466,11 @@ impl RealtimeServer {
         // First, so that nothing more of a postmortem goes to a page that may read it no more.
         // A new record takes nothing away.
         if event_type != ModelEventType::Create {
-            self.recheck_changed_postmortems(tenant_id, model_name, model_ids)
-                .await;
+            let _ = tokio::time::timeout(
+                self.delivery_decision_timeout,
+                self.recheck_changed_postmortems(tenant_id, model_name, model_ids),
+            )
+            .await;
         }
         let model_room = model_room_id(tenant_id, model_name, event_type);
         let Some(Listeners {
@@ -1513,7 +1575,12 @@ impl RealtimeServer {
             if exclude_socket_id == Some(sid.as_str()) {
                 continue;
             }
-            let may_read = self.may_read_postmortem(&sid, tenant_id, incident_id).await;
+            let may_read = tokio::time::timeout(
+                self.delivery_decision_timeout,
+                self.may_read_postmortem(&sid, tenant_id, incident_id),
+            )
+            .await
+            .unwrap_or_default();
             if let (true, Some(sock)) = (may_read, self.get_socket(&sid)) {
                 sock.emit_event(&room, payload.clone());
             }

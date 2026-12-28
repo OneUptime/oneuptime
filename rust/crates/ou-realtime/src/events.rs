@@ -29,7 +29,7 @@ use crate::rooms::ModelEventType;
 use async_trait::async_trait;
 use ou_db_pg::read_narrowing::write_may_change_anyones_read;
 use ou_db_pg::{
-    find_table, InteractionProps, PgRow, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision,
+    InteractionProps, PgRow, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision,
 };
 use ou_runtime::app_metrics::realtime::{
     count_before_write_decisions_skipped, record_before_write_decision, BeforeWriteOutcome,
@@ -166,19 +166,14 @@ pub fn realtime_events_on(table_name: &str) -> Option<RealtimeEventsOn> {
         .map(|(_, on)| *on)
 }
 
-/// Whether a write of `event_type` to `table_name` is told (`onTriggerRealtime`): the model
-/// tells that kind, and an update on a PostgreSQL model only where the model's update workflow
-/// trigger is on too, as `_updateBy` tells its updates alongside it (`sendsRealtimeUpdateEvents`).
+/// Whether a write of `event_type` to `table_name` is told (`onTriggerRealtime`): gated only
+/// by the model's `enableRealtimeEventsOn`, so direct writers (such as AI code tasks and linked
+/// pull-request followers) are delivered even when the model has no update workflow trigger.
+/// Generic `PgService` updates apply the `workflow_update` gate in `PgService::emit_realtime_with`.
 pub fn sends_realtime_event(table_name: &str, event_type: ModelEventType) -> bool {
     realtime_events_on(table_name).is_some_and(|on| match event_type {
         ModelEventType::Create => on.create,
-        ModelEventType::Update => {
-            on.update
-                && (find_table(table_name).is_some_and(|table| table.workflow_update)
-                    || ANALYTICS_REALTIME_EVENT_MODELS
-                        .iter()
-                        .any(|(name, _)| *name == table_name))
-        }
+        ModelEventType::Update => on.update,
         ModelEventType::Delete => on.delete,
     })
 }
@@ -559,6 +554,7 @@ impl RealtimeEventEmitter for RealtimeModelEventEmitter {
         written: &[String],
     ) -> Option<RealtimeWriteDecision> {
         if ids_by_tenant.is_empty()
+            || !table.workflow_update
             || !sends_realtime_event(table.table_name, ModelEventType::Update)
         {
             return None;
