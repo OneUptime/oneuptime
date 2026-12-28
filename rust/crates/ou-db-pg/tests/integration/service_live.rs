@@ -1653,7 +1653,7 @@ async fn a_list_is_compared_with_a_column_of_any_type() -> TestResult {
         (
             "cpuCores",
             json!([null]),
-            "Expected a scalar text, number, or boolean value.",
+            "Invalid value for column 'cpuCores'. Expected a scalar text, number, or boolean value.",
         ),
     ] {
         assert_eq!(
@@ -2419,6 +2419,206 @@ async fn a_read_in_one_project_is_of_that_project_whatever_its_query_names() -> 
             "{named}"
         );
     }
+
+    Ok(())
+}
+
+/// Regression test for #21710: writing a JSON object or array into a freeform text/markdown column
+/// saves it as compact JSON text (matching Node's TypeORM/`pg` driver) on both create and update,
+/// while filters and typed columns refuse structured values and name the offending column.
+#[tokio::test]
+async fn json_objects_and_arrays_write_as_text_and_refusals_name_the_column() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let root = InteractionProps::root();
+
+    let label_table = table("Label")?;
+    let created_label = service
+        .create(
+            label_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Webhook Label",
+                "color": "#ff0000",
+                "description": {"a": 1, "nested": [true, null]},
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let label_id = Uuid::parse_str(created_label["_id"].as_str().ok_or("label _id")?)?;
+    assert_eq!(
+        created_label.get("description"),
+        Some(&json!("{\"a\":1,\"nested\":[true,null]}"))
+    );
+    let read_label = service
+        .find_one_by_id(label_table, label_id, None, &root)
+        .await?
+        .ok_or("label row")?;
+    assert_eq!(
+        read_label.get("description"),
+        Some(&json!("{\"a\":1,\"nested\":[true,null]}"))
+    );
+
+    // Updating a freeform text column with an array stores JSON text as well.
+    service
+        .update_one_by_id(
+            label_table,
+            label_id,
+            object(json!({ "description": ["first", {"second": 2}] }))?,
+            None,
+            &root,
+        )
+        .await?;
+    let updated_label = service
+        .find_one_by_id(label_table, label_id, None, &root)
+        .await?
+        .ok_or("updated label")?;
+    assert_eq!(
+        updated_label.get("description"),
+        Some(&json!("[\"first\",{\"second\":2}]"))
+    );
+
+    // Writing a webhook body object into Incident.description and Incident.rootCause saves JSON
+    // text on create and update.
+    let severity_table = table("IncidentSeverity")?;
+    let severity = service
+        .create(
+            severity_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "SEV1",
+                "color": "#ff0000",
+                "order": 1,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let severity_id = severity["_id"].as_str().ok_or("severity _id")?;
+    let state_table = table("IncidentState")?;
+    let state = service
+        .create(
+            state_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Investigating",
+                "color": "#ffaa00",
+                "order": 1,
+                "isCreatedState": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let state_id = state["_id"].as_str().ok_or("state _id")?;
+    let incident_table = table("Incident")?;
+    let incident = service
+        .create(
+            incident_table,
+            object(json!({
+                "projectId": PROJECT,
+                "title": "Webhook incident",
+                "description": {"k": "v", "n": [1, null]},
+                "rootCause": {"x": 1},
+                "incidentSeverityId": severity_id,
+                "currentIncidentStateId": state_id,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let incident_id = Uuid::parse_str(incident["_id"].as_str().ok_or("incident _id")?)?;
+    assert_eq!(
+        incident.get("description"),
+        Some(&json!("{\"k\":\"v\",\"n\":[1,null]}"))
+    );
+    assert_eq!(incident.get("rootCause"), Some(&json!("{\"x\":1}")));
+    let read_incident = service
+        .find_one_by_id(incident_table, incident_id, None, &root)
+        .await?
+        .ok_or("incident row")?;
+    assert_eq!(
+        read_incident.get("description"),
+        Some(&json!("{\"k\":\"v\",\"n\":[1,null]}"))
+    );
+    assert_eq!(read_incident.get("rootCause"), Some(&json!("{\"x\":1}")));
+
+    // Filters on text columns still refuse plain objects and name the column.
+    let filter_err = service
+        .find_by(
+            label_table,
+            object(json!({ "projectId": PROJECT, "description": {"a": 1} }))?,
+            None,
+            None,
+            0,
+            10,
+            &root,
+            false,
+        )
+        .await
+        .err()
+        .ok_or("expected filter refusal")?;
+    assert_eq!(
+        filter_err,
+        DbError::BadData(
+            "Invalid value for column 'description'. Expected a scalar text, number, or boolean value."
+                .to_string()
+        )
+    );
+
+    // Typed string columns refuse structured values and name the column.
+    let color_err = service
+        .create(
+            label_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Bad Color Label",
+                "color": {"hex": "#ff0000"},
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected typed column refusal")?;
+    assert_eq!(
+        color_err,
+        DbError::BadData(
+            "Invalid value for column 'color'. Expected a scalar text, number, or boolean value."
+                .to_string()
+        )
+    );
+
+    // Length limits apply to the serialized JSON text too.
+    let oversized = "x".repeat(520);
+    let len_err = service
+        .create(
+            label_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Too Long JSON Label",
+                "color": "#00ff00",
+                "description": {"payload": oversized},
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected length refusal")?;
+    assert!(
+        matches!(len_err, DbError::BadData(ref msg) if msg.contains("description")),
+        "unexpected error: {len_err:?}"
+    );
 
     Ok(())
 }

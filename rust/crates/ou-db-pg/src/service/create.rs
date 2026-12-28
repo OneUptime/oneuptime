@@ -17,7 +17,7 @@ use crate::metadata::{
 use crate::named_records::NamedIds;
 use crate::project_references::{self, refusal_message, RefusedRecords};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
-use crate::query::{compile_insert, extract_uuid, ScopedQueryBranch};
+use crate::query::{compile_insert, extract_uuid, stringify_json_text_columns, ScopedQueryBranch};
 use crate::rbac::{effective_column_permissions, RbacEngine};
 use crate::record_actor::stamp_creator;
 use crate::record_privacy::{narrows_writes, private_parent_write_reason, PrivateRecordColumn};
@@ -487,6 +487,7 @@ impl PgService {
         }
         let create_by = &mut on_create.create_by;
         refuse_unknown_choices(&unknown_choices, &create_by.data)?;
+        stringify_json_text_columns(table, &mut create_by.data);
         refuse_longer_texts(table, &create_by.data, &create_by.props)?;
         store_typed_values(table, &mut create_by.data, false, create_by.props.is_root)?;
 
@@ -694,6 +695,7 @@ impl PgService {
             stamp_create_defaults(table, data);
             stamp_creator(table, data, &root);
             let mut row = data.clone();
+            stringify_json_text_columns(table, &mut row);
             store_typed_values(table, &mut row, false, true)?;
             self.protect_write_columns(table, &mut row, false, true)?;
             normalize_bytea_for_wire(table, &mut row);
