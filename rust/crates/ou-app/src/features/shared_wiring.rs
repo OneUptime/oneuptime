@@ -242,7 +242,11 @@ impl SharedWiring {
             &live,
             Arc::clone(&telemetry_reads),
         );
-        let incidents = crate::incidents::build_state(parts, Arc::clone(&ai.ai_service));
+        let incidents = crate::incidents::build_state(
+            parts,
+            Arc::clone(&ai.ai_service),
+            Arc::clone(&code_tasks),
+        );
         let workflow_engine = crate::workflow::engine(parts, Arc::clone(&ai.ai_service));
         let workflow_approvals: Arc<dyn WorkflowApprovalPresses> = Arc::new(
             WorkflowApprovals::new(parts.database.service(), Arc::clone(&workflow_engine)),

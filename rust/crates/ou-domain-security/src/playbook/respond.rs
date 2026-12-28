@@ -883,6 +883,7 @@ impl StepContext<'_> {
             &self.deps.pool,
             &self.deps.service,
             &self.deps.env,
+            self.code_tasks,
             self.case.project_id,
             self.case.id,
             &open_exceptions,

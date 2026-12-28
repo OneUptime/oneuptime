@@ -430,6 +430,15 @@ pub async fn read_through_agent(
     let Some(job) = job else {
         return Ok(None);
     };
+    let wake_scope = if executor.is_legacy_runner {
+        format!("runner:{}", executor.id)
+    } else {
+        format!("k8s-agent:{}", executor.id)
+    };
+    let _ = sqlx::query("SELECT pg_notify('ou_runner_job_pending', $1)")
+        .bind(wake_scope)
+        .execute(pool)
+        .await;
     let time = CommandTime::whole(i64::from(READ_TIMEOUT_MS));
     let answer = wait(pool, job, time, &|_, _| {
         let agent = target.place().agent();
@@ -558,6 +567,17 @@ pub async fn hand_over(
     .bind(target.resource.map(|_| agent))
     .execute(&mut *connection)
     .await?;
+    let wake_scope = if target.is_a_runner {
+        format!("runner:{agent}")
+    } else if target.cluster.is_some() {
+        format!("k8s-agent:{agent}")
+    } else {
+        format!("resource-agent:{agent}")
+    };
+    let _ = sqlx::query("SELECT pg_notify('ou_runner_job_pending', $1)")
+        .bind(wake_scope)
+        .execute(&mut *connection)
+        .await;
     Ok(job)
 }
 

@@ -959,6 +959,9 @@ pub struct RunbookExecutionEngine {
     job_claimers: RwLock<HashMap<Uuid, Uuid>>,
     /// Optional PostgreSQL persistence store for write-before-enqueue and cross-replica cancel checks.
     pg_store: RwLock<Option<Arc<PgRunbookStore>>>,
+    /// Broadcast channel signalling newly pending runner/agent jobs by wake scope
+    /// (`"global"`, `"runner:<id>"`, `"k8s-agent:<id>"`, `"resource-agent:<id>"`).
+    pending_job_tx: tokio::sync::broadcast::Sender<String>,
     /// AI command kill switch.
     pub kill_switch: Arc<AiCommandKillSwitch>,
     /// Per-project hourly AI command ceilings.

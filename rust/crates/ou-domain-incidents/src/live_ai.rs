@@ -19,22 +19,28 @@ use crate::state::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_ai::billing::{AiBilling, RechargeGuard};
-use ou_ai::code_task::readiness::CodeFixReadiness;
-use ou_ai::code_task::CODE_TASK_REPOSITORY_NOT_CONNECTED_MESSAGE;
+use ou_ai::code_task::{CodeTaskApiState, StartTaskWithContext};
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiLogStore, LlmProviderStore, ProjectAiStore};
-use ou_ai::usage::{project_daily_limit_message, AiUsage, AlreadyRead};
+use ou_ai::usage::AiUsage;
 use ou_ai::{
     AiLogRequest, AiService, LLMMessage, ProjectLlm, RedactionOptions, ToolResultSerializer,
     AI_INCIDENT_CALL_SUMMARY_FEATURE, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
+use ou_base_api::{
+    AuthResolver, McpDelegationClaims, ProjectAuthState, ResolvedApiKey, SsoCheckStatus,
+    UserSessionClaims,
+};
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserTenantAccessPermission,
+};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
@@ -945,6 +951,7 @@ pub struct LiveAiDraftProvider {
     pool: PgPool,
     encryption_secret: Option<String>,
     slack: SlackClient,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
 }
 
 impl std::fmt::Debug for LiveAiDraftProvider {
@@ -952,6 +959,7 @@ impl std::fmt::Debug for LiveAiDraftProvider {
         f.debug_struct("LiveAiDraftProvider")
             .field("llm", &self.llm)
             .field("has_encryption_secret", &self.encryption_secret.is_some())
+            .field("has_code_tasks", &self.code_tasks.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -964,7 +972,15 @@ impl LiveAiDraftProvider {
             pool,
             encryption_secret: None,
             slack: SlackClient::default(),
+            code_tasks: None,
         }
+    }
+
+    /// Attaches the server's shared [`CodeTaskApiState`] so postmortem action item code tasks
+    /// run through the same gate, product switches, context builder, and task starter as Code.
+    pub fn with_code_tasks(mut self, code_tasks: Arc<CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
+        self
     }
 
     /// The Slack the records' channels are read on; Slack's own unless said.
@@ -1408,6 +1424,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
             is_billing_enabled: false,
             enforce_gate: false,
             cache: None,
+            caller_props: None,
         })
         .await
     }
@@ -1430,35 +1447,27 @@ impl AiDraftProvider for LiveAiDraftProvider {
             _ => None,
         };
 
+        let code_tasks = self.code_tasks_state(request.is_billing_enabled, request.cache.as_ref());
+        // Enforce ProductKey::Code before touching action items or project AI settings.
+        code_tasks
+            .assert_code_product_is_on()
+            .await
+            .map_err(DomainError::from)?;
+
         // Enforce the project's AI kill switch before touching action item / run tables.
         self.llm
             .assert_project_ai_enabled(project_uuid)
             .await
             .map_err(DomainError::from)?;
 
-        // When called through the HTTP route (`enforce_gate`), enforce full `CodeTaskGate`:
-        // repository connection, LLM provider + AI credits, daily usage limits, and online Runner.
-        if request.enforce_gate {
-            self.assert_code_task_gate(
-                project_uuid,
-                repository_uuid,
-                request.is_billing_enabled,
-                request.cache.as_ref(),
-            )
-            .await?;
-        }
-
-        let mut tx = self.pool.begin().await.map_err(pg_err)?;
-
         let action_item_row = sqlx::query(
             r#"SELECT "incidentId", "title", "description", "status", "codeTaskId"
                FROM "IncidentPostmortemActionItem"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-               FOR UPDATE"#,
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(action_item_uuid)
         .bind(project_uuid)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&self.pool)
         .await
         .map_err(pg_err)?
         .ok_or_else(|| DomainError::NotFound("Postmortem action item not found.".to_string()))?;
@@ -1492,7 +1501,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
             )
             .bind(prev_task_id)
             .bind(project_uuid)
-            .fetch_one(&mut *tx)
+            .fetch_one(&self.pool)
             .await
             .map_err(pg_err)?;
             if active_exists {
@@ -1502,19 +1511,6 @@ impl AiDraftProvider for LiveAiDraftProvider {
             }
         }
 
-        let repo_row = sqlx::query(
-            r#"SELECT COALESCE("name", '') AS "name"
-               FROM "CodeRepository"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(repository_uuid)
-        .bind(project_uuid)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(pg_err)?
-        .ok_or_else(|| DomainError::NotFound("Code repository not found.".to_string()))?;
-        let repo_name: String = repo_row.try_get("name").map_err(pg_err)?;
-
         let incident_row = sqlx::query(
             r#"SELECT "title", "incidentNumber", "incidentNumberWithPrefix",
                       "postmortemNote", COALESCE("isPrivate", FALSE) AS "isPrivate"
@@ -1523,7 +1519,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
         )
         .bind(incident_uuid)
         .bind(project_uuid)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&self.pool)
         .await
         .map_err(pg_err)?
         .ok_or_else(|| {
@@ -1565,73 +1561,56 @@ impl AiDraftProvider for LiveAiDraftProvider {
             trimmed_instructions,
         );
 
-        let mut request_context = vec![json!({
-            "type": "Incident",
-            "id": incident_uuid.to_string(),
-        })];
-        if let Some(note_text) = postmortem_note
+        let postmortem_note_item = postmortem_note
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            request_context.push(json!({
-                "type": "Note",
-                "text": cut_prompt_text(&format!("The incident's postmortem:\n\n{note_text}"), 4_000),
-            }));
+            .map(|note_text| {
+                cut_prompt_text(&format!("The incident's postmortem:\n\n{note_text}"), 4_000)
+            });
+        let notes: Vec<&str> = postmortem_note_item.iter().map(String::as_str).collect();
+
+        let mut extra_task_context = Map::new();
+        extra_task_context.insert(
+            "actionItemId".to_string(),
+            json!(action_item_uuid.to_string()),
+        );
+        extra_task_context.insert("actionItemTitle".to_string(), json!(item_title));
+        extra_task_context.insert("actionItemDescription".to_string(), json!(item_description));
+        extra_task_context.insert("incidentId".to_string(), json!(incident_uuid.to_string()));
+        extra_task_context.insert("kind".to_string(), json!(kind));
+        extra_task_context.insert("codeFixTaskType".to_string(), json!("CodeRequest"));
+        extra_task_context.insert(
+            "codeRepositoryId".to_string(),
+            json!(repository_uuid.to_string()),
+        );
+        extra_task_context.insert("instructions".to_string(), json!(trimmed_instructions));
+
+        let mut caller_props = request
+            .caller_props
+            .clone()
+            .unwrap_or_else(InteractionProps::root);
+        if caller_props.user_id.is_none() {
+            caller_props.user_id = caller_user_uuid.map(|id| id.to_string());
         }
-
-        // The project's next task number, as every other task takes it: no two have the same.
-        let task_number: i32 = sqlx::query_scalar(
-            r#"UPDATE "Project" SET "aiRunCounter" = COALESCE("aiRunCounter", 0) + 1
-               WHERE "_id" = $1 RETURNING "aiRunCounter""#,
-        )
-        .bind(project_uuid)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(pg_err)?;
-
-        let run_id = Uuid::new_v4();
-        let carried_incident_ids = json!([incident_uuid.to_string()]);
-        let task_context = json!({
-            "actionItemId": action_item_uuid.to_string(),
-            "actionItemTitle": item_title,
-            "actionItemDescription": item_description,
-            "incidentId": incident_uuid.to_string(),
-            "kind": kind,
-            "codeFixTaskType": "CodeRequest",
-            "codeRepositoryId": repository_uuid.to_string(),
-            "instructions": trimmed_instructions,
-            "request": {
-                "message": request_message,
-                "context": request_context,
-            },
-        });
-
-        // CRITICAL (#16598): Runners ONLY claim `CodeFixTaskType::runner_task_types()`,
-        // which includes `"CodeRequest"` (matching Node `CodeTaskRuns.start`), NEVER
-        // `"PullRequest"` or `"Test"`! Also populate `carriedIncidentIds` (for private-record
-        // `AIRunPrivacyFilter`), `userId`, and `taskNumber`.
-        sqlx::query(
-            r#"INSERT INTO "AIRun" (
-                   "_id", "projectId", "runType", "status", "codeFixTaskType",
-                   "codeRepositoryId", "triggeredByIncidentId", "userId",
-                   "carriedIncidentIds", "taskNumber", "title", "taskContext",
-                   "version", "createdAt", "updatedAt", "createdByActorType"
-               ) VALUES ($1, $2, 'CodeFix', 'Queued', 'CodeRequest', $3, $4, $5, $6, $7, $8, $9, 1, now(), now(),
-            'System')"#,
-        )
-        .bind(run_id)
-        .bind(project_uuid)
-        .bind(repository_uuid)
-        .bind(incident_uuid)
-        .bind(caller_user_uuid)
-        .bind(carried_incident_ids)
-        .bind(task_number)
-        .bind(fit_chars(&item_title, 500))
-        .bind(task_context)
-        .execute(&mut *tx)
-        .await
-        .map_err(pg_err)?;
+        let task_title = fit_chars(&item_title, 500);
+        let (run_id, repo_name) = code_tasks
+            .start_task_with_context(
+                &caller_props,
+                project_uuid,
+                repository_uuid,
+                StartTaskWithContext {
+                    message: &request_message,
+                    title: Some(&task_title),
+                    records: &[("Incident", incident_uuid)],
+                    notes: &notes,
+                    incident_id: Some(incident_uuid),
+                    enforce_gate: request.enforce_gate,
+                    extra_task_context,
+                },
+            )
+            .await
+            .map_err(DomainError::from)?;
 
         sqlx::query(
             r#"UPDATE "IncidentPostmortemActionItem"
@@ -1643,11 +1622,10 @@ impl AiDraftProvider for LiveAiDraftProvider {
         .bind(run_id)
         .bind(action_item_uuid)
         .bind(project_uuid)
-        .execute(&mut *tx)
+        .execute(&self.pool)
         .await
         .map_err(pg_err)?;
 
-        tx.commit().await.map_err(pg_err)?;
         ou_db_pg::announce_update(
             "IncidentPostmortemActionItem",
             &[action_item_uuid],
@@ -1786,59 +1764,89 @@ fn build_action_item_code_task_request(
     cut_prompt_text(&lines.join("\n"), 10_000)
 }
 
-impl LiveAiDraftProvider {
-    /// Enforces `CodeTaskGate` (`CodeRepository` connected, `LlmProvider` + AI credits,
-    /// daily AI usage limits, and an online Runner that accepts code fixes) via `ou-ai`
-    /// (`#16598`).
-    async fn assert_code_task_gate(
+/// Placeholder `AuthResolver` used only when [`LiveAiDraftProvider`] constructs a fallback
+/// [`CodeTaskApiState`] outside the composed app server (`start_task_with_context` already
+/// receives an authenticated [`InteractionProps`] directly and never invokes HTTP auth).
+struct DirectCodeTaskAuth;
+
+#[async_trait]
+impl AuthResolver for DirectCodeTaskAuth {
+    async fn is_mcp_oauth_enabled(&self) -> bool {
+        false
+    }
+
+    async fn verify_mcp_delegation(
         &self,
-        project_uuid: Uuid,
-        repository_uuid: Uuid,
+        _raw_token: &str,
+    ) -> Result<McpDelegationClaims, DbError> {
+        Err(DbError::NotAuthenticated(
+            "Authentication required.".to_string(),
+        ))
+    }
+
+    async fn resolve_api_key(&self, _key_uuid: Uuid) -> Result<Option<ResolvedApiKey>, DbError> {
+        Ok(None)
+    }
+
+    async fn resolve_user_session(&self, _raw_token: &str) -> Result<UserSessionClaims, DbError> {
+        Err(DbError::NotAuthenticated(
+            "Authentication required.".to_string(),
+        ))
+    }
+
+    async fn is_user_blocked(&self, _user_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    async fn get_project(&self, _project_id: &str) -> Result<Option<ProjectAuthState>, DbError> {
+        Ok(None)
+    }
+
+    async fn check_project_sso(
+        &self,
+        _user_id: &str,
+        _project_id: &str,
+        _headers: &axum::http::HeaderMap,
+    ) -> Result<SsoCheckStatus, DbError> {
+        Ok(SsoCheckStatus::Satisfied)
+    }
+
+    async fn get_user_global_permissions(
+        &self,
+        _user_id: &str,
+    ) -> Result<UserGlobalAccessPermission, DbError> {
+        Ok(UserGlobalAccessPermission::default())
+    }
+
+    async fn get_user_tenant_permissions(
+        &self,
+        _user_id: &str,
+        _project_id: &str,
+    ) -> Result<Option<UserTenantAccessPermission>, DbError> {
+        Ok(None)
+    }
+
+    async fn get_user_team_ids(
+        &self,
+        _user_id: &str,
+        _project_id: &str,
+    ) -> Result<Vec<String>, DbError> {
+        Ok(Vec::new())
+    }
+}
+
+impl LiveAiDraftProvider {
+    /// Returns the server's shared [`CodeTaskApiState`] when wired, or constructs one over this
+    /// provider's pool and encryption secret for standalone callers.
+    fn code_tasks_state(
+        &self,
         is_billing_enabled: bool,
         cache: Option<&Arc<dyn CacheBackend>>,
-    ) -> Result<(), DomainError> {
-        // 1. Repository connection check (GitHub App installation or active CodeRepositoryConnection).
-        let repo_conn_row = sqlx::query(
-            r#"SELECT r."gitHubAppInstallationId",
-                      r."codeRepositoryConnectionId",
-                      c."_id" AS "connId",
-                      c."refusedAt" AS "connRefusedAt"
-               FROM "CodeRepository" r
-               LEFT JOIN "CodeRepositoryConnection" c
-                 ON c."_id" = r."codeRepositoryConnectionId" AND c."deletedAt" IS NULL
-               WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
-        )
-        .bind(repository_uuid)
-        .bind(project_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_err)?
-        .ok_or_else(|| DomainError::NotFound("Code repository not found.".to_string()))?;
-
-        let gh_install: Option<String> = repo_conn_row
-            .try_get("gitHubAppInstallationId")
-            .ok()
-            .flatten();
-        let conn_id: Option<Uuid> = repo_conn_row.try_get("connId").ok().flatten();
-        let conn_refused_at: Option<DateTime<Utc>> =
-            repo_conn_row.try_get("connRefusedAt").ok().flatten();
-        let has_gh = gh_install.as_deref().is_some_and(|s| !s.trim().is_empty());
-        let has_active_conn = conn_id.is_some() && conn_refused_at.is_none();
-        if !has_gh && !has_active_conn {
-            return Err(DomainError::BadData(
-                CODE_TASK_REPOSITORY_NOT_CONNECTED_MESSAGE.to_string(),
-            ));
+    ) -> Arc<CodeTaskApiState> {
+        if let Some(code_tasks) = &self.code_tasks {
+            return Arc::clone(code_tasks);
         }
-
-        // 2. LLM provider, AI credits, Runner online (`CodeFixReadiness`), and daily AI limits (`AiUsage`).
-        let pg_cfg = PgServiceConfig {
-            encryption_secret: self.encryption_secret.clone().unwrap_or_default(),
-            ..PgServiceConfig::without_key()
-        };
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            pg_cfg,
-        ));
+        let service = self.reader_service();
         let ai_store = Arc::new(PgAiStore::new(self.pool.clone(), Arc::clone(&service)));
         let local_fallback = Arc::new(LocalCacheBackend::new(64));
         let cache_dyn: Arc<dyn CacheBackend> = cache
@@ -1851,22 +1859,6 @@ impl LiveAiDraftProvider {
             is_billing_enabled,
             None,
         );
-        let readiness = CodeFixReadiness::new(
-            Arc::clone(&service),
-            self.pool.clone(),
-            Arc::clone(&ai_store) as Arc<dyn ProjectAiStore>,
-            Arc::clone(&ai_store) as Arc<dyn LlmProviderStore>,
-            billing,
-            is_billing_enabled,
-        );
-        let (check_result, _) = readiness
-            .exception_readiness_in_repository(project_uuid, repository_uuid)
-            .await
-            .map_err(DomainError::from)?;
-        if let Some(failed) = check_result.checks.iter().find(|c| !c.ok) {
-            return Err(DomainError::BadData(failed.detail.clone()));
-        }
-
         let counter = match cache_dyn.as_valkey() {
             Some(valkey) => AiDailyUsageCounter::on_valkey(valkey.client().clone()),
             None => AiDailyUsageCounter::without_valkey(),
@@ -1878,17 +1870,18 @@ impl LiveAiDraftProvider {
             counter,
             is_billing_enabled,
         );
-        let daily_status = usage
-            .project_daily_limit_status(project_uuid, AlreadyRead::default(), Utc::now())
-            .await
-            .map_err(DomainError::from)?;
-        if daily_status.reached_limit.is_some() {
-            return Err(DomainError::BadData(project_daily_limit_message(
-                &daily_status,
-            )));
-        }
-
-        Ok(())
+        Arc::new(
+            CodeTaskApiState::new(
+                Arc::new(DirectCodeTaskAuth),
+                service,
+                self.pool.clone(),
+                Arc::clone(&ai_store) as Arc<dyn ProjectAiStore>,
+                Arc::clone(&ai_store) as Arc<dyn LlmProviderStore>,
+                usage,
+                billing,
+            )
+            .with_connection_tokens_kept_off_global_runners(is_billing_enabled),
+        )
     }
 }
 

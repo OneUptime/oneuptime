@@ -4,12 +4,14 @@
 //! Resource AI Agent Ingress (`/resource-ai-agent-ingest/*`).
 
 mod ai_agents;
+mod claim_waiter;
 mod helpers_and_operators;
 mod in_cluster_runner;
 mod runner_ingest;
 mod webhook_messages;
 
 pub use ai_agents::*;
+use claim_waiter::RunnerJobWaiter;
 pub use helpers_and_operators::*;
 use in_cluster_runner::handle_register_kubernetes_agent;
 pub use runner_ingest::*;
@@ -36,7 +38,7 @@ use axum::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::AuthResolver;
-use ou_cache::{keep_sent_lines, CacheBackend};
+use ou_cache::{keep_sent_lines, CacheBackend, PubSubBackend};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::AuditEmitter;
@@ -81,8 +83,6 @@ pub const MAX_INGEST_DECOMPRESSED_BODY_BYTES: usize = 50 * 1024 * 1024;
 pub(super) const AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS: u64 = 40;
 /// Longest a `claim-next-job` long-poll may wait for a pending job (`AgentClaimLongPoll.ts`).
 pub const MAX_AGENT_CLAIM_WAIT_SECONDS: u64 = 25;
-/// Polling sleep slice while waiting on `waitSeconds` long-poll.
-pub(super) const CLAIM_LONG_POLL_SLICE: Duration = Duration::from_millis(100);
 /// Reverse proxies assumed in front of the server (Node's `TRUSTED_PROXY_HOPS` default).
 pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
 /// Longest text read as an address (Node's `MAX_IP_CANDIDATE_LENGTH`, ClientIp.ts).
@@ -589,6 +589,8 @@ pub struct RunbookServerState {
     /// Optional server product switches enforcing Admin Dashboard > Settings > Products
     /// (`ServerProductRoutes.refuseWhileOff(ProductKey.Runbooks)`).
     pub(super) server_products: RwLock<Option<ServerProducts>>,
+    /// Event-driven long-poll wake-up coordinator for Runners and dedicated AI agents.
+    job_waiter: Arc<RunnerJobWaiter>,
 }
 
 /// What a Database Agent's Data Observability conversation is answered with (#11148, Node's
@@ -636,6 +638,7 @@ impl RunbookServerState {
         engine: Arc<RunbookExecutionEngine>,
         security: ServerSecurityConfig,
     ) -> Self {
+        let job_waiter = Arc::new(RunnerJobWaiter::new(engine.pending_job_sender()));
         Self {
             engine,
             security,
@@ -661,7 +664,22 @@ impl RunbookServerState {
             ai_job_text_redactor: RwLock::new(None),
             audit_emitter: RwLock::new(None),
             server_products: RwLock::new(None),
+            job_waiter,
         }
+    }
+
+    /// Connects this server's `claim-next-job` long-poll waiter to `pubsub` on channel
+    /// `runner-job:pending` so waiting Runners and AI agents wake on new jobs instead of
+    /// polling PostgreSQL continuously.
+    pub fn attach_job_pubsub(&self, pubsub: Arc<dyn PubSubBackend>) {
+        self.job_waiter.attach_pubsub(pubsub);
+    }
+
+    /// Connects this server's `claim-next-job` long-poll waiter to PostgreSQL `LISTEN` on
+    /// `ou_runner_job_pending` so direct SQL `RunnerJob` inserts and installs without Valkey
+    /// wake waiting Runners and AI agents within milliseconds too.
+    pub fn attach_job_pg_listener(&self, pool: sqlx::PgPool) {
+        self.job_waiter.attach_pg_listener(pool);
     }
 
     /// Attaches [`ServerProducts`] so operator Runbook API routes refuse requests while

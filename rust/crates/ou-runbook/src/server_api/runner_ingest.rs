@@ -31,7 +31,6 @@ use ou_security::{ComponentKeyKind, WrongKeyRefusal};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 // ============================================================================
@@ -851,77 +850,70 @@ async fn poll_next_runner_job(
     allowed_step_types: &[RunbookStepType],
     wait_seconds: u64,
 ) -> Result<Option<RunnerJob>, Response> {
-    let waited = wait_seconds > 0;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_seconds);
-    loop {
-        let now = Utc::now();
-        let attempt: Option<RunnerJob> = if let Some(ref store) = state.pg_store {
-            let mut selected = None;
-            for _ in 0..8 {
-                match store
-                    .claim_next_runner_job(
-                        runner.id,
-                        runner.project_id,
-                        runner.is_global_runner,
-                        allowed_origins,
-                        allowed_step_types,
-                        now,
-                    )
-                    .await
-                {
-                    Ok(Some(job)) => {
-                        let refusal = state.ai_command_claim_refusal(&job, runner.id).await?;
-                        if let Some(refusal) = refusal {
-                            fail_claimed_job(
-                                state,
-                                &job,
-                                runner.id,
-                                &runner.key,
-                                refusal.to_string(),
-                                now,
-                            )
-                            .await;
-                            continue;
+    let mut wake_scopes = vec![format!("runner:{}", runner.id)];
+    if runner.is_global_runner {
+        wake_scopes.push("global".to_string());
+    }
+    state
+        .job_waiter
+        .claim_with_long_poll(&wake_scopes, wait_seconds, || async {
+            let now = Utc::now();
+            if let Some(ref store) = state.pg_store {
+                for _ in 0..8 {
+                    match store
+                        .claim_next_runner_job(
+                            runner.id,
+                            runner.project_id,
+                            runner.is_global_runner,
+                            allowed_origins,
+                            allowed_step_types,
+                            now,
+                        )
+                        .await
+                    {
+                        Ok(Some(job)) => {
+                            let refusal = state.ai_command_claim_refusal(&job, runner.id).await?;
+                            if let Some(refusal) = refusal {
+                                fail_claimed_job(
+                                    state,
+                                    &job,
+                                    runner.id,
+                                    &runner.key,
+                                    refusal.to_string(),
+                                    now,
+                                )
+                                .await;
+                                continue;
+                            }
+                            state.engine.keep_claimed_job(job.clone(), now);
+                            return Ok(Some(job));
                         }
-                        state.engine.keep_claimed_job(job.clone(), now);
-                        selected = Some(job);
-                        break;
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
-                        tracing::error!(
-                            runner_id = %runner.id,
-                            error = %err,
-                            "failed to claim next runner job from PostgreSQL"
-                        );
-                        return Err(json_error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Failed to claim next runner job.",
-                        ));
+                        Ok(None) => return Ok(None),
+                        Err(err) => {
+                            tracing::error!(
+                                runner_id = %runner.id,
+                                error = %err,
+                                "failed to claim next runner job from PostgreSQL"
+                            );
+                            return Err(json_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "Failed to claim next runner job.",
+                            ));
+                        }
                     }
                 }
+                Ok(None)
+            } else {
+                Ok(state.engine.claim_next_runner_job(
+                    runner.id,
+                    runner.is_global_runner,
+                    allowed_origins,
+                    allowed_step_types,
+                    now,
+                ))
             }
-            selected
-        } else {
-            state.engine.claim_next_runner_job(
-                runner.id,
-                runner.is_global_runner,
-                allowed_origins,
-                allowed_step_types,
-                now,
-            )
-        };
-
-        if attempt.is_some() {
-            return Ok(attempt);
-        }
-        let now_instant = tokio::time::Instant::now();
-        if !waited || now_instant >= deadline {
-            return Ok(None);
-        }
-        let sleep_for = (deadline - now_instant).min(CLAIM_LONG_POLL_SLICE);
-        tokio::time::sleep(sleep_for).await;
-    }
+        })
+        .await
 }
 
 /// Resolves `RunbookVariable` references and SSH/kubeconfig credentials at claim time (#14102).

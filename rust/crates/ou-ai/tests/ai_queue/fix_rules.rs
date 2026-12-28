@@ -408,3 +408,75 @@ async fn rules_that_do_not_fix_say_so() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn runbooks_switched_off_blocks_full_auto_runbook_starts_and_ai_runbook_picking() -> TestResult
+{
+    let f = ou_testkit::or_skip!(fixture().await?);
+    let runbook = f.runbook("Restart Checkout", true).await?;
+    let rule = f
+        .fixing_rule(SeedRule {
+            name: "Auto restart",
+            action: "Runbooks",
+            mode: "FullAuto",
+            runbooks: &[runbook],
+        })
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "serverProducts")
+           VALUES ($1, 1, '{"off":["runbooks"]}'::jsonb)
+           ON CONFLICT ("_id") DO UPDATE SET "serverProducts" = '{"off":["runbooks"]}'::jsonb"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&f.pool)
+    .await?;
+
+    // 1. FullAuto Runbooks rule must not start a RunbookExecution and must post the switched-off feed item.
+    let inc1 = f.incident("Checkout timeout").await?;
+    let decided = evaluate_rules_for_incident(&f.pool, f.project, inc1).await?;
+    assert!(decided.started_runbook_execution_ids.is_empty());
+    let execs: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunbookExecution""#)
+        .fetch_one(&f.pool)
+        .await?;
+    assert_eq!(execs, 0);
+    let feeds: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed" WHERE "incidentId" = $1"#,
+    )
+    .bind(inc1)
+    .fetch_all(&f.pool)
+    .await?;
+    assert!(
+        feeds
+            .iter()
+            .any(|text| text.contains("was not started")
+                && text.contains("Runbooks is switched off")),
+        "expected switched-off feed message, got {feeds:?}"
+    );
+
+    // 2. With the rule off and an LLM provider configured, AI must not queue a RemediationPlan run to pick a runbook.
+    sqlx::query(r#"UPDATE "AutoRemediationRule" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(rule)
+        .execute(&f.pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "isDefault")
+           VALUES ($1, 1, $2, 'Default LLM', 'default-llm', 'OpenAI', TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    let inc2 = f.incident("API latency spike").await?;
+    let _ = evaluate_rules_for_incident(&f.pool, f.project, inc2).await?;
+    let plans: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AIRun" WHERE "triggeredByIncidentId" = $1 AND "runType" = 'RemediationPlan'"#,
+    )
+    .bind(inc2)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(
+        plans, 0,
+        "must not queue RemediationPlan while Runbooks is off"
+    );
+    Ok(())
+}

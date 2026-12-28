@@ -24,7 +24,6 @@ use ou_resource_policy::cloud_catalog::CloudProvider;
 use ou_resource_policy::types::AiResourceType;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 // ============================================================================
@@ -553,75 +552,68 @@ pub(super) async fn handle_k8s_ai_claim_next_job(
     };
     let wait_seconds = read_claim_wait_seconds(&body);
     let waited = wait_seconds > 0;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_seconds);
+    let wake_scopes = [format!("k8s-agent:{}", agent.id)];
 
-    let job = loop {
-        let now = Utc::now();
-        let attempt = if let Some(ref store) = state.pg_store {
-            let mut selected = None;
-            for _ in 0..8 {
-                match store
-                    .claim_next_dedicated_ai_agent_job(
-                        agent.id,
-                        agent.project_id,
-                        true,
-                        &agent.cluster_identifier,
-                        now,
-                    )
-                    .await
-                {
-                    Ok(Some(job)) => {
-                        let refusal = match state.ai_command_claim_refusal(&job, agent.id).await {
-                            Ok(refusal) => refusal,
-                            Err(response) => return response,
-                        };
-                        if let Some(refusal) = refusal {
-                            fail_claimed_job(
-                                &state,
-                                &job,
-                                agent.id,
-                                &agent_key,
-                                refusal.to_string(),
-                                now,
-                            )
-                            .await;
-                            continue;
+    let job = match state
+        .job_waiter
+        .claim_with_long_poll(&wake_scopes, wait_seconds, || async {
+            let now = Utc::now();
+            if let Some(ref store) = state.pg_store {
+                for _ in 0..8 {
+                    match store
+                        .claim_next_dedicated_ai_agent_job(
+                            agent.id,
+                            agent.project_id,
+                            true,
+                            &agent.cluster_identifier,
+                            now,
+                        )
+                        .await
+                    {
+                        Ok(Some(job)) => {
+                            let refusal = state.ai_command_claim_refusal(&job, agent.id).await?;
+                            if let Some(refusal) = refusal {
+                                fail_claimed_job(
+                                    &state,
+                                    &job,
+                                    agent.id,
+                                    &agent_key,
+                                    refusal.to_string(),
+                                    now,
+                                )
+                                .await;
+                                continue;
+                            }
+                            return Ok(Some(job));
                         }
-                        selected = Some(job);
-                        break;
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
-                        tracing::error!(
-                            agent_id = %agent.id,
-                            error = %err,
-                            "failed to claim next Kubernetes AI agent job from PostgreSQL"
-                        );
-                        return json_error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Failed to claim next Kubernetes AI agent job.",
-                        );
+                        Ok(None) => return Ok(None),
+                        Err(err) => {
+                            tracing::error!(
+                                agent_id = %agent.id,
+                                error = %err,
+                                "failed to claim next Kubernetes AI agent job from PostgreSQL"
+                            );
+                            return Err(json_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "Failed to claim next Kubernetes AI agent job.",
+                            ));
+                        }
                     }
                 }
+                Ok(None)
+            } else {
+                Ok(state.engine.claim_next_dedicated_ai_agent_job(
+                    agent.id,
+                    true,
+                    &agent.cluster_identifier,
+                    now,
+                ))
             }
-            selected
-        } else {
-            state.engine.claim_next_dedicated_ai_agent_job(
-                agent.id,
-                true,
-                &agent.cluster_identifier,
-                now,
-            )
-        };
-        if attempt.is_some() {
-            break attempt;
-        }
-        let now_instant = tokio::time::Instant::now();
-        if !waited || now_instant >= deadline {
-            break None;
-        }
-        let sleep_for = (deadline - now_instant).min(CLAIM_LONG_POLL_SLICE);
-        tokio::time::sleep(sleep_for).await;
+        })
+        .await
+    {
+        Ok(job) => job,
+        Err(response) => return response,
     };
     let Some(job) = job else {
         return empty_claim_response(waited);
@@ -1145,75 +1137,68 @@ pub(super) async fn handle_resource_ai_claim_next_job(
     };
     let wait_seconds = read_claim_wait_seconds(&body);
     let waited = wait_seconds > 0;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_seconds);
+    let wake_scopes = [format!("resource-agent:{}", agent.id)];
 
-    let job = loop {
-        let now = Utc::now();
-        let attempt = if let Some(ref store) = state.pg_store {
-            let mut selected = None;
-            for _ in 0..8 {
-                match store
-                    .claim_next_dedicated_ai_agent_job(
-                        agent.id,
-                        agent.project_id,
-                        false,
-                        &agent.resource_identifier,
-                        now,
-                    )
-                    .await
-                {
-                    Ok(Some(job)) => {
-                        let refusal = match state.ai_command_claim_refusal(&job, agent.id).await {
-                            Ok(refusal) => refusal,
-                            Err(response) => return response,
-                        };
-                        if let Some(refusal) = refusal {
-                            fail_claimed_job(
-                                &state,
-                                &job,
-                                agent.id,
-                                &agent_key,
-                                refusal.to_string(),
-                                now,
-                            )
-                            .await;
-                            continue;
+    let job = match state
+        .job_waiter
+        .claim_with_long_poll(&wake_scopes, wait_seconds, || async {
+            let now = Utc::now();
+            if let Some(ref store) = state.pg_store {
+                for _ in 0..8 {
+                    match store
+                        .claim_next_dedicated_ai_agent_job(
+                            agent.id,
+                            agent.project_id,
+                            false,
+                            &agent.resource_identifier,
+                            now,
+                        )
+                        .await
+                    {
+                        Ok(Some(job)) => {
+                            let refusal = state.ai_command_claim_refusal(&job, agent.id).await?;
+                            if let Some(refusal) = refusal {
+                                fail_claimed_job(
+                                    &state,
+                                    &job,
+                                    agent.id,
+                                    &agent_key,
+                                    refusal.to_string(),
+                                    now,
+                                )
+                                .await;
+                                continue;
+                            }
+                            return Ok(Some(job));
                         }
-                        selected = Some(job);
-                        break;
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
-                        tracing::error!(
-                            agent_id = %agent.id,
-                            error = %err,
-                            "failed to claim next Resource AI agent job from PostgreSQL"
-                        );
-                        return json_error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Failed to claim next Resource AI agent job.",
-                        );
+                        Ok(None) => return Ok(None),
+                        Err(err) => {
+                            tracing::error!(
+                                agent_id = %agent.id,
+                                error = %err,
+                                "failed to claim next Resource AI agent job from PostgreSQL"
+                            );
+                            return Err(json_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "Failed to claim next Resource AI agent job.",
+                            ));
+                        }
                     }
                 }
+                Ok(None)
+            } else {
+                Ok(state.engine.claim_next_dedicated_ai_agent_job(
+                    agent.id,
+                    false,
+                    &agent.resource_identifier,
+                    now,
+                ))
             }
-            selected
-        } else {
-            state.engine.claim_next_dedicated_ai_agent_job(
-                agent.id,
-                false,
-                &agent.resource_identifier,
-                now,
-            )
-        };
-        if attempt.is_some() {
-            break attempt;
-        }
-        let now_instant = tokio::time::Instant::now();
-        if !waited || now_instant >= deadline {
-            break None;
-        }
-        let sleep_for = (deadline - now_instant).min(CLAIM_LONG_POLL_SLICE);
-        tokio::time::sleep(sleep_for).await;
+        })
+        .await
+    {
+        Ok(job) => job,
+        Err(response) => return response,
     };
     let Some(job) = job else {
         return empty_claim_response(waited);

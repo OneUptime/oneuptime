@@ -8,7 +8,7 @@
 use std::fmt;
 
 use chrono::{DateTime, Utc};
-use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::server_products::{off_reason_in, ProductKey, ServerProducts};
 use ou_db_pg::PgService;
 use ou_model_hooks::runbook_execution::run_started_by;
 use ou_model_hooks::runbook_run_steps::new_step_executions;
@@ -114,13 +114,15 @@ pub async fn start_runbook(
     if steps.is_empty() {
         return Ok(Err(StartRefusal::NoSteps));
     }
-    if let Some(products) = products {
-        let off = products
+    let is_off = match products {
+        Some(products) => products
             .off_reason_of_server_work(ProductKey::Runbooks)
-            .await;
-        if off.is_some() {
-            return Ok(Err(StartRefusal::ProductSwitchedOff));
-        }
+            .await
+            .is_some(),
+        None => off_reason_in(pool, ProductKey::Runbooks).await.is_some(),
+    };
+    if is_off {
+        return Ok(Err(StartRefusal::ProductSwitchedOff));
     }
     let name = runbook_name_snapshot(runbook.try_get::<Option<String>, _>("name")?.as_deref());
     let trigger_details =

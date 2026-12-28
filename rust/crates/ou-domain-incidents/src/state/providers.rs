@@ -115,6 +115,9 @@ pub struct StartCodeTaskRequest {
     pub enforce_gate: bool,
     /// Shared cache backend (used for Valkey-backed daily AI usage counters when available).
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Authenticated caller permissions used when building Code task context snapshots and
+    /// enforcing repository/record visibility (`None` falls back to root for legacy direct calls).
+    pub caller_props: Option<InteractionProps>,
 }
 
 impl fmt::Debug for StartCodeTaskRequest {

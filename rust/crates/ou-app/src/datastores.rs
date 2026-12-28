@@ -613,6 +613,15 @@ impl Datastores {
             None => Arc::clone(&self.local_cache) as Arc<dyn PubSubBackend>,
         }
     }
+
+    /// Active [`ou_model_hooks::deps::HookCache`]: Valkey in HA mode, [`LocalCacheBackend`] in
+    /// single-node mode.
+    pub(crate) fn hook_cache(&self) -> Arc<dyn ou_model_hooks::deps::HookCache> {
+        match &self.cache {
+            Some(valkey) => Arc::clone(valkey) as Arc<dyn ou_model_hooks::deps::HookCache>,
+            None => Arc::clone(&self.local_cache) as Arc<dyn ou_model_hooks::deps::HookCache>,
+        }
+    }
 }
 
 /// Returns `true` when the operator explicitly configured a persistent blob

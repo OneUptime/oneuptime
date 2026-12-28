@@ -161,8 +161,13 @@ impl PublicNoteApproverReconciler for PublicNoteApprovers {
     }
 }
 
-/// The incidents domain on `parts`, writing with AI through `ai_service`.
-pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) -> IncidentsParts {
+/// The incidents domain on `parts`, writing with AI through `ai_service` and starting Code
+/// tasks through `code_tasks`.
+pub(crate) fn build_state(
+    parts: WiringParts<'_>,
+    ai_service: Arc<AiService>,
+    code_tasks: Arc<ou_ai::code_task::CodeTaskApiState>,
+) -> IncidentsParts {
     let WiringParts {
         config,
         env,
@@ -299,7 +304,8 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
     ));
     let ai_drafts = Arc::new(
         LiveAiDraftProvider::from_ai_service(ai_service, pool.clone())
-            .with_encryption_secret(secret.clone()),
+            .with_encryption_secret(secret.clone())
+            .with_code_tasks(code_tasks),
     );
     // Superseded immediately below by `state.set_call_transcripts(transcripts_of_calls)`.
     let transcripts = Arc::new(ReferenceTranscriptProvider::default());

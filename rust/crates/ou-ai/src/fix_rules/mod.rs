@@ -38,7 +38,7 @@ pub use try_again::{
 use std::collections::HashSet;
 
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::server_products::{off_reason_in, ProductKey};
+use ou_db_pg::server_products::{off_reason_in, product_off_message, OffProduct, ProductKey};
 use ou_db_pg::server_service;
 use ou_model_hooks::rule_evaluation::{answered, RuleEvaluation};
 use serde::{Deserialize, Serialize};
@@ -826,8 +826,15 @@ impl Subject<'_> {
     }
 
     /// Whether the project has an enabled runbook to pick from - one of `runbook_ids` when it
-    /// names some (`hasRunbooksToPick`).
+    /// names some (`hasRunbooksToPick`). While Runbooks is switched off on the server, OneUptime
+    /// AI picks no runbook so it never spends a model run on an unapprovable proposal.
     pub(super) async fn has_runbooks_to_pick(&self, runbook_ids: &[Uuid]) -> Result<bool, String> {
+        if off_reason_in(self.pool, ProductKey::Runbooks)
+            .await
+            .is_some()
+        {
+            return Ok(false);
+        }
         sqlx::query_scalar(
             r#"SELECT EXISTS (
                    SELECT 1 FROM "Runbook"
@@ -1054,6 +1061,18 @@ impl Subject<'_> {
     ) -> Result<bool, String> {
         let rule_name = ou_markdown::escape_markdown_inline(&rule.name);
         let runbook_name = ou_markdown::escape_markdown_inline(runbook.name);
+
+        if let Some(reason) = off_reason_in(self.pool, ProductKey::Runbooks).await {
+            let off_msg = product_off_message(OffProduct {
+                product: ProductKey::Runbooks,
+                reason,
+            });
+            self.tell(&format!(
+                "⚡ **AI rule \"{rule_name}\" matched, but runbook \"{runbook_name}\" was not started.** {off_msg}"
+            ))
+            .await;
+            return Ok(false);
+        }
 
         let runbook_policy = PolicyGateway::new(self.pool.clone())
             .evaluate(

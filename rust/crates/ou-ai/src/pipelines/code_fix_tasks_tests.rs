@@ -327,6 +327,36 @@ async fn covers_alive_pending_status_logs_exceptions_repos_and_task_detail_route
         .link_run_to_repository(&queued_run_id, &repo_id)
         .await?;
 
+    // 2b. While Code is switched off on the server, pending count is 0 and claim returns null.
+    let mut off_state = (*state).clone();
+    let dummy_db = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::InMemoryPgExecutor::new()),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    off_state.server_products = Some(ou_db_pg::server_products::ServerProducts::new(
+        dummy_db, "monitors", false,
+    ));
+    let app_code_off = build_test_pipelines_router_without_auth(Arc::new(off_state));
+    let (st_off_count, b_off_count) = post_agent(
+        &app_code_off,
+        "/api/ai-agent-task/get-pending-task-count",
+        json!({ "projectId": project_id }),
+        Some((&agent_id, "agent-key")),
+    )
+    .await?;
+    assert_eq!(st_off_count, StatusCode::OK);
+    assert_eq!(b_off_count["count"]["value"], 0);
+    let (st_off_claim, b_off_claim) = post_agent(
+        &app_code_off,
+        "/api/ai-agent-task/get-pending-task",
+        json!({ "projectId": project_id }),
+        Some((&agent_id, "agent-key")),
+    )
+    .await?;
+    assert_eq!(st_off_claim, StatusCode::OK);
+    assert_eq!(b_off_claim["task"], Value::Null);
+    assert_eq!(b_off_claim["message"], "No pending tasks available");
+
     let (st, b) = post_agent(
         &app,
         "/api/ai-agent-task/get-pending-task-count",

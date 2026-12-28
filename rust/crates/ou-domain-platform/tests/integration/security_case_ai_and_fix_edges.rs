@@ -1171,6 +1171,7 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
         &pool,
         &service,
         &env,
+        None,
         project,
         c2,
         &[exc_declined, exc.clone()],
@@ -1185,6 +1186,7 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
         &pool,
         &service,
         &env,
+        None,
         project,
         c2,
         std::slice::from_ref(&exc),
@@ -1200,7 +1202,8 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
         .bind(project)
         .execute(&pool)
         .await?;
-    let ex_ai_off = fix_telemetry_exceptions(&pool, &service, &env, project, c2, &[exc]).await?;
+    let ex_ai_off =
+        fix_telemetry_exceptions(&pool, &service, &env, None, project, c2, &[exc]).await?;
     assert!(!ex_ai_off.is_succeeded);
     assert!(ex_ai_off.summary.as_str().contains("turned off"));
     Ok(())
