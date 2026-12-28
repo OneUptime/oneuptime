@@ -42,6 +42,7 @@ use crate::ask_ai::routes::{cancel_active_run, turn_deps_for_run, NEEDS_AI_SERVI
 use crate::ask_ai::store::AskAiStore;
 use crate::ask_ai::tools::offered_tool_names;
 use crate::ask_ai::turn::{resume_turn, run_turn, SharedThread, TurnDeps, TurnRequest};
+use crate::ask_ai::turn_tracker::{spawn_tracked_turn, TrackedTurnMeta};
 use crate::external_mcp::toolkit::may_use_servers;
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::investigation_card::{
@@ -235,9 +236,15 @@ pub async fn investigation_conversation_send_message(
         permission_mode,
         props: viewer.props.clone(),
     };
-    ou_runtime::requests::spawn(answer_in_thread(
-        deps, turn, pool, service, kind, subject_id, None,
-    ));
+    let meta = TrackedTurnMeta {
+        store: deps.store.clone(),
+        ai_run_id,
+        assistant_message_id,
+    };
+    spawn_tracked_turn(
+        meta,
+        answer_in_thread(deps, turn, pool, service, kind, subject_id, None),
+    );
 
     Ok(Json(json!({
         "conversationId": conversation.id.to_string(),
@@ -339,15 +346,15 @@ pub async fn investigation_conversation_respond_to_approval(
         permission_mode: PermissionMode::AskForApproval,
         props: viewer.props.clone(),
     };
-    ou_runtime::requests::spawn(answer_in_thread(
-        deps,
-        turn,
-        pool,
-        service,
-        kind,
-        subject_id,
-        Some(decisions),
-    ));
+    let meta = TrackedTurnMeta {
+        store: deps.store.clone(),
+        ai_run_id,
+        assistant_message_id: message.id,
+    };
+    spawn_tracked_turn(
+        meta,
+        answer_in_thread(deps, turn, pool, service, kind, subject_id, Some(decisions)),
+    );
     Ok(Json(json!({
         "assistantMessageId": message.id.to_string(),
         "aiRunId": ai_run_id.to_string(),

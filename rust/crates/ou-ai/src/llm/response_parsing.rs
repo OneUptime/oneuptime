@@ -788,6 +788,7 @@ pub(super) fn parse_openai_response(
     let message = choice.get("message").unwrap_or(&Value::Null);
 
     let mut raw_content = String::new();
+    let mut refusal_parts = Vec::new();
     let mut external_reasoning = Vec::new();
     let mut had_separate_reasoning = false;
     match message.get("content") {
@@ -804,6 +805,16 @@ pub(super) fn parse_openai_response(
                             if !r.is_empty() {
                                 external_reasoning.push(r);
                             }
+                        } else if ty == "refusal" {
+                            if let Some(refusal) = obj
+                                .get("refusal")
+                                .or_else(|| obj.get("text"))
+                                .and_then(Value::as_str)
+                                .map(|s| s.trim_matches(is_js_white_space))
+                                .filter(|s| !s.is_empty())
+                            {
+                                refusal_parts.push(refusal.to_string());
+                            }
                         } else if let Some(t) = obj.get("text").and_then(Value::as_str) {
                             raw_content.push_str(t);
                         }
@@ -813,6 +824,15 @@ pub(super) fn parse_openai_response(
             }
         }
         _ => {}
+    }
+
+    if let Some(refusal) = message
+        .get("refusal")
+        .and_then(Value::as_str)
+        .map(|s| s.trim_matches(is_js_white_space))
+        .filter(|s| !s.is_empty())
+    {
+        refusal_parts.push(refusal.to_string());
     }
 
     for key in ["reasoning_content", "reasoning"] {
@@ -827,13 +847,33 @@ pub(super) fn parse_openai_response(
     }
 
     let tool_calls = parse_openai_tool_calls(message.get("tool_calls"));
-    // Node: cut off is "length"; otherwise any tool call makes it tool use.
-    let stop_reason = if choice.get("finish_reason").and_then(Value::as_str) == Some("length") {
-        StopReason::Length
-    } else if tool_calls.is_some() {
-        StopReason::ToolUse
-    } else {
-        StopReason::Stop
+    let finish_reason = choice.get("finish_reason").and_then(Value::as_str);
+    let has_answer_text = !raw_content.trim_matches(is_js_white_space).is_empty();
+
+    if !has_answer_text && tool_calls.is_none() {
+        if !refusal_parts.is_empty() {
+            let reason = if include_provider_error_details {
+                let words = js_substring(&scrub_internal_addresses(&refusal_parts.join("\n")), 500);
+                format!("{provider} declined this request: {words}")
+            } else {
+                format!("{provider} declined this request.")
+            };
+            return Err(LlmError::Unanswered(reason));
+        }
+        if finish_reason == Some("content_filter") {
+            return Err(LlmError::Unanswered(format!(
+                "{provider}'s content filter stopped this response."
+            )));
+        }
+    }
+
+    // Cut off is "length"; content filter with partial text/tools is "content_filter";
+    // otherwise any tool call makes it tool use.
+    let stop_reason = match finish_reason {
+        Some("length") => StopReason::Length,
+        Some("content_filter") => StopReason::ContentFilter,
+        _ if tool_calls.is_some() => StopReason::ToolUse,
+        _ => StopReason::Stop,
     };
 
     let usage = root.get("usage").and_then(Value::as_object).map(|u| {

@@ -32,12 +32,17 @@ pub(super) struct ContextSize {
 
 impl ContextSize {
     /// A size of `max`, cut back to two thirds of it (`COMPACTED_CONTEXT_SHARE`).
-    const fn of(max: usize) -> Self {
+    pub(super) const fn of(max: usize) -> Self {
         Self {
             max,
             target: max * 2 / 3,
             kept_results: 2,
         }
+    }
+
+    const fn with_kept_results(mut self, kept_results: usize) -> Self {
+        self.kept_results = kept_results;
+        self
     }
 }
 
@@ -176,10 +181,36 @@ fn no_longer_held(messages: &[LLMMessage], left_out: Vec<String>) -> Vec<String>
         .collect()
 }
 
+/// Total UTF-16 character size of a conversation.
+pub(super) fn conversation_chars(messages: &[LLMMessage]) -> usize {
+    messages.iter().map(message_chars).sum()
+}
+
+/// Lowers `current` to roughly three quarters of the conversation that just overflowed a
+/// model's context window, eliding earlier tool results (stepping `kept_results` down toward 0
+/// if the newest 1 or 2 results alone are what overflowed). Returns `None` when nothing is left
+/// to elide.
+pub(super) fn cut_after_overflow(
+    messages: &mut [LLMMessage],
+    current: ContextSize,
+) -> Option<(ContextSize, Cut)> {
+    let sent = conversation_chars(messages);
+    let lowered_max = (sent.saturating_mul(3) / 4).max(1);
+    let next_size = ContextSize::of(lowered_max.min(current.max));
+    for kept in (0..=current.kept_results).rev() {
+        let candidate = next_size.with_kept_results(kept);
+        let cut = cut_to_size(messages, candidate);
+        if cut.results > 0 {
+            return Some((next_size, cut));
+        }
+    }
+    None
+}
+
 /// Leaves the oldest results out of a conversation that has outgrown `size`, and says which
 /// (`compactAgentContext`). A shorter conversation is left as it is.
 pub(super) fn cut_to_size(messages: &mut [LLMMessage], size: ContextSize) -> Cut {
-    let chars_before = messages.iter().map(message_chars).sum();
+    let chars_before = conversation_chars(messages);
     let mut cut = Cut {
         chars_before,
         chars_after: chars_before,

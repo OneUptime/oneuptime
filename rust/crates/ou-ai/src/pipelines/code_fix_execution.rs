@@ -958,6 +958,7 @@ impl ModelCall<'_> {
         };
         let stop_reason = match self.stop_reason {
             Some(StopReason::Length) => StopReason::Length,
+            Some(StopReason::ContentFilter) => StopReason::ContentFilter,
             _ if self.tool_calls.is_empty() => StopReason::Stop,
             _ => StopReason::ToolUse,
         };
