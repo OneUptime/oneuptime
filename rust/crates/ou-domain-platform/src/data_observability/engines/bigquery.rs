@@ -1,6 +1,7 @@
 //! Google BigQuery collector over its REST API with service-account OAuth2 (Node's
 //! `BigQueryApi.ts` and `BigQueryCatalog` in `TableHealthCollector.ts` at `9d77202ce4e`).
 
+use crate::data_observability::bi::tables::SqlTableDialect;
 use crate::data_observability::check_planner::CheckLimits;
 use crate::data_observability::engines::athena::describe_scan_limit;
 pub use crate::data_observability::engines::http::classify_bigquery_answer;
@@ -10,9 +11,10 @@ use crate::data_observability::engines::http::{
 };
 use crate::data_observability::engines::snowflake::read_spend_row;
 use crate::data_observability::engines::{
-    extract_sql_tables, json_map_to_row, read_column_row, read_count_cell, read_lineage_row,
-    read_lineage_rows, read_lookback, read_text_cell, stringify_json, CatalogRead, CatalogSession,
-    LineageRead, RawColumn, RawTable, SpendRead, MAX_IDENTIFIER_LENGTH,
+    extract_sql_tables_for_dialect, json_map_to_row, read_column_row, read_count_cell,
+    read_lineage_row, read_lineage_rows, read_lookback, read_text_cell, stringify_json,
+    CatalogRead, CatalogSession, LineageRead, RawColumn, RawTable, SpendRead,
+    MAX_IDENTIFIER_LENGTH,
 };
 use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::spend_ingest::{
@@ -477,7 +479,7 @@ pub fn read_bigquery_view_lineage(
         if view_name.is_empty() || definition.is_empty() {
             continue;
         }
-        for table_ref in extract_sql_tables(&definition) {
+        for table_ref in extract_sql_tables_for_dialect(&definition, SqlTableDialect::BigQuery) {
             let up_project = table_ref
                 .database
                 .unwrap_or_else(|| connection.project_id.clone());
@@ -952,6 +954,73 @@ mod tests {
         assert_eq!(edges[1].upstream_database, None);
         assert_eq!(edges[1].upstream_schema, "analytics");
         assert_eq!(edges[1].upstream_table, "orders");
+    }
+
+    #[test]
+    fn bigquery_view_lineage_handles_unbackticked_dashed_projects_and_ignores_comments_and_strings()
+    {
+        let conn = BigQueryConnection {
+            project_id: "lab-main-1".to_string(),
+            dataset: "shop".to_string(),
+            location: Some("US".to_string()),
+            service_account_json: "{}".to_string(),
+        };
+        let row = |name: &str, def: &str| {
+            let mut m = Map::new();
+            m.insert("table_name".to_string(), json!(name));
+            m.insert("view_definition".to_string(), json!(def));
+            m
+        };
+        let edges = read_bigquery_view_lineage(
+            &[
+                row("v_bare_project", "SELECT * FROM lab-main-1.shop.orders"),
+                row(
+                    "v_other_bare_project",
+                    "SELECT * FROM other-proj-2.raw.events JOIN third-proj.dw.users ON 1=1",
+                ),
+                row(
+                    "v_comments_and_strings",
+                    concat!(
+                        "# FROM ghost_hash.t1\n",
+                        "SELECT \"FROM ghost_dq.t2\" AS a, ",
+                        "'''FROM ghost_tq1.t3''' AS b, ",
+                        "\"\"\"FROM ghost_tq2.t4\"\"\" AS c, ",
+                        "r'''FROM ghost_raw.t5''' AS d, ",
+                        "b\"FROM ghost_bytes.t6\" AS e, ",
+                        "'it\\'s FROM ghost_esc.t7' AS f, ",
+                        "'--' AS dash, ",
+                        "id FROM lab-main-1.shop.orders\n",
+                        "-- FROM ghost_line.t8\n"
+                    ),
+                ),
+            ],
+            &conn,
+        );
+        let summary: Vec<(&str, Option<&str>, &str, &str)> = edges
+            .iter()
+            .map(|e| {
+                (
+                    e.downstream_table.as_str(),
+                    e.upstream_database.as_deref(),
+                    e.upstream_schema.as_str(),
+                    e.upstream_table.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("v_bare_project", None, "shop", "orders"),
+                (
+                    "v_other_bare_project",
+                    Some("other-proj-2"),
+                    "raw",
+                    "events"
+                ),
+                ("v_other_bare_project", Some("third-proj"), "dw", "users"),
+                ("v_comments_and_strings", None, "shop", "orders"),
+            ]
+        );
     }
 
     #[test]

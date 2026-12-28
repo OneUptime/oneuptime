@@ -6,6 +6,7 @@ use super::egress::{
 use super::*;
 use async_trait::async_trait;
 use http::Method;
+use ou_data_source_reader::clickhouse::escape_clickhouse_param;
 use ou_data_source_reader::http::{
     busy_of_exchange, classify_clickhouse_answer, read_clickhouse_exception, read_error_code,
     DataCheckRestarts, DataSourceHttpRetry, EngineError,
@@ -424,7 +425,10 @@ impl ClickHouseHttpClient {
                 pairs.append_pair("database", db);
             }
             for (index, value) in params.iter().enumerate() {
-                pairs.append_pair(&format!("param_p{}", index + 1), value);
+                pairs.append_pair(
+                    &format!("param_p{}", index + 1),
+                    &escape_clickhouse_param(value),
+                );
             }
             if self.sends_settings {
                 pairs.append_pair("readonly", "2");
@@ -1071,6 +1075,48 @@ mod tests {
             checks[0].restarted_after
         );
         assert_eq!(hits.load(Ordering::SeqCst), 4);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clickhouse_probe_client_escapes_backslashes_and_control_chars_in_query_params(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let connection = read_clickhouse_connection("http://default:secret@127.0.0.1:8123/default")
+            .map_err(|e| format!("parse conn: {e}"))?;
+        let client = ClickHouseHttpClient::new(
+            connection,
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+        )
+        .await
+        .map_err(|e| format!("init: {e}"))?;
+        let url = client
+            .url(&[
+                r"\bfoo\b".to_string(),
+                r"C:\temp".to_string(),
+                r"^C:\\temp$".to_string(),
+                r"a\".to_string(),
+                "a\tb\nc\rd\0e".to_string(),
+            ])
+            .map_err(|e| format!("url: {e}"))?;
+        let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            params.get("param_p1").map(String::as_str),
+            Some(r"\\bfoo\\b")
+        );
+        assert_eq!(
+            params.get("param_p2").map(String::as_str),
+            Some(r"C:\\temp")
+        );
+        assert_eq!(
+            params.get("param_p3").map(String::as_str),
+            Some(r"^C:\\\\temp$")
+        );
+        assert_eq!(params.get("param_p4").map(String::as_str), Some(r"a\\"));
+        assert_eq!(
+            params.get("param_p5").map(String::as_str),
+            Some(r"a\tb\nc\rd\0e")
+        );
         Ok(())
     }
 }

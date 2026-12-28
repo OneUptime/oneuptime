@@ -4,8 +4,8 @@ use mongodb::bson::{doc, Document};
 use mongodb::options::AuthMechanism;
 use mongodb::Client;
 use ou_http_kit::testing::run_again;
-use ou_mongodb_relay::testing::{answer_all, nested_answer, serve};
-use ou_mongodb_relay::{read_connection_string, MongoRelay};
+use ou_mongodb_relay::testing::{answer_all, message, nested_answer, serve};
+use ou_mongodb_relay::{describe_mongo_error, read_connection_string, MongoRelay};
 use ou_testkit::block_on_a_server_thread;
 use ou_tls::testing::{
     accept, cases, Certificate, Server, Speaks, TestError, Wanted, RSA_KEY_EXCHANGE,
@@ -13,6 +13,8 @@ use ou_tls::testing::{
 use std::io::Write;
 use std::time::Duration;
 use tempfile::NamedTempFile;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -313,5 +315,79 @@ async fn a_clients_own_certificate_is_shown() -> Result<(), TestError> {
     let without_password = named(&format!("&tlsCertificateKeyFile={locked}"));
     let refused = ask(port, &without_password, "db.example.com").await.err();
     refused.ok_or("nobody can read the key")?;
+    Ok(())
+}
+
+/// A command refusal returns the server's own error text without the driver's `Kind:`,
+/// `labels: {}`, `source: ...`, or hex `RawDocumentBuf` noise.
+#[tokio::test]
+async fn command_error_returns_server_message_without_driver_internals() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server_port = listener.local_addr()?.port();
+    let hello = nested_answer(&answer(), 0)?;
+    let refusal = nested_answer(
+        &doc! {
+            "ok": 0.0,
+            "errmsg": "'$' by itself is not a valid FieldPath",
+            "code": 16872_i32,
+            "codeName": "Location16872",
+        },
+        0,
+    )?;
+    let fake_server = tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            let hello = hello.clone();
+            let refusal = refusal.clone();
+            tokio::spawn(async move {
+                let mut count = 0usize;
+                while let Ok(length) = conn.read_i32_le().await {
+                    let Ok(number) = conn.read_i32_le().await else {
+                        break;
+                    };
+                    let rest = u64::try_from(length).unwrap_or(8).saturating_sub(8);
+                    if tokio::io::copy(&mut (&mut conn).take(rest), &mut tokio::io::sink())
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    count += 1;
+                    let payload = if count == 1 { &hello } else { &refusal };
+                    if conn.write_all(&message(number, payload)).await.is_err() {
+                        break;
+                    }
+                    let _ = conn.flush().await;
+                }
+            });
+        }
+    });
+
+    let url = format!("mongodb://127.0.0.1:{server_port}/?directConnection=true");
+    let mut options = read_connection_string(&url).await?;
+    options.server_selection_timeout = Some(Duration::from_secs(5));
+    let relay = MongoRelay::start(&mut options, "db.example.test").await?;
+    let client = Client::with_options(options)?;
+    let err = client
+        .database("app")
+        .run_command(doc! { "ping": 1 })
+        .await
+        .err()
+        .ok_or("expected command refusal")?;
+
+    let raw = err.to_string();
+    assert!(
+        raw.contains("Kind:") && raw.contains("RawDocumentBuf"),
+        "{raw}"
+    );
+    assert_eq!(
+        describe_mongo_error(&err),
+        "'$' by itself is not a valid FieldPath"
+    );
+    assert_eq!(
+        relay.explain(&err),
+        "'$' by itself is not a valid FieldPath"
+    );
+
+    fake_server.abort();
     Ok(())
 }

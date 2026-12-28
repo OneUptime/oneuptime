@@ -16,7 +16,7 @@ pub mod testing;
 
 use answer::{Refusal, HEADER_BYTES, MAX_MESSAGE_BYTES};
 use axum::serve::Listener;
-use mongodb::error::ErrorKind;
+use mongodb::error::{ErrorKind, WriteFailure};
 use mongodb::options::{ClientOptions, ServerAddress, Tls, TlsOptions};
 use ou_tls::{Check, Connector, Identity, Options, Roots};
 use parking_lot::Mutex;
@@ -101,6 +101,47 @@ fn is_passed_over(option: &str) -> bool {
         || WITHOUT_EFFECT.into_iter().any(is)
 }
 
+/// What a person reads for a MongoDB driver `error`: the server's own error text from the error
+/// kind without the driver's debug wrapper (`Kind: ...`, `labels: {}`, `source: Some(...)`, or hex
+/// `RawDocumentBuf` payloads).
+pub fn describe_mongo_error(error: &mongodb::error::Error) -> String {
+    describe_mongo_error_kind(error.kind.as_ref())
+}
+
+fn describe_mongo_error_kind(kind: &ErrorKind) -> String {
+    match kind {
+        ErrorKind::Command(command) if !command.message.is_empty() => command.message.clone(),
+        ErrorKind::Authentication { message, .. } if !message.is_empty() => message.clone(),
+        ErrorKind::Write(WriteFailure::WriteError(write)) if !write.message.is_empty() => {
+            write.message.clone()
+        }
+        ErrorKind::Write(WriteFailure::WriteConcernError(wc)) if !wc.message.is_empty() => {
+            wc.message.clone()
+        }
+        ErrorKind::BulkWrite(bulk) => {
+            if let Some(first) = bulk
+                .write_errors
+                .iter()
+                .min_by_key(|(idx, _)| *idx)
+                .map(|(_, err)| err.message.as_str())
+                .filter(|msg| !msg.is_empty())
+            {
+                return first.to_string();
+            }
+            if let Some(first) = bulk
+                .write_concern_errors
+                .iter()
+                .map(|err| err.message.as_str())
+                .find(|msg| !msg.is_empty())
+            {
+                return first.to_string();
+            }
+            kind.to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
 /// Carries one client's connections to its server, for as long as it is kept.
 #[derive(Debug)]
 pub struct MongoRelay {
@@ -151,7 +192,7 @@ impl MongoRelay {
         let trouble = self.trouble.lock().clone();
         match trouble.filter(|_| !said_by_the_server) {
             Some(trouble) => trouble,
-            None => error.to_string().replace(
+            None => describe_mongo_error(error).replace(
                 &format!("{}:{}", Ipv4Addr::LOCALHOST, self.port),
                 &self.server,
             ),
@@ -364,6 +405,23 @@ mod tests {
         let _driver = TcpStream::connect(failing.recovers()?).await?;
         tokio::time::timeout(Duration::from_secs(10), database.accept()).await??;
         relaying.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn describe_mongo_error_omits_driver_wrapper_on_parse_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let parse_err = read_connection_string("mongodb://")
+            .await
+            .err()
+            .ok_or("expected parse error")?;
+        let parse_text = describe_mongo_error(&parse_err);
+        assert!(
+            !parse_text.contains("Kind:")
+                && !parse_text.contains("labels:")
+                && !parse_text.contains("server response:"),
+            "parse error leaked driver internals: {parse_text}"
+        );
         Ok(())
     }
 }

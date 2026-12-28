@@ -15,7 +15,9 @@ use ou_domain_platform::data_security::ai::compliance_input::{
     audit_evidence_facts, build_audit_evidence_prompt, build_impact_assessment_prompt,
     build_record_draft_prompt, impact_assessment_facts, record_facts, AssessmentIssueRecord,
     AuditEvidencePromptRequirement, ImpactAssessmentDossier, RecordAiProvider, RecordCopyDossier,
-    RecordDossier, RecordEntry, RecordHost, RecordService,
+    RecordDossier, RecordEntry, RecordHost, RecordService, MAX_ASSESSMENT_OPEN_ISSUES,
+    MAX_COMPLIANCE_TEXT_LENGTH, MAX_EVIDENCE_STORE_NAMES, MAX_EVIDENCE_TURNED_OFF,
+    MAX_RECORD_HOSTS,
 };
 use ou_domain_platform::data_security::ai::facts::{
     recency, AnalysisRecord, Fact, FactBody, FactSource, Recency, Verdict,
@@ -528,6 +530,157 @@ fn compliance_input_builds_record_impact_and_audit_evidence_facts_and_prompts() 
         }],
     );
     assert!(ev_prompt.data.to_json_text().contains("Art. 32"));
+}
+
+#[test]
+fn compliance_input_matches_node_text_and_list_limits() {
+    assert_eq!(MAX_COMPLIANCE_TEXT_LENGTH, 600);
+    assert_eq!(MAX_RECORD_HOSTS, 15);
+    assert_eq!(MAX_ASSESSMENT_OPEN_ISSUES, 20);
+    assert_eq!(MAX_EVIDENCE_STORE_NAMES, 20);
+    assert_eq!(MAX_EVIDENCE_TURNED_OFF, 5);
+
+    let now = Utc::now();
+    let namer = DataTypeNamer::new(HashMap::new());
+    let prose_580 = format!("{}end.", "hello ".repeat(96));
+    assert_eq!(prose_580.chars().count(), 580);
+    let kept_dossier = RecordDossier {
+        store: StoreRecord {
+            id: Uuid::new_v4().to_string(),
+            name: Some("orders-db".to_string()),
+            kind: Some(kind::POSTGRESQL.to_string()),
+            ..StoreRecord::default()
+        },
+        store_description: Some(prose_580.clone()),
+        subject_countries: Vec::new(),
+        services: Vec::new(),
+        external_hosts: Vec::new(),
+        ai_providers: Vec::new(),
+        copies: Vec::new(),
+        telemetry_retention: None,
+        declared_code: None,
+    };
+    let kept_desc = record_facts(&kept_dossier, &namer)
+        .facts
+        .iter()
+        .find(|f| f.get("kind").and_then(Value::as_str) == Some("StoreIdentity"))
+        .and_then(|f| f.get("description"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(kept_desc, prose_580);
+
+    let long_description = format!("{}tail.", "hello ".repeat(115));
+    assert!(long_description.chars().count() > 650);
+    let record_dossier = RecordDossier {
+        store: StoreRecord {
+            id: Uuid::new_v4().to_string(),
+            name: Some("orders-db".to_string()),
+            kind: Some(kind::POSTGRESQL.to_string()),
+            ..StoreRecord::default()
+        },
+        store_description: Some(long_description),
+        subject_countries: Vec::new(),
+        services: Vec::new(),
+        external_hosts: (1..=18)
+            .map(|i| RecordHost {
+                host: format!("host-{i}.example.com"),
+                via: "api".to_string(),
+            })
+            .collect(),
+        ai_providers: Vec::new(),
+        copies: Vec::new(),
+        telemetry_retention: None,
+        declared_code: None,
+    };
+
+    let rec_facts = record_facts(&record_dossier, &namer);
+    let desc = rec_facts
+        .facts
+        .iter()
+        .find(|f| f.get("kind").and_then(Value::as_str) == Some("StoreIdentity"))
+        .and_then(|f| f.get("description"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let prefix_len = desc
+        .find('…')
+        .map_or(desc.chars().count(), |idx| desc[..idx].chars().count());
+    assert!(
+        (550..=600).contains(&prefix_len) && desc.contains("more characters omitted]"),
+        "expected prose truncated near 600 chars with omission note, got prefix_len {prefix_len}: {desc:?}"
+    );
+    let host_count = rec_facts
+        .facts
+        .iter()
+        .filter(|f| f.get("kind").and_then(Value::as_str) == Some("ExternalHost"))
+        .count();
+    assert_eq!(host_count, 15);
+
+    let impact_dossier = ImpactAssessmentDossier {
+        record_dossier,
+        access: Vec::new(),
+        open_issues: (1..=25)
+            .map(|i| AssessmentIssueRecord {
+                id: format!("open-{i}"),
+                title: format!("Issue {i}"),
+                check_id: format!("chk-{i}"),
+                severity: "High".to_string(),
+                resolved_at: None,
+            })
+            .collect(),
+        fixed_issues: Vec::new(),
+        record: Vec::new(),
+        now,
+    };
+    let imp_facts = impact_assessment_facts(&impact_dossier, &namer);
+    let open_issue_count = imp_facts
+        .facts
+        .iter()
+        .filter(|f| f.get("kind").and_then(Value::as_str) == Some("OpenIssue"))
+        .count();
+    assert_eq!(open_issue_count, 20);
+
+    let evidence_reqs = vec![EvidenceRequirement {
+        requirement: "Art. 32".to_string(),
+        title: "Security of processing".to_string(),
+        status: "Failing".to_string(),
+        stores: (1..=25)
+            .map(|i| (format!("s-{i}"), format!("store-{i}")))
+            .collect(),
+        checks: 25,
+        failing_checks: Vec::new(),
+        failing_stores: 0,
+        open_issues: 0,
+        opened: 0,
+        fixed: 0,
+        still_open: 0,
+        median_hours_to_fix: None,
+        accepted_risks: Vec::new(),
+        turned_off: (1..=10)
+            .map(|i| EvidenceTurnedOff {
+                id: format!("off-{i}"),
+                resource_name: format!("db-{i}"),
+                resource_kind: "DataStore".to_string(),
+                reason: "Not in scope".to_string(),
+                is_whole_framework: false,
+            })
+            .collect(),
+    }];
+    let ev_facts = audit_evidence_facts("GDPR", 90, &evidence_reqs);
+    let scope_store_names = ev_facts
+        .facts
+        .iter()
+        .find(|f| f.get("kind").and_then(Value::as_str) == Some("RequirementScope"))
+        .and_then(|f| f.get("storeNames"))
+        .and_then(Value::as_array)
+        .map(Vec::len);
+    assert_eq!(scope_store_names, Some(20));
+    let turned_off_count = ev_facts
+        .facts
+        .iter()
+        .filter(|f| f.get("kind").and_then(Value::as_str) == Some("TurnedOff"))
+        .count();
+    assert_eq!(turned_off_count, 5);
 }
 
 #[test]

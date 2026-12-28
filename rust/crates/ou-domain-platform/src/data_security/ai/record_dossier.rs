@@ -404,7 +404,7 @@ async fn read_assessment_issues(
         .bind(store_id)
         .bind(status)
         .bind(since)
-        .bind(i64::try_from(limit).unwrap_or(15))
+        .bind(i64::try_from(limit).unwrap_or(20))
         .fetch_all(pool)
         .await?
     } else {
@@ -419,7 +419,7 @@ async fn read_assessment_issues(
         .bind(project_id)
         .bind(store_id)
         .bind(status)
-        .bind(i64::try_from(limit).unwrap_or(15))
+        .bind(i64::try_from(limit).unwrap_or(20))
         .fetch_all(pool)
         .await?
     };

@@ -18,7 +18,9 @@ pub mod snowflake;
 pub mod sql_server;
 
 use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
-use crate::data_observability::bi::tables::{read_sql_tables, BiTableDefaults};
+use crate::data_observability::bi::tables::{
+    read_sql_tables_for_dialect, BiTableDefaults, SqlTableDialect,
+};
 use crate::data_observability::check_planner::CheckLimits;
 use crate::data_observability::collection::ApprovedHosts;
 use crate::data_observability::engines::http::EngineError;
@@ -447,7 +449,13 @@ pub struct SqlTableRef {
 }
 
 pub fn extract_sql_tables(sql: &str) -> Vec<SqlTableRef> {
-    read_sql_tables(sql, &BiTableDefaults::default())
+    extract_sql_tables_for_dialect(sql, SqlTableDialect::Generic)
+}
+
+/// Extracts SQL table references (`FROM`/`JOIN`) from a view definition using dialect-specific
+/// lexical rules (`SqlTableDialect`).
+pub fn extract_sql_tables_for_dialect(sql: &str, dialect: SqlTableDialect) -> Vec<SqlTableRef> {
+    read_sql_tables_for_dialect(sql, &BiTableDefaults::default(), dialect)
         .into_iter()
         .map(|item| SqlTableRef {
             database: item.database,
