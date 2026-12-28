@@ -229,9 +229,49 @@ pub struct OwnerTables {
     pub fk_column: String,
 }
 
+/// How existence predicates are rendered into SQL.
+///
+/// Top-level filters keep `EXISTS (...)` / `NOT EXISTS (...)`, while predicates nested inside
+/// `OR` branches of AI run privacy filters render as one-row scalar sub-selects
+/// `((SELECT 1 ... LIMIT 1) IS [NOT] NULL)` so PostgreSQL plans each subquery once instead of
+/// multiplying planner work across every `OR` nesting level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExistsStyle {
+    Exists,
+    OneRowSubquery,
+}
+
+fn format_exists(negated: bool, select_body: &str, style: ExistsStyle) -> String {
+    match (style, negated) {
+        (ExistsStyle::Exists, false) => format!("EXISTS ({select_body})"),
+        (ExistsStyle::Exists, true) => format!("NOT EXISTS ({select_body})"),
+        (ExistsStyle::OneRowSubquery, false) => format!("(({select_body} LIMIT 1) IS NOT NULL)"),
+        (ExistsStyle::OneRowSubquery, true) => format!("(({select_body} LIMIT 1) IS NULL)"),
+    }
+}
+
 impl ScopePredicate {
     /// Compiles this RBAC scope predicate into a parameterized SQL boolean expression.
     pub fn compile(&self, alias: &str, binder: &mut ParamBinder) -> Result<String, DbError> {
+        self.compile_with(alias, binder, ExistsStyle::Exists)
+    }
+
+    /// Compiles this RBAC scope predicate using one-row scalar sub-selects instead of `EXISTS`
+    /// so nested `OR` branches inside AI run privacy filters stay cheap for PostgreSQL to plan.
+    pub(crate) fn compile_one_row(
+        &self,
+        alias: &str,
+        binder: &mut ParamBinder,
+    ) -> Result<String, DbError> {
+        self.compile_with(alias, binder, ExistsStyle::OneRowSubquery)
+    }
+
+    fn compile_with(
+        &self,
+        alias: &str,
+        binder: &mut ParamBinder,
+        style: ExistsStyle,
+    ) -> Result<String, DbError> {
         match self {
             Self::False => Ok("FALSE".to_string()),
             Self::AllColumnsNull(cols) => {
@@ -271,8 +311,12 @@ impl ScopePredicate {
                 let tfk = quote_ident(target_fk)?;
                 let sub = binder.next_alias("lb");
                 let p = binder.push(SqlParam::UuidArray(label_ids.clone()));
-                Ok(format!(
-                    "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\" AND {sub}.{tfk} = ANY({p}::uuid[]))"
+                Ok(format_exists(
+                    true,
+                    &format!(
+                        "SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\" AND {sub}.{tfk} = ANY({p}::uuid[])"
+                    ),
+                    style,
                 ))
             }
             Self::KeyLinkedToNoLabel {
@@ -284,7 +328,7 @@ impl ScopePredicate {
                     return Ok("TRUE".to_string());
                 }
                 let named = format!("{alias}.{}", quote_ident(column)?);
-                let linked = compile_linked_to_any(&named, kinds, label_ids, binder)?;
+                let linked = compile_linked_to_any(&named, kinds, label_ids, binder, style)?;
                 Ok(format!("({named} IS NULL OR NOT ({linked}))"))
             }
             Self::KeyLinkedToAnyLabel {
@@ -296,7 +340,7 @@ impl ScopePredicate {
                     return Ok("FALSE".to_string());
                 }
                 let named = format!("{alias}.{}", quote_ident(column)?);
-                let linked = compile_linked_to_any(&named, kinds, label_ids, binder)?;
+                let linked = compile_linked_to_any(&named, kinds, label_ids, binder, style)?;
                 Ok(format!("({linked})"))
             }
             Self::HasAnyLabel {
@@ -313,8 +357,12 @@ impl ScopePredicate {
                 let tfk = quote_ident(target_fk)?;
                 let sub = binder.next_alias("lg");
                 let p = binder.push(SqlParam::UuidArray(label_ids.clone()));
-                Ok(format!(
-                    "EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\" AND {sub}.{tfk} = ANY({p}::uuid[]))"
+                Ok(format_exists(
+                    false,
+                    &format!(
+                        "SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\" AND {sub}.{tfk} = ANY({p}::uuid[])"
+                    ),
+                    style,
                 ))
             }
             Self::OwnedByGrant {
@@ -324,13 +372,16 @@ impl ScopePredicate {
                 user_id,
                 grant_team_ids,
             } => compile_owned_by_grant(
-                alias,
+                &mut CompileCtx {
+                    alias,
+                    binder,
+                    style,
+                },
                 owner_user_table,
                 owner_team_table,
                 fk_column,
                 *user_id,
                 grant_team_ids,
-                binder,
             ),
             Self::InOwnedRecords {
                 column,
@@ -341,7 +392,11 @@ impl ScopePredicate {
                 also_ids,
                 or_null,
             } => compile_in_owned_records(
-                alias,
+                &mut CompileCtx {
+                    alias,
+                    binder,
+                    style,
+                },
                 InOwnedRecordsSpec {
                     column,
                     kinds,
@@ -351,7 +406,6 @@ impl ScopePredicate {
                     also_ids,
                     or_null: *or_null,
                 },
-                binder,
             ),
             Self::ParentListReadable {
                 join_table,
@@ -370,12 +424,15 @@ impl ScopePredicate {
                     conds.push(format!("{sub}.\"deletedAt\" IS NULL"));
                 }
                 for pred in parent_predicates {
-                    conds.push(pred.compile(&sub, binder)?);
+                    conds.push(pred.compile_with(&sub, binder, style)?);
                 }
-                let negation = if *on_one { "" } else { "NOT " };
-                Ok(format!(
-                    "{negation}EXISTS (SELECT 1 FROM {jt} {link} JOIN {pt} {sub} ON {sub}.\"_id\" = {link}.{parent} WHERE {})",
-                    conds.join(" AND ")
+                Ok(format_exists(
+                    !*on_one,
+                    &format!(
+                        "SELECT 1 FROM {jt} {link} JOIN {pt} {sub} ON {sub}.\"_id\" = {link}.{parent} WHERE {}",
+                        conds.join(" AND ")
+                    ),
+                    style,
                 ))
             }
             Self::ParentReadable {
@@ -391,11 +448,12 @@ impl ScopePredicate {
                     format!("{sub}.\"deletedAt\" IS NULL"),
                 ];
                 for pred in parent_predicates {
-                    conds.push(pred.compile(&sub, binder)?);
+                    conds.push(pred.compile_with(&sub, binder, style)?);
                 }
-                Ok(format!(
-                    "EXISTS (SELECT 1 FROM {pt} {sub} WHERE {})",
-                    conds.join(" AND ")
+                Ok(format_exists(
+                    false,
+                    &format!("SELECT 1 FROM {pt} {sub} WHERE {}", conds.join(" AND ")),
+                    style,
                 ))
             }
             Self::LinkedToNothing {
@@ -404,15 +462,21 @@ impl ScopePredicate {
             } => {
                 let (jt, sfk) = (quote_ident(join_table)?, quote_ident(source_fk)?);
                 let sub = binder.next_alias("ln");
-                Ok(format!(
-                    "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\")"
+                Ok(format_exists(
+                    true,
+                    &format!("SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\""),
+                    style,
                 ))
             }
             Self::NamedByNone { table, column } => {
                 let (table, column) = (quote_ident(table)?, quote_ident(column)?);
                 let sub = binder.next_alias("nn");
-                Ok(format!(
-                    "NOT EXISTS (SELECT 1 FROM {table} {sub} WHERE {sub}.{column} = {alias}.\"_id\" AND {sub}.\"projectId\" = {alias}.\"projectId\" AND {sub}.\"deletedAt\" IS NULL)"
+                Ok(format_exists(
+                    true,
+                    &format!(
+                        "SELECT 1 FROM {table} {sub} WHERE {sub}.{column} = {alias}.\"_id\" AND {sub}.\"projectId\" = {alias}.\"projectId\" AND {sub}.\"deletedAt\" IS NULL"
+                    ),
+                    style,
                 ))
             }
             Self::ProjectHasRecord {
@@ -428,11 +492,12 @@ impl ScopePredicate {
                     format!("{sub}.\"deletedAt\" IS NULL"),
                 ];
                 for pred in predicates {
-                    conds.push(pred.compile(&sub, binder)?);
+                    conds.push(pred.compile_with(&sub, binder, style)?);
                 }
-                Ok(format!(
-                    "EXISTS (SELECT 1 FROM {table} {sub} WHERE {})",
-                    conds.join(" AND ")
+                Ok(format_exists(
+                    false,
+                    &format!("SELECT 1 FROM {table} {sub} WHERE {}", conds.join(" AND ")),
+                    style,
                 ))
             }
             Self::MadeByOrShared {
@@ -463,7 +528,7 @@ impl ScopePredicate {
                 }
                 let mut parts = Vec::with_capacity(items.len());
                 for item in items {
-                    parts.push(item.compile(alias, binder)?);
+                    parts.push(item.compile_with(alias, binder, style)?);
                 }
                 Ok(format!("({})", parts.join(" OR ")))
             }
@@ -473,7 +538,7 @@ impl ScopePredicate {
                 }
                 let mut parts = Vec::with_capacity(items.len());
                 for item in items {
-                    parts.push(item.compile(alias, binder)?);
+                    parts.push(item.compile_with(alias, binder, style)?);
                 }
                 Ok(format!("({})", parts.join(" AND ")))
             }
@@ -496,31 +561,74 @@ fn compile_column_in(
     Ok(format!("({alias}.{column} = ANY({p}::text[]))"))
 }
 
-/// Compiles `ScopePredicate::OwnedByGrant` into one uncorrelated `IN (SELECT ... UNION ALL ...)`
-/// so PostgreSQL can drive a semi-join from the few owned rows rather than scanning every row.
+struct CompileCtx<'a> {
+    alias: &'a str,
+    binder: &'a mut ParamBinder,
+    style: ExistsStyle,
+}
+
+/// Compiles `ScopePredicate::OwnedByGrant`: uncorrelated `IN (SELECT ... UNION ALL ...)` for
+/// top-level queries, or one-row scalar sub-selects when nested inside AI run privacy `OR` trees.
 fn compile_owned_by_grant(
-    alias: &str,
+    ctx: &mut CompileCtx<'_>,
     owner_user_table: &str,
     owner_team_table: &str,
     fk_column: &str,
     user_id: Option<Uuid>,
     grant_team_ids: &[Uuid],
-    binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let fk = quote_ident(fk_column)?;
+    if ctx.style == ExistsStyle::OneRowSubquery {
+        let mut branches = Vec::new();
+        if let Some(uid) = user_id {
+            let ut = quote_ident(owner_user_table)?;
+            let sub = ctx.binder.next_alias("ou");
+            let p = ctx.binder.push(SqlParam::Uuid(uid));
+            branches.push(format_exists(
+                false,
+                &format!(
+                    "SELECT 1 FROM {ut} {sub} WHERE {sub}.{fk} = {}.\"_id\" AND {sub}.\"deletedAt\" IS NULL AND {sub}.\"userId\" = {p}",
+                    ctx.alias
+                ),
+                ctx.style,
+            ));
+        }
+        if !grant_team_ids.is_empty() {
+            let tt = quote_ident(owner_team_table)?;
+            let sub = ctx.binder.next_alias("ot");
+            let p = ctx
+                .binder
+                .push(SqlParam::UuidArray(grant_team_ids.to_vec()));
+            branches.push(format_exists(
+                false,
+                &format!(
+                    "SELECT 1 FROM {tt} {sub} WHERE {sub}.{fk} = {}.\"_id\" AND {sub}.\"deletedAt\" IS NULL AND {sub}.\"teamId\" = ANY({p}::uuid[])",
+                    ctx.alias
+                ),
+                ctx.style,
+            ));
+        }
+        return if branches.is_empty() {
+            Ok("FALSE".to_string())
+        } else {
+            Ok(format!("({})", branches.join(" OR ")))
+        };
+    }
     let mut selects = Vec::new();
     if let Some(uid) = user_id {
         let ut = quote_ident(owner_user_table)?;
-        let sub = binder.next_alias("ou");
-        let p = binder.push(SqlParam::Uuid(uid));
+        let sub = ctx.binder.next_alias("ou");
+        let p = ctx.binder.push(SqlParam::Uuid(uid));
         selects.push(format!(
             "SELECT {sub}.{fk} FROM {ut} {sub} WHERE {sub}.\"deletedAt\" IS NULL AND {sub}.\"userId\" = {p}"
         ));
     }
     if !grant_team_ids.is_empty() {
         let tt = quote_ident(owner_team_table)?;
-        let sub = binder.next_alias("ot");
-        let p = binder.push(SqlParam::UuidArray(grant_team_ids.to_vec()));
+        let sub = ctx.binder.next_alias("ot");
+        let p = ctx
+            .binder
+            .push(SqlParam::UuidArray(grant_team_ids.to_vec()));
         selects.push(format!(
             "SELECT {sub}.{fk} FROM {tt} {sub} WHERE {sub}.\"deletedAt\" IS NULL AND {sub}.\"teamId\" = ANY({p}::uuid[])"
         ));
@@ -529,7 +637,8 @@ fn compile_owned_by_grant(
         Ok("FALSE".to_string())
     } else {
         Ok(format!(
-            "{alias}.\"_id\" IN ({})",
+            "{}.\"_id\" IN ({})",
+            ctx.alias,
             selects.join(" UNION ALL ")
         ))
     }
@@ -545,47 +654,63 @@ struct InOwnedRecordsSpec<'a> {
     or_null: bool,
 }
 
-/// Compiles `ScopePredicate::InOwnedRecords` into an uncorrelated `IN (SELECT ... UNION ALL ...)`
-/// matching Node's `getOwnedRecordIdsSelect`.
+/// Compiles `ScopePredicate::InOwnedRecords`: uncorrelated `IN (SELECT ... UNION ALL ...)` for
+/// top-level queries, or one-row scalar sub-selects when nested inside AI run privacy `OR` trees.
 fn compile_in_owned_records(
-    alias: &str,
+    ctx: &mut CompileCtx<'_>,
     spec: InOwnedRecordsSpec<'_>,
-    binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    let named = format!("{alias}.{}", quote_ident(spec.column)?);
+    let named = format!("{}.{}", ctx.alias, quote_ident(spec.column)?);
     let mut owned_selects = Vec::new();
+    let mut branches = Vec::new();
     for kind in spec.kinds {
         let fk = quote_ident(&kind.fk_column)?;
         let mut owned = Vec::new();
         if let Some(uid) = spec.user_id {
-            let sub = binder.next_alias("io");
-            let p = binder.push(SqlParam::Uuid(uid));
+            let sub = ctx.binder.next_alias("io");
+            let p = ctx.binder.push(SqlParam::Uuid(uid));
             let owned_by = format!("{sub}.\"userId\" = {p}");
             owned.push((quote_ident(&kind.user_table)?, sub, owned_by));
         }
         if !spec.grant_team_ids.is_empty() {
-            let sub = binder.next_alias("io");
-            let p = binder.push(SqlParam::UuidArray(spec.grant_team_ids.to_vec()));
+            let sub = ctx.binder.next_alias("io");
+            let p = ctx
+                .binder
+                .push(SqlParam::UuidArray(spec.grant_team_ids.to_vec()));
             let owned_by = format!("{sub}.\"teamId\" = ANY({p}::uuid[])");
             owned.push((quote_ident(&kind.team_table)?, sub, owned_by));
         }
         for (table, sub, owned_by) in owned {
             let in_project = match spec.project_id {
                 Some(pid) => {
-                    let p = binder.push(SqlParam::Uuid(pid));
+                    let p = ctx.binder.push(SqlParam::Uuid(pid));
                     format!(" AND {sub}.\"projectId\" = {p}")
                 }
                 None => String::new(),
             };
-            owned_selects.push(format!(
-                "SELECT {sub}.{fk} FROM {table} {sub} WHERE {sub}.\"deletedAt\" IS NULL AND {owned_by}{in_project}"
-            ));
+            if ctx.style == ExistsStyle::OneRowSubquery {
+                branches.push(format_exists(
+                    false,
+                    &format!(
+                        "SELECT 1 FROM {table} {sub} WHERE {sub}.{fk} = {named} AND {sub}.\"deletedAt\" IS NULL AND {owned_by}{in_project}"
+                    ),
+                    ctx.style,
+                ));
+            } else {
+                owned_selects.push(format!(
+                    "SELECT {sub}.{fk} FROM {table} {sub} WHERE {sub}.\"deletedAt\" IS NULL AND {owned_by}{in_project}"
+                ));
+            }
         }
     }
-    let mut branches = Vec::new();
-    if !owned_selects.is_empty() {
+    if ctx.style == ExistsStyle::OneRowSubquery {
         if !spec.also_ids.is_empty() {
-            let p = binder.push(SqlParam::UuidArray(spec.also_ids.to_vec()));
+            let p = ctx.binder.push(SqlParam::UuidArray(spec.also_ids.to_vec()));
+            branches.push(format!("{named} = ANY({p}::uuid[])"));
+        }
+    } else if !owned_selects.is_empty() {
+        if !spec.also_ids.is_empty() {
+            let p = ctx.binder.push(SqlParam::UuidArray(spec.also_ids.to_vec()));
             owned_selects.push(format!("SELECT unnest({p}::uuid[])"));
         }
         branches.push(format!(
@@ -593,7 +718,7 @@ fn compile_in_owned_records(
             owned_selects.join(" UNION ALL ")
         ));
     } else if !spec.also_ids.is_empty() {
-        let p = binder.push(SqlParam::UuidArray(spec.also_ids.to_vec()));
+        let p = ctx.binder.push(SqlParam::UuidArray(spec.also_ids.to_vec()));
         branches.push(format!("{named} = ANY({p}::uuid[])"));
     }
     if spec.or_null {
@@ -601,7 +726,7 @@ fn compile_in_owned_records(
     }
     if branches.is_empty() {
         Ok("FALSE".to_string())
-    } else if branches.len() == 1 {
+    } else if branches.len() == 1 && ctx.style == ExistsStyle::Exists {
         Ok(branches.remove(0))
     } else {
         Ok(format!("({})", branches.join(" OR ")))
@@ -616,6 +741,7 @@ fn compile_linked_to_any(
     kinds: &[LabelJoin],
     label_ids: &[Uuid],
     binder: &mut ParamBinder,
+    style: ExistsStyle,
 ) -> Result<String, DbError> {
     let labels = binder.push(SqlParam::UuidArray(label_ids.to_vec()));
     let mut linked = Vec::with_capacity(kinds.len());
@@ -624,8 +750,12 @@ fn compile_linked_to_any(
         let record = quote_ident(&kind.source_fk)?;
         let label = quote_ident(&kind.target_fk)?;
         let sub = binder.next_alias("kl");
-        linked.push(format!(
-            "EXISTS (SELECT 1 FROM {join_table} {sub} WHERE {sub}.{record} = {named} AND {sub}.{label} = ANY({labels}::uuid[]))"
+        linked.push(format_exists(
+            false,
+            &format!(
+                "SELECT 1 FROM {join_table} {sub} WHERE {sub}.{record} = {named} AND {sub}.{label} = ANY({labels}::uuid[])"
+            ),
+            style,
         ));
     }
     Ok(linked.join(" OR "))

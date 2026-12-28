@@ -359,3 +359,24 @@ async fn a_device_is_saved_with_a_polling_interval_of_at_least_a_minute() -> Tes
     assert_eq!(name, "edge");
     Ok(())
 }
+
+/// A polling interval above the 1-year ceiling is refused on create and update so stale-poll
+/// cutoff arithmetic can never underflow PostgreSQL timestamps.
+#[tokio::test]
+async fn a_device_refuses_an_excessive_polling_interval() -> TestResult {
+    let api = or_skip!(Api::start(register_network_hooks).await?);
+    let path = "network-device";
+    let device = |minutes: Value| {
+        json!({
+            "name": "core-max",
+            "hostname": "core-max.lan",
+            "pollingIntervalInMinutes": minutes,
+        })
+    };
+    let refusal = "Polling Interval must be at most 525600 minutes.";
+    let refused = [json!(525_601), json!(i32::MAX)].map(|minutes| (device(minutes), refusal));
+    api.refuses_creates(path, &refused).await?;
+    let id = id_of(&ok(api.create(path, device(json!(525_600))).await?));
+    api.refuses_updates(path, &id, &refused).await?;
+    Ok(())
+}

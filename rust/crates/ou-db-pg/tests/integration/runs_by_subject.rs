@@ -18,7 +18,7 @@ use ou_db_pg::{
     SqlParam, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::deleted_resource_limits::{give_label, id, stored};
@@ -649,5 +649,165 @@ async fn work_on_a_pull_request_is_read_by_those_who_may_read_that() -> TestResu
     stored(&pool, "IncidentOwnerUser", id(81), id(PROJECT), owner).await?;
     let runs = read(&db, "AIRun", &someone, &world.runs).await?;
     assert_eq!(runs, everything);
+    Ok(())
+}
+
+/// Parses `allocated=<N>kB` from PostgreSQL 17+ `EXPLAIN (MEMORY, SUMMARY)` output.
+fn parse_explain_memory_kb(lines: &[String]) -> Option<u64> {
+    for line in lines {
+        if let Some((_, rest)) = line.split_once("allocated=") {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(kb) = digits.parse::<u64>() {
+                return Some(kb);
+            }
+        }
+    }
+    None
+}
+
+/// Listing `AIRun`, `AIRunEvent`, `AIAgentTaskPullRequest`, and `RunnerJob` for a member limited
+/// to owned records (or labels) must stay well under 20 MB of PostgreSQL planner memory so
+/// concurrent Ask AI / AI insight reads cannot OOM PostgreSQL.
+#[tokio::test]
+async fn ai_run_privacy_planning_memory_stays_bounded_for_limited_member() -> TestResult {
+    const MAX_PLANNING_MEMORY_KB: u64 = 20_480;
+    const MAX_BACKEND_MEMORY_BYTES: i64 = (MAX_PLANNING_MEMORY_KB as i64) * 1024;
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+
+    let owned_member = member(vec![
+        role("ProjectMember").with_scope(PermissionScope::Owned),
+        role("ReadDataSecurityIssue").with_scope(PermissionScope::Owned),
+    ]);
+    let labelled_member = member(vec![
+        role("ProjectMember").with_labels([id(LABEL).to_string()]),
+        role("ReadDataSecurityIssue").with_labels([id(LABEL).to_string()]),
+    ]);
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    let pg_version_num: i32 =
+        sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
+            .fetch_one(&mut *tx)
+            .await?;
+
+    for (label, props) in [
+        ("owned_member", &owned_member),
+        ("labelled_member", &labelled_member),
+    ] {
+        let reader = AiRunReader::of(props);
+        let queries: [(&str, Vec<AiRunCondition>); 4] = [
+            ("AIRun", vec![AiRunCondition::Run(reader.clone())]),
+            (
+                "AIRunEvent",
+                vec![AiRunCondition::NamesReadableRun {
+                    column: "aiRunId".to_string(),
+                    reader: reader.clone(),
+                }],
+            ),
+            (
+                "AIAgentTaskPullRequest",
+                vec![
+                    AiRunCondition::NamesReadableRun {
+                        column: "aiRunId".to_string(),
+                        reader: reader.clone(),
+                    },
+                    AiRunCondition::CarriesSeenRecords(reader.clone()),
+                ],
+            ),
+            (
+                "RunnerJob",
+                vec![AiRunCondition::NamesReadableRun {
+                    column: "aiRunId".to_string(),
+                    reader: reader.clone(),
+                }],
+            ),
+        ];
+
+        for (table, conditions) in queries {
+            let mut binder = ParamBinder::new();
+            let project_param = binder.push(SqlParam::Uuid(id(PROJECT)));
+            let mut clauses = vec![
+                format!("t0.\"projectId\" = {project_param}"),
+                "t0.\"deletedAt\" IS NULL".to_string(),
+            ];
+            for cond in &conditions {
+                clauses.push(cond.compile("t0", &mut binder)?);
+            }
+            let select_sql = format!(
+                "SELECT t0.\"_id\" FROM \"{table}\" t0 WHERE {} LIMIT 20",
+                clauses.join(" AND ")
+            );
+            assert!(
+                !select_sql.contains("EXISTS ("),
+                "{label}/{table} must not use nested EXISTS: len={}",
+                select_sql.len()
+            );
+
+            let params = binder.into_params();
+            let before_bytes: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(total_bytes), 0)::bigint FROM pg_backend_memory_contexts",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+
+            // Verify planning via EXPLAIN with bound parameters (MEMORY on PG 17+, SUMMARY on all).
+            let explain_opts = if pg_version_num >= 170_000 {
+                "MEMORY, SUMMARY"
+            } else {
+                "SUMMARY"
+            };
+            let explain_sql = format!("EXPLAIN ({explain_opts}) {select_sql}");
+            let plan_rows = ou_db_pg::bind_sqlx_params(
+                sqlx::query(sqlx::AssertSqlSafe(explain_sql)).persistent(false),
+                &params,
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            let plan_lines: Vec<String> = plan_rows
+                .iter()
+                .map(|row| row.try_get::<String, _>(0))
+                .collect::<Result<_, _>>()?;
+            assert!(
+                plan_lines
+                    .iter()
+                    .any(|line| line.contains("Planning Time:")),
+                "missing Planning Time in EXPLAIN for {label}/{table}: {plan_lines:?}"
+            );
+            if pg_version_num >= 170_000 {
+                let allocated_kb = parse_explain_memory_kb(&plan_lines).ok_or_else(|| {
+                    format!("no Memory line in EXPLAIN for {label}/{table}: {plan_lines:?}")
+                })?;
+                assert!(
+                    allocated_kb < MAX_PLANNING_MEMORY_KB,
+                    "{label}/{table} planner allocated {allocated_kb} kB (limit {MAX_PLANNING_MEMORY_KB} kB, sql_len={}):\n{}",
+                    select_sql.len(),
+                    plan_lines.join("\n")
+                );
+            }
+
+            // Also execute the compiled query with bound parameters to prove runtime SQL validity.
+            let rows = ou_db_pg::bind_sqlx_params(
+                sqlx::query(sqlx::AssertSqlSafe(select_sql.clone())).persistent(false),
+                &params,
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            assert!(rows.is_empty());
+
+            let after_bytes: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(total_bytes), 0)::bigint FROM pg_backend_memory_contexts",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            let growth_bytes = after_bytes.saturating_sub(before_bytes);
+            assert!(
+                growth_bytes < MAX_BACKEND_MEMORY_BYTES && after_bytes < MAX_BACKEND_MEMORY_BYTES * 2,
+                "{label}/{table} backend memory grew by {growth_bytes} bytes (total {after_bytes} bytes, limit {MAX_BACKEND_MEMORY_BYTES}, sql_len={})",
+                select_sql.len()
+            );
+        }
+    }
+
+    tx.rollback().await?;
     Ok(())
 }

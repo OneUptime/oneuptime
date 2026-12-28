@@ -40,8 +40,8 @@ use crate::query::{ParamBinder, ScopePredicate, SqlParam};
 use crate::rbac::RbacEngine;
 use crate::read_audience::ReadAudience;
 use crate::record_privacy::{
-    private_record_columns, should_bypass_record_privacy, PrivateRecordCondition,
-    PrivateRecordKind, RecordReach, ALERT, INCIDENT,
+    compile_named_one_row, private_record_columns, should_bypass_record_privacy, PrivateRecordKind,
+    ALERT, INCIDENT,
 };
 use ou_schema_ir::PgTableDescriptor;
 use uuid::Uuid;
@@ -257,12 +257,12 @@ impl HeldSubject {
             format!("{subject}.\"_id\" = {named} AND {subject}.\"deletedAt\" IS NULL");
         for condition in reads {
             readable.push_str(" AND ");
-            readable.push_str(&condition.compile(&subject, binder)?);
+            readable.push_str(&condition.compile_one_row(&subject, binder)?);
         }
-        Ok(Some(format!(
-            "EXISTS (SELECT 1 FROM \"{}\" {subject} WHERE {readable})",
+        Ok(Some(one_row_exists(&format!(
+            "SELECT 1 FROM \"{}\" {subject} WHERE {readable}",
             self.table
-        )))
+        ))))
     }
 }
 
@@ -418,26 +418,29 @@ pub fn run_about_sql(
     Ok((!conditions.is_empty()).then(|| format!("({})", conditions.join(" AND "))))
 }
 
-/// Those conditions, each by itself: those of its task, and that on the pull request it works on.
+/// Renders a one-row existence check `((SELECT 1 ... LIMIT 1) IS NOT NULL)` so PostgreSQL
+/// plans each subquery once instead of multiplying planner memory across nested `OR` branches.
+fn one_row_exists(select_body: &str) -> String {
+    format!("(({select_body} LIMIT 1) IS NOT NULL)")
+}
+
+/// Renders a one-row absence check `((SELECT 1 ... LIMIT 1) IS NULL)` so PostgreSQL plans
+/// each subquery once instead of multiplying planner memory across nested `OR` branches.
+fn one_row_not_exists(select_body: &str) -> String {
+    format!("(({select_body} LIMIT 1) IS NULL)")
+}
+
+/// Those conditions, each by itself: `own_conditions` applied once across the run, its task,
+/// and the opener (and opener's task) of any pull request it works on; what any such pull
+/// request carries; and what people added to any turn of the run's or opener's task.
 fn about_conditions(
     alias: &str,
     reader: &AiRunReader,
     binder: &mut ParamBinder,
 ) -> Result<Vec<String>, DbError> {
-    let mut conditions = conditions_of_task(alias, reader, binder)?;
-    conditions.extend(pull_request_condition(alias, reader, binder)?);
-    Ok(conditions)
-}
-
-/// The run's own conditions, its task's where it is a reply, and that on what was added to any
-/// turn of the task.
-fn conditions_of_task(
-    alias: &str,
-    reader: &AiRunReader,
-    binder: &mut ParamBinder,
-) -> Result<Vec<String>, DbError> {
-    let mut conditions = own_conditions(alias, reader, binder)?;
-    conditions.extend(task_condition(alias, reader, binder)?);
+    let mut conditions = Vec::new();
+    conditions.extend(unified_own_condition(alias, reader, binder)?);
+    conditions.extend(pull_request_carried_condition(alias, reader, binder)?);
     conditions.extend(added_condition(alias, reader, binder)?);
     Ok(conditions)
 }
@@ -474,11 +477,11 @@ pub fn readable_runs_sql(
     }
     let mut conditions = vec![format!("({})", read_by.join(" OR "))];
     conditions.extend(about_conditions(&run, reader, binder)?);
-    Ok(Some(format!(
-        "({key} IS NULL OR EXISTS (SELECT 1 FROM \"AIRun\" {run} WHERE {run}.\"_id\" = {key} AND \
-         {}))",
+    let readable = one_row_exists(&format!(
+        "SELECT 1 FROM \"{RUN_TABLE}\" {run} WHERE {run}.\"_id\" = {key} AND {}",
         conditions.join(" AND ")
-    )))
+    ));
+    Ok(Some(format!("({key} IS NULL OR {readable})")))
 }
 
 /// `getCarriedRecordsSql`: the records the row aliased `alias` carries are each one the reader
@@ -528,9 +531,89 @@ fn own_conditions(
     Ok(conditions)
 }
 
-/// No turn of the task the run aliased `alias` belongs to - its first turn and every reply -
-/// was given something the reader does not read: a task shows all its turns. `None` when none of
-/// it is kept from them.
+/// Applies `own_conditions` once to every run governing `alias`: `alias` itself, its task
+/// (`codeTaskId`), and the opening run (`aiRunId`) and that opener's task of any pull request
+/// that `alias` or its task works on. Writing `own_conditions` once instead of four times keeps
+/// the SQL size and PostgreSQL planning memory small.
+fn unified_own_condition(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Option<String>, DbError> {
+    let chk = binder.next_alias("airchk");
+    let own = own_conditions(&chk, reader, binder)?;
+    if own.is_empty() {
+        return Ok(None);
+    }
+    let ids = binder.next_alias("airids");
+    let turn = binder.next_alias("airturn");
+    let pr = binder.next_alias("airpull");
+    let turn2 = binder.next_alias("airturn");
+    let pr2 = binder.next_alias("airpull");
+    let opener = binder.next_alias("airopen");
+    let alias_pr_num = pull_request_number(alias);
+    let turn_pr_num = pull_request_number(&turn);
+    let turn2_pr_num = pull_request_number(&turn2);
+    let has_pr_scope =
+        format!("({alias}.\"{TASK_KEY}\" IS NOT NULL OR {alias_pr_num} IS NOT NULL)");
+    let run_ids = format!(
+        "SELECT {alias}.\"_id\" AS \"id\" \
+         UNION ALL \
+         SELECT {alias}.\"{TASK_KEY}\" WHERE {alias}.\"{TASK_KEY}\" IS NOT NULL \
+         UNION ALL \
+         SELECT {pr}.\"aiRunId\" FROM \"{RUN_TABLE}\" {turn} \
+         INNER JOIN \"{PULL_REQUEST_TABLE}\" {pr} \
+         ON {pr}.\"codeRepositoryId\" = {turn}.\"codeRepositoryId\" \
+         AND {pr}.\"pullRequestNumber\" = {turn_pr_num} \
+         WHERE {has_pr_scope} AND {turn}.\"_id\" IN ({alias}.\"_id\", {alias}.\"{TASK_KEY}\") \
+         AND {pr}.\"aiRunId\" IS NOT NULL \
+         UNION ALL \
+         SELECT {opener}.\"{TASK_KEY}\" FROM \"{RUN_TABLE}\" {turn2} \
+         INNER JOIN \"{PULL_REQUEST_TABLE}\" {pr2} \
+         ON {pr2}.\"codeRepositoryId\" = {turn2}.\"codeRepositoryId\" \
+         AND {pr2}.\"pullRequestNumber\" = {turn2_pr_num} \
+         INNER JOIN \"{RUN_TABLE}\" {opener} ON {opener}.\"_id\" = {pr2}.\"aiRunId\" \
+         WHERE {has_pr_scope} AND {turn2}.\"_id\" IN ({alias}.\"_id\", {alias}.\"{TASK_KEY}\") \
+         AND {opener}.\"{TASK_KEY}\" IS NOT NULL"
+    );
+    let unreadable = one_row_not_exists(&format!(
+        "SELECT 1 FROM \"{RUN_TABLE}\" {chk} WHERE {chk}.\"_id\" = {ids}.\"id\" AND {}",
+        own.join(" AND ")
+    ));
+    Ok(Some(one_row_not_exists(&format!(
+        "SELECT 1 FROM ({run_ids}) AS {ids} WHERE {unreadable}"
+    ))))
+}
+
+/// What a pull request that `alias` or its task works on carries in its own incident/alert lists.
+/// `None` for a reader who sees every private record.
+fn pull_request_carried_condition(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Option<String>, DbError> {
+    let pull_request = binder.next_alias("airpull");
+    let Some(carried) = carried_records_sql(&pull_request, reader, binder)? else {
+        return Ok(None);
+    };
+    let turn = binder.next_alias("airturn");
+    let no_unreadable = one_row_not_exists(&format!(
+        "SELECT 1 FROM \"{RUN_TABLE}\" {turn} INNER JOIN \"{PULL_REQUEST_TABLE}\" {pull_request} \
+         ON {pull_request}.\"codeRepositoryId\" = {turn}.\"codeRepositoryId\" AND \
+         {pull_request}.\"pullRequestNumber\" = {} WHERE {turn}.\"_id\" IN ({alias}.\"_id\", \
+         {alias}.\"{TASK_KEY}\") AND ({carried}) IS NOT TRUE",
+        pull_request_number(&turn)
+    ));
+    // Most runs are no reply and work on no pull request: they need no search.
+    Ok(Some(format!(
+        "(({alias}.\"{TASK_KEY}\" IS NULL AND {} IS NULL) OR {no_unreadable})",
+        pull_request_number(alias),
+    )))
+}
+
+/// No turn of the task `alias` belongs to, nor of the task of the run that opened any pull
+/// request `alias` works on, was given something the reader does not read: a task shows all its
+/// turns. Written once across both tasks. `None` when none of it is kept from them.
 fn added_condition(
     alias: &str,
     reader: &AiRunReader,
@@ -544,78 +627,49 @@ fn added_condition(
     {
         return Ok(None);
     }
-    let (turn, entry) = (binder.next_alias("airturn"), binder.next_alias("airentry"));
+    let tasks = binder.next_alias("airtasks");
+    let turn = binder.next_alias("airturn");
+    let entry = binder.next_alias("airentry");
+    let pr_turn = binder.next_alias("airprturn");
+    let pr = binder.next_alias("airpull");
+    let opener = binder.next_alias("airopen");
     let mut held = Vec::new();
     for subject in reader.held_subjects.iter().filter(is_added) {
         held.extend(subject.is_held_in(&format!("{entry}.\"added\""), binder)?);
     }
     let task_of = |run: &str| format!("COALESCE({run}.\"{TASK_KEY}\", {run}.\"_id\")");
-    Ok(Some(format!(
-        "NOT EXISTS (SELECT 1 FROM \"{RUN_TABLE}\" {turn} WHERE {} = {} AND \
-         {turn}.\"taskContext\" @? '{ADDED_ENTRIES}' AND EXISTS (SELECT 1 FROM \
-         jsonb_path_query({turn}.\"taskContext\", '{ADDED_ENTRIES}') AS {entry}(\"added\") \
-         WHERE {}))",
-        task_of(&turn),
+    let has_pr_scope = format!(
+        "({alias}.\"{TASK_KEY}\" IS NOT NULL OR {} IS NOT NULL)",
+        pull_request_number(alias)
+    );
+    let task_ids = format!(
+        "SELECT {} AS \"task_id\" \
+         UNION ALL \
+         SELECT {} FROM \"{RUN_TABLE}\" {pr_turn} \
+         INNER JOIN \"{PULL_REQUEST_TABLE}\" {pr} \
+         ON {pr}.\"codeRepositoryId\" = {pr_turn}.\"codeRepositoryId\" \
+         AND {pr}.\"pullRequestNumber\" = {} \
+         LEFT JOIN \"{RUN_TABLE}\" {opener} ON {opener}.\"_id\" = {pr}.\"aiRunId\" \
+         WHERE {has_pr_scope} AND {pr_turn}.\"_id\" IN ({alias}.\"_id\", {alias}.\"{TASK_KEY}\") \
+         AND {pr}.\"aiRunId\" IS NOT NULL",
         task_of(alias),
+        task_of(&opener),
+        pull_request_number(&pr_turn),
+    );
+    let has_held_entry = one_row_exists(&format!(
+        "SELECT 1 FROM jsonb_path_query({turn}.\"taskContext\", '{ADDED_ENTRIES}') AS \
+         {entry}(\"added\") WHERE {}",
         held.join(" OR ")
-    )))
-}
-
-/// A reply is read as the task it answers (`getTaskKeyCondition`).
-fn task_condition(
-    alias: &str,
-    reader: &AiRunReader,
-    binder: &mut ParamBinder,
-) -> Result<Option<String>, DbError> {
-    let task = binder.next_alias("airtask");
-    let conditions = own_conditions(&task, reader, binder)?;
-    if conditions.is_empty() {
-        return Ok(None);
-    }
-    let column = format!("{alias}.\"{TASK_KEY}\"");
-    Ok(Some(format!(
-        "({column} IS NULL OR EXISTS (SELECT 1 FROM \"AIRun\" {task} WHERE {task}.\"_id\" = \
-         {column} AND {}))",
-        conditions.join(" AND ")
-    )))
-}
-
-/// A run whose task works on a pull request that OneUptime AI opened is held to what that is
-/// about: the records it carries, and what the run that opened it is for. Marking the pull request
-/// as deleted changes nothing. `None` for a reader who sees all of that.
-fn pull_request_condition(
-    alias: &str,
-    reader: &AiRunReader,
-    binder: &mut ParamBinder,
-) -> Result<Option<String>, DbError> {
-    let turn = binder.next_alias("airturn");
-    let pull_request = binder.next_alias("airpull");
-    let opener = binder.next_alias("airrun");
-    let mut read_by: Vec<String> = carried_records_sql(&pull_request, reader, binder)?
-        .into_iter()
-        .collect();
-    let of_opener = conditions_of_task(&opener, reader, binder)?;
-    if !of_opener.is_empty() {
-        read_by.push(format!(
-            "({pull_request}.\"aiRunId\" IS NULL OR EXISTS (SELECT 1 FROM \"{RUN_TABLE}\" {opener} \
-             WHERE {opener}.\"_id\" = {pull_request}.\"aiRunId\" AND {}))",
-            of_opener.join(" AND ")
-        ));
-    }
-    if read_by.is_empty() {
-        return Ok(None);
-    }
-    // Most runs are no reply and work on no pull request: they need no search.
-    Ok(Some(format!(
-        "(({alias}.\"{TASK_KEY}\" IS NULL AND {} IS NULL) OR NOT EXISTS (SELECT 1 FROM \
-         \"{RUN_TABLE}\" {turn} INNER JOIN \"{PULL_REQUEST_TABLE}\" {pull_request} ON \
-         {pull_request}.\"codeRepositoryId\" = {turn}.\"codeRepositoryId\" AND \
-         {pull_request}.\"pullRequestNumber\" = {} WHERE {turn}.\"_id\" IN ({alias}.\"_id\", \
-         {alias}.\"{TASK_KEY}\") AND ({}) IS NOT TRUE))",
-        pull_request_number(alias),
-        pull_request_number(&turn),
-        read_by.join(" AND ")
-    )))
+    ));
+    let has_held_turn = one_row_exists(&format!(
+        "SELECT 1 FROM \"{RUN_TABLE}\" {turn} WHERE {} = {tasks}.\"task_id\" AND \
+         {turn}.\"taskContext\" @? '{ADDED_ENTRIES}' AND {has_held_entry}",
+        task_of(&turn),
+    ));
+    Ok(Some(one_row_not_exists(&format!(
+        "SELECT 1 FROM ({task_ids}) AS {tasks} WHERE ({tasks}.\"task_id\" IS NULL OR \
+         {has_held_turn})"
+    ))))
 }
 
 /// The number of the pull request that the run aliased `run` works on; `NULL` for none.
@@ -637,11 +691,11 @@ fn record_condition(
     let named = format!("{alias}.\"{column}\"");
     let record = binder.next_alias("airrec");
     let readable = readable_named(kind, alias, column, reader, binder)?;
-    Ok(format!(
-        "({named} IS NULL OR (EXISTS (SELECT 1 FROM \"{}\" {record} WHERE {record}.\"_id\" = \
-         {named}) AND {readable}))",
+    let exists = one_row_exists(&format!(
+        "SELECT 1 FROM \"{}\" {record} WHERE {record}.\"_id\" = {named}",
         kind.table
-    ))
+    ));
+    Ok(format!("({named} IS NULL OR ({exists} AND {readable}))"))
 }
 
 /// A part of a record the run names in `column` (`getPartKeyCondition`): none, or one whose
@@ -666,10 +720,10 @@ fn part_condition(
         )?;
         seen.push_str(&format!(" AND {readable}"));
     }
-    Ok(format!(
-        "({named} IS NULL OR EXISTS (SELECT 1 FROM \"{part_table}\" {part} WHERE {part}.\"_id\" \
-         = {named}{seen}))"
-    ))
+    let exists = one_row_exists(&format!(
+        "SELECT 1 FROM \"{part_table}\" {part} WHERE {part}.\"_id\" = {named}{seen}"
+    ));
+    Ok(format!("({named} IS NULL OR {exists})"))
 }
 
 /// The records the row carries in the list `column` (`getCarriedKeyCondition`): every id in it
@@ -690,13 +744,16 @@ fn carried_condition(
         "CASE WHEN jsonb_typeof({list}) = 'array' THEN {list} ELSE CAST('[]' AS jsonb) END"
     );
     let as_id = id_in_text(&format!("{entry}.\"value\""));
-    Ok(format!(
-        "({list} IS NULL OR NOT EXISTS (SELECT 1 FROM (SELECT {as_id} AS \"id\" FROM \
-         jsonb_array_elements_text({elements}) AS {entry}(\"value\")) AS {ids} WHERE NOT \
-         ({ids}.\"id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"{}\" {record} WHERE \
-         {record}.\"_id\" = {ids}.\"id\") AND {readable})))",
+    let exists = one_row_exists(&format!(
+        "SELECT 1 FROM \"{}\" {record} WHERE {record}.\"_id\" = {ids}.\"id\"",
         kind.table
-    ))
+    ));
+    let no_unreadable = one_row_not_exists(&format!(
+        "SELECT 1 FROM (SELECT {as_id} AS \"id\" FROM jsonb_array_elements_text({elements}) AS \
+         {entry}(\"value\")) AS {ids} WHERE NOT ({ids}.\"id\" IS NOT NULL AND {exists} AND \
+         {readable})"
+    ));
+    Ok(format!("({list} IS NULL OR {no_unreadable})"))
 }
 
 /// `PrivateRecordReadFilter.getOptionalRecordReadRaw` on `column` of the row aliased `alias`: it
@@ -711,14 +768,7 @@ fn readable_named(
     if reader.sees_every_private_record {
         return Ok("TRUE".to_string());
     }
-    PrivateRecordCondition::Readable {
-        kind,
-        reach: RecordReach::Names {
-            column: column.to_string(),
-        },
-        user_id: reader.user_id,
-    }
-    .compile(alias, binder)
+    compile_named_one_row(kind, alias, column, reader.user_id, binder)
 }
 
 /// Whether `props` reads every Data Security issue of the project
@@ -870,24 +920,24 @@ fn readable_issue_sql(issue: &str, scope: &LabelledIssueScope, binder: &mut Para
         if !scope.granted_label_ids.is_empty() {
             let labels = binder.push(SqlParam::UuidArray(scope.granted_label_ids.clone()));
             let alias = binder.next_alias("airdsgrant");
-            grants.push(format!(
-                "EXISTS (SELECT 1 FROM \"DataStoreLabel\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"labelId\" = ANY({labels}::uuid[]))"
-            ));
+            grants.push(one_row_exists(&format!(
+                "SELECT 1 FROM \"DataStoreLabel\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"labelId\" = ANY({labels}::uuid[])"
+            )));
         }
         if let Some(teams) = &scope.owned_team_ids {
             if let Some(user) = scope.user_id {
                 let user = binder.push(SqlParam::Uuid(user));
                 let alias = binder.next_alias("airdsownu");
-                grants.push(format!(
-                    "EXISTS (SELECT 1 FROM \"DataStoreOwnerUser\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"userId\" = {user} AND {alias}.\"deletedAt\" IS NULL)"
-                ));
+                grants.push(one_row_exists(&format!(
+                    "SELECT 1 FROM \"DataStoreOwnerUser\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"userId\" = {user} AND {alias}.\"deletedAt\" IS NULL"
+                )));
             }
             if !teams.is_empty() {
                 let teams = binder.push(SqlParam::UuidArray(teams.clone()));
                 let alias = binder.next_alias("airdsownt");
-                grants.push(format!(
-                    "EXISTS (SELECT 1 FROM \"DataStoreOwnerTeam\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"teamId\" = ANY({teams}::uuid[]) AND {alias}.\"deletedAt\" IS NULL)"
-                ));
+                grants.push(one_row_exists(&format!(
+                    "SELECT 1 FROM \"DataStoreOwnerTeam\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"teamId\" = ANY({teams}::uuid[]) AND {alias}.\"deletedAt\" IS NULL"
+                )));
             }
         }
         parts.push(if grants.is_empty() {
@@ -899,9 +949,9 @@ fn readable_issue_sql(issue: &str, scope: &LabelledIssueScope, binder: &mut Para
     if !scope.blocked_label_ids.is_empty() {
         let labels = binder.push(SqlParam::UuidArray(scope.blocked_label_ids.clone()));
         let alias = binder.next_alias("airdsblock");
-        parts.push(format!(
-            "NOT EXISTS (SELECT 1 FROM \"DataStoreLabel\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"labelId\" = ANY({labels}::uuid[]))"
-        ));
+        parts.push(one_row_not_exists(&format!(
+            "SELECT 1 FROM \"DataStoreLabel\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"labelId\" = ANY({labels}::uuid[])"
+        )));
     }
     parts.join(" AND ")
 }
@@ -948,27 +998,38 @@ fn readable_data_security_condition(
     let leak_issues = list("'telemetryLeakFix'->'issues'");
     let as_id = id_in_text(&format!("{entries}.\"v\""));
     let single_clause = format!(
-        "({named} IS NULL OR EXISTS (SELECT 1 FROM \"DataSecurityIssue\" {single} WHERE \
-         {single}.\"_id\" = {named} AND {readable_single}))"
+        "({named} IS NULL OR {})",
+        one_row_exists(&format!(
+            "SELECT 1 FROM \"DataSecurityIssue\" {single} WHERE {single}.\"_id\" = {named} AND \
+             {readable_single}"
+        ))
     );
+    let context_exists = one_row_exists(&format!(
+        "SELECT 1 FROM \"DataSecurityIssue\" {context_issue} WHERE {context_issue}.\"_id\" = \
+         {ids}.\"id\" AND {readable_context}"
+    ));
     let context_clause = format!(
-        "({context} IS NULL OR NOT EXISTS (SELECT 1 FROM (SELECT {as_id} AS \"id\" FROM (SELECT \
-         \"elem\"->>'issueId' AS \"v\" FROM jsonb_array_elements({stores}) AS \"elem\" UNION ALL \
-         SELECT \"elem\"->>'issueId' AS \"v\" FROM jsonb_array_elements({leaks}) AS \"elem\" UNION \
-         ALL SELECT \"elem\"->>'issueId' AS \"v\" FROM jsonb_array_elements({leak_issues}) AS \
-         \"elem\") AS {entries}) AS {ids} WHERE NOT ({ids}.\"id\" IS NOT NULL AND EXISTS (SELECT 1 \
-         FROM \"DataSecurityIssue\" {context_issue} WHERE {context_issue}.\"_id\" = {ids}.\"id\" \
-         AND {readable_context}))))"
+        "({context} IS NULL OR {})",
+        one_row_not_exists(&format!(
+            "SELECT 1 FROM (SELECT {as_id} AS \"id\" FROM (SELECT \"elem\"->>'issueId' AS \"v\" \
+             FROM jsonb_array_elements({stores}) AS \"elem\" UNION ALL SELECT \
+             \"elem\"->>'issueId' AS \"v\" FROM jsonb_array_elements({leaks}) AS \"elem\" UNION \
+             ALL SELECT \"elem\"->>'issueId' AS \"v\" FROM jsonb_array_elements({leak_issues}) AS \
+             \"elem\") AS {entries}) AS {ids} WHERE NOT ({ids}.\"id\" IS NOT NULL AND \
+             {context_exists})"
+        ))
     );
-    let linked_clause = format!(
-        "NOT EXISTS (SELECT 1 FROM \"DataSecurityIssue\" {unreadable} WHERE \
-         {unreadable}.\"codeFixTaskId\" = {alias}.\"_id\" AND {unreadable}.\"deletedAt\" IS NULL \
-         AND NOT ({readable_unlinked}))"
-    );
+    let linked_clause = one_row_not_exists(&format!(
+        "SELECT 1 FROM \"DataSecurityIssue\" {unreadable} WHERE {unreadable}.\"codeFixTaskId\" = \
+         {alias}.\"_id\" AND {unreadable}.\"deletedAt\" IS NULL AND NOT ({readable_unlinked})"
+    ));
     let recipe_clause = format!(
         "({alias}.\"codeFixTaskType\" IS NULL OR {alias}.\"codeFixTaskType\" <> \
-         ALL({types}::text[]) OR EXISTS (SELECT 1 FROM \"DataSecurityIssue\" {fixed} WHERE \
-         {fixed}.\"codeFixTaskId\" = {alias}.\"_id\" AND {readable_fixed}))"
+         ALL({types}::text[]) OR {})",
+        one_row_exists(&format!(
+            "SELECT 1 FROM \"DataSecurityIssue\" {fixed} WHERE {fixed}.\"codeFixTaskId\" = \
+             {alias}.\"_id\" AND {readable_fixed}"
+        ))
     );
     Ok(format!(
         "({single_clause} AND {context_clause} AND {linked_clause} AND {recipe_clause})"
@@ -986,11 +1047,13 @@ fn no_data_security_condition(alias: &str, binder: &mut ParamBinder) -> String {
             .collect(),
     ));
     let issue = binder.next_alias("airissue");
+    let no_linked = one_row_not_exists(&format!(
+        "SELECT 1 FROM \"DataSecurityIssue\" {issue} WHERE {issue}.\"codeFixTaskId\" = \
+         {alias}.\"_id\" AND {issue}.\"deletedAt\" IS NULL"
+    ));
     format!(
         "({alias}.\"triggeredByDataSecurityIssueId\" IS NULL AND ({alias}.\"codeFixTaskType\" IS \
-         NULL OR {alias}.\"codeFixTaskType\" <> ALL({types}::text[])) AND NOT EXISTS (SELECT 1 \
-         FROM \"DataSecurityIssue\" {issue} WHERE {issue}.\"codeFixTaskId\" = {alias}.\"_id\" AND \
-         {issue}.\"deletedAt\" IS NULL))"
+         NULL OR {alias}.\"codeFixTaskType\" <> ALL({types}::text[])) AND {no_linked})"
     )
 }
 
@@ -1055,7 +1118,14 @@ mod tests {
             sql.starts_with("((t0.\"runType\" = ANY($1::text[]) OR t0.\"userId\" = $2) AND ("),
             "{sql}"
         );
-        assert!(sql.contains("t0.\"codeTaskId\" IS NULL OR EXISTS"), "{sql}");
+        assert!(
+            sql.contains("SELECT t0.\"codeTaskId\" WHERE t0.\"codeTaskId\" IS NOT NULL"),
+            "{sql}"
+        );
+        assert!(
+            !sql.contains("EXISTS ("),
+            "AI run privacy SQL must use one-row sub-selects instead of nested EXISTS: {sql}"
+        );
         // A Project Admin sees every private record and Data Security issue, not others' chats.
         let mut binder = ParamBinder::new();
         let sql = AiRunCondition::Run(AiRunReader::of(&member("ProjectAdmin")))
@@ -1195,7 +1265,7 @@ mod tests {
         // Who reads every service reads what was added of one, there or gone.
         let every_one = sql_for(&member("ProjectMember"))?.unwrap_or_default();
         for part in [
-            " = COALESCE(run.\"codeTaskId\", run.\"_id\")",
+            "COALESCE(run.\"codeTaskId\", run.\"_id\") AS \"task_id\"",
             &format!(".\"taskContext\" @? '{ADDED_ENTRIES}'"),
             "IN ('Exception')",
             "IN ('Monitor')",
@@ -1222,7 +1292,7 @@ mod tests {
     #[test]
     fn work_on_a_pull_request_is_held_to_that_pull_request() -> Result<(), DbError> {
         let sql_for = |props: &InteractionProps| {
-            pull_request_condition("run", &AiRunReader::of(props), &mut ParamBinder::new())
+            run_about_sql("run", &AiRunReader::of(props), &mut ParamBinder::new())
         };
         assert_eq!(sql_for(&member("ProjectAdmin"))?, None);
         assert_eq!(sql_for(&InteractionProps::root())?, None);
@@ -1231,14 +1301,24 @@ mod tests {
             "((run.\"codeTaskId\" IS NULL AND CASE WHEN COALESCE(run.\"taskContext\" #>> \
              '{github,pullRequestNumber}', run.\"taskContext\" #>> \
              '{codeHostPullRequest,pullRequestNumber}') ~ '^[0-9]{1,9}$' THEN",
-            "airturn1.\"_id\" IN (run.\"_id\", run.\"codeTaskId\")",
-            "airpull2.\"codeRepositoryId\" = airturn1.\"codeRepositoryId\"",
-            "airpull2.\"carriedIncidentIds\" IS NULL",
-            "airrun3.\"_id\" = airpull2.\"aiRunId\" AND ",
-            "airrun3.\"codeTaskId\" IS NULL OR EXISTS",
+            ".\"_id\" IN (run.\"_id\", run.\"codeTaskId\")",
+            ".\"codeRepositoryId\" = ",
+            ".\"carriedIncidentIds\" IS NULL",
+            ".\"aiRunId\" IS NOT NULL",
+            "SELECT run.\"codeTaskId\" WHERE run.\"codeTaskId\" IS NOT NULL",
         ] {
             assert!(sql.contains(part), "{part}: {sql}");
         }
+        // `own_conditions` is emitted once across the run, its task, and its PR opener.
+        assert_eq!(
+            sql.matches("FROM \"AutoRemediationSuggestion\"").count(),
+            1,
+            "own_conditions must appear once, not 4x: {sql}"
+        );
+        assert!(
+            !sql.contains("EXISTS ("),
+            "must use one-row sub-selects instead of nested EXISTS: {sql}"
+        );
         Ok(())
     }
 
@@ -1252,7 +1332,7 @@ mod tests {
         .compile("t0", &mut binder)?;
         assert!(
             sql.starts_with(
-                "(t0.\"aiRunId\" IS NULL OR EXISTS (SELECT 1 FROM \"AIRun\" airrun1 WHERE airrun1.\"_id\" = t0.\"aiRunId\" AND "
+                "(t0.\"aiRunId\" IS NULL OR ((SELECT 1 FROM \"AIRun\" airrun1 WHERE airrun1.\"_id\" = t0.\"aiRunId\" AND "
             ),
             "{sql}"
         );
@@ -1363,7 +1443,7 @@ mod tests {
         assert!(sql.contains("DataStoreLabel"), "{sql}");
         assert!(sql.contains("DataStoreOwnerUser"), "{sql}");
         assert!(sql.contains("DataStoreOwnerTeam"), "{sql}");
-        assert!(sql.contains("NOT EXISTS"), "{sql}");
+        assert!(sql.contains("LIMIT 1) IS NULL"), "{sql}");
         assert!(sql.contains("telemetryLeakFix"), "{sql}");
 
         // Owned-scoped allow with no user_id and no team_id compiles to FALSE for grants.

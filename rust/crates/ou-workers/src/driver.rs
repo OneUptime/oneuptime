@@ -799,6 +799,12 @@ impl WorkerRuntime {
                     drop((place, round));
                     wait_beside_large(&wake, &mut running, &mut stop).await;
                 }
+                Ok(None) if queue.max_per_project_for(at_once).is_some() && !running.is_empty() => {
+                    drop(place);
+                    let wait = self.time_to_look_again(queue, look_again).await;
+                    drop(round);
+                    wait_for_work_or_slot(&wake, wait, &mut running, &mut stop).await;
+                }
                 Ok(None) => {
                     drop(place);
                     let wait = self.time_to_look_again(queue, look_again).await;
@@ -1462,6 +1468,22 @@ async fn watch_rounds(rounds: Rounds, mut stop: Stop) -> Vec<String> {
 
 async fn wait_for_work(wake: &Notify, wait: Duration, stop: &mut Stop) {
     tokio::select! {
+        () = wake.notified() => {}
+        () = tokio::time::sleep(wait) => {}
+        _ = stop.changed() => {}
+    }
+}
+
+/// Like [`wait_for_work`], also waking the instant a running task finishes so a queue with a
+/// per-project concurrency cap immediately claims the project's next waiting job.
+async fn wait_for_work_or_slot(
+    wake: &Notify,
+    wait: Duration,
+    running: &mut JoinSet<()>,
+    stop: &mut Stop,
+) {
+    tokio::select! {
+        _ = running.join_next() => {}
         () = wake.notified() => {}
         () = tokio::time::sleep(wait) => {}
         _ = stop.changed() => {}

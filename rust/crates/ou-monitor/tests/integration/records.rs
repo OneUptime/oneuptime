@@ -1135,6 +1135,11 @@ async fn a_monitor_that_goes_down_opens_its_incidents_and_resolves_them_when_it_
     assert_eq!(back.alerts_resolved, down.alerts_opened);
     let timeline = stand_ins.handed("IncidentStateTimeline");
     assert_eq!(timeline.len(), 1);
+    assert_eq!(
+        timeline[0].misc.get("deferStateChangeFeed"),
+        Some(&json!(true)),
+        "monitor auto-resolution must defer workspace chat posting to the follow-up queue"
+    );
     assert!(
         timeline[0]
             .data
@@ -1230,6 +1235,11 @@ async fn a_monitor_goes_back_to_its_default_status_as_node_moves_it() -> TestRes
     assert_eq!(third.alerts_resolved, first.alerts_opened);
     assert_eq!(statuses.changes().len(), 1);
     let timeline = stand_ins.handed("AlertStateTimeline");
+    assert_eq!(
+        timeline[0].misc.get("deferStateChangeFeed"),
+        Some(&json!(true)),
+        "monitor alert auto-resolution must defer workspace chat posting to the follow-up queue"
+    );
     assert_eq!(
         timeline[0].data["rootCause"],
         json!(format!(
