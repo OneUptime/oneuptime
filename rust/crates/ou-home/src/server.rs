@@ -1653,7 +1653,29 @@ async fn handle_blog_post_asset(
         .resolve_post_asset(&post_name, &file_name)
         .and_then(|path| {
             let mime = content_type_for_path(&path);
-            serve_precompressed_file(&path, mime, "public, max-age=86400", &headers)
+            let mut resp =
+                serve_precompressed_file(&path, mime, "public, max-age=86400", &headers)?;
+            resp.headers_mut().insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("sandbox; default-src 'none'"),
+            );
+            resp.headers_mut().insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            let is_non_raster = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("pdf")
+                });
+            if is_non_raster {
+                resp.headers_mut().insert(
+                    header::CONTENT_DISPOSITION,
+                    HeaderValue::from_static("attachment"),
+                );
+            }
+            Some(resp)
         })
         .unwrap_or_else(|| st.render_not_found())
 }
@@ -3887,6 +3909,122 @@ mod tests {
 
         let (trav_status, _, _) = get_text(&app, "/%2e%2e/outside.txt").await?;
         assert_eq!(trav_status, StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn blog_templates_escape_untrusted_metadata_and_sandbox_assets(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let blog_root = dir.path().join("blog");
+        let post_slug = "2026-10-01-xss-check";
+        let post_dir = blog_root.join("posts").join(post_slug);
+        std::fs::create_dir_all(&post_dir)?;
+
+        let payload_title = r#"Title"><img src=x onerror=alert(1)>"#;
+        let payload_desc = r#"Desc"><script>alert(2)</script>"#;
+        let payload_tag = r#"tag"><svg onload=alert(3)>"#;
+        let payload_author_name = r#"Alice"><img src=x onerror=alert(4)>"#;
+        let payload_bio = r#"Bio <script>alert(5)</script>"#;
+        std::fs::write(
+            blog_root.join("Blogs.json"),
+            serde_json::json!([{
+                "post": post_slug,
+                "title": payload_title,
+                "description": payload_desc,
+                "tags": [payload_tag],
+                "authorGitHubUsername": "alice",
+            }])
+            .to_string(),
+        )?;
+        std::fs::write(
+            blog_root.join("Authors.json"),
+            serde_json::json!({
+                "alice": {
+                    "name": payload_author_name,
+                    "bio": payload_bio,
+                }
+            })
+            .to_string(),
+        )?;
+        std::fs::write(
+            post_dir.join("README.md"),
+            "Author: [bad](javascript:alert(9))\n\nHello world.\n",
+        )?;
+        std::fs::write(post_dir.join("diagram.png"), b"png-bytes")?;
+        std::fs::write(
+            post_dir.join("vector.svg"),
+            b"<svg><script>alert(1)</script></svg>",
+        )?;
+        std::fs::write(post_dir.join("evil.html"), b"<script>alert(1)</script>")?;
+        std::fs::write(post_dir.join("evil.js"), b"alert(1)")?;
+
+        let cfg = HomeServerConfig {
+            blog_root,
+            ..HomeServerConfig::default()
+        };
+        let state = HomeState::new(cfg)?;
+        let runtime = RuntimeState::new("home", "OneUptime", "18.7.0", "blog-sec");
+        runtime.gate().open();
+        let app = build_home_router(state, runtime);
+
+        // Blog list and post views must HTML-escape untrusted metadata and contributor names.
+        for path in ["/blog", &format!("/blog/post/{post_slug}/view")] {
+            let (status, _, body) = get_text(&app, path).await?;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(!body.contains("<img src=x onerror=alert("), "{path}");
+            assert!(!body.contains("<script>alert("), "{path}");
+            assert!(!body.contains("<svg onload=alert("), "{path}");
+            assert!(!body.contains("javascript:alert("), "{path}");
+        }
+
+        // Active HTML/JS blog assets are rejected with 404.
+        for blocked in ["evil.html", "evil.js"] {
+            let (status, _, _) =
+                get_text(&app, &format!("/blog/post/{post_slug}/{blocked}")).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{blocked}");
+        }
+
+        // Raster assets are served with sandbox CSP and nosniff (without forcing attachment).
+        let (png_status, png_headers, _) =
+            get_text(&app, &format!("/blog/post/{post_slug}/diagram.png")).await?;
+        assert_eq!(png_status, StatusCode::OK);
+        assert_eq!(
+            png_headers
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox; default-src 'none'")
+        );
+        assert_eq!(
+            png_headers
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert!(png_headers.get(header::CONTENT_DISPOSITION).is_none());
+
+        // SVG assets are served with sandbox CSP, nosniff, and Content-Disposition: attachment.
+        let (svg_status, svg_headers, _) =
+            get_text(&app, &format!("/blog/post/{post_slug}/vector.svg")).await?;
+        assert_eq!(svg_status, StatusCode::OK);
+        assert_eq!(
+            svg_headers
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox; default-src 'none'")
+        );
+        assert_eq!(
+            svg_headers
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            svg_headers
+                .get(header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok()),
+            Some("attachment")
+        );
         Ok(())
     }
 }

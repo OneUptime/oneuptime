@@ -909,15 +909,38 @@ fn build_contributors(
     list.contributors
 }
 
+/// Validates a GitHub username (`^[A-Za-z0-9-]+$`, max 39 chars, no leading/trailing hyphen).
+fn is_valid_github_username(username: &str) -> bool {
+    !username.is_empty()
+        && username.len() <= 39
+        && !username.starts_with('-')
+        && !username.ends_with('-')
+        && username
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Validates that a fallback author URL uses `https://` with a host and no control/whitespace chars.
+fn is_safe_https_url(raw: &str) -> bool {
+    !raw.bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        && url::Url::parse(raw)
+            .ok()
+            .is_some_and(|parsed| parsed.scheme() == "https" && parsed.host_str().is_some())
+}
+
 /// The author a post's README names, `Author: [username](GitHub URL)`, as Node's
 /// `getAuthorFromFileContent` reads it, for a post `Blogs.json` names none for.
 fn author_from_readme(readme: &str) -> Option<BlogPostAuthor> {
     let line = readme
         .split('\n')
         .find(|line| line.starts_with("Author:"))?;
-    let username = line.split('[').nth(1)?.split(']').next()?;
-    let github_url = line.split('(').nth(1)?.split(')').next()?;
-    (!username.is_empty() && !github_url.is_empty()).then(|| BlogPostAuthor {
+    let username = line.split('[').nth(1)?.split(']').next()?.trim();
+    let github_url = line.split('(').nth(1)?.split(')').next()?.trim();
+    if !is_valid_github_username(username) || !is_safe_https_url(github_url) {
+        return None;
+    }
+    Some(BlogPostAuthor {
         username: username.to_string(),
         github_url: github_url.to_string(),
         profile_image_url: format!("https://avatars.githubusercontent.com/{username}"),
@@ -1098,8 +1121,16 @@ impl BlogStore {
                 .clone()
         };
 
-        let post_dir = self.blog_root.join("posts").join(file_name);
-        let readme_raw = std::fs::read_to_string(post_dir.join("README.md")).ok()?;
+        let posts_root = self.blog_root.join("posts").canonicalize().ok()?;
+        let post_dir = posts_root.join(file_name).canonicalize().ok()?;
+        if !post_dir.starts_with(&posts_root) {
+            return None;
+        }
+        let readme_path = post_dir.join("README.md").canonicalize().ok()?;
+        if !readme_path.starts_with(&post_dir) {
+            return None;
+        }
+        let readme_raw = std::fs::read_to_string(&readme_path).ok()?;
         let markdown_body = post_from_markdown(&readme_raw);
         let html_body = render_markdown_to_html(&markdown_body);
 
@@ -1119,8 +1150,14 @@ impl BlogStore {
             )
         };
 
-        let (validation_status, validation_date) =
-            read_validation_metadata(&post_dir.join("validation.json"));
+        let validation_path = post_dir
+            .join("validation.json")
+            .canonicalize()
+            .ok()
+            .filter(|canon| canon.starts_with(&post_dir));
+        let (validation_status, validation_date) = validation_path
+            .as_deref()
+            .map_or((None, None), read_validation_metadata);
         let updated_date = self.updated_date_for(file_name, &header.post_date);
         let formatted_updated_date = updated_date.as_deref().map(format_human_date);
 
@@ -1159,22 +1196,39 @@ impl BlogStore {
         if !is_safe_segment(file_name) {
             return None;
         }
-        let path = self
-            .blog_root
-            .join("posts")
-            .join(file_name)
-            .join("validation-summary.md");
+        let posts_root = self.blog_root.join("posts").canonicalize().ok()?;
+        let post_dir = posts_root.join(file_name).canonicalize().ok()?;
+        if !post_dir.starts_with(&posts_root) {
+            return None;
+        }
+        let path = post_dir.join("validation-summary.md").canonicalize().ok()?;
+        if !path.starts_with(&post_dir) {
+            return None;
+        }
         let md = std::fs::read_to_string(path).ok()?;
         Some(render_blog_validation_markdown_to_html(&md))
     }
 
-    /// Resolves a safe static asset file path under `posts/<post_name>/<file_name>`.
+    /// Resolves a safe static media asset file path under `posts/<post_name>/<file_name>`.
+    /// Restricts extensions to safe media types and verifies symlink containment under the post directory.
     pub fn resolve_post_asset(&self, post_name: &str, file_name: &str) -> Option<PathBuf> {
-        if !is_safe_segment(post_name) || !is_safe_segment(file_name) {
+        if !is_safe_segment(post_name)
+            || !is_safe_segment(file_name)
+            || !is_allowed_blog_post_asset_extension(file_name)
+        {
             return None;
         }
-        let path = self.blog_root.join("posts").join(post_name).join(file_name);
-        path.is_file().then_some(path)
+        let posts_root = self.blog_root.join("posts").canonicalize().ok()?;
+        let post_dir = posts_root.join(post_name).canonicalize().ok()?;
+        if !post_dir.starts_with(&posts_root) {
+            return None;
+        }
+        let path = post_dir.join(file_name);
+        if !path.is_file() {
+            return None;
+        }
+        let canon = path.canonicalize().ok()?;
+        canon.starts_with(&post_dir).then_some(canon)
     }
 
     /// Runs `git pull`, clears caches, reads newly pulled commits into history, and notifies
@@ -1321,6 +1375,17 @@ fn build_tag_index(posts: &[BlogPostHeader]) -> HashMap<String, BlogTagSummary> 
             (slug.clone(), BlogTagSummary { slug, name })
         })
         .collect()
+}
+
+fn is_allowed_blog_post_asset_extension(file_name: &str) -> bool {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    matches!(
+        ext.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" | "mp4" | "webm" | "pdf" | "svg")
+    )
 }
 
 fn is_safe_segment(seg: &str) -> bool {
@@ -2649,6 +2714,71 @@ mod tests {
             seen.lines().all(|line| line == "0") && !seen.trim().is_empty(),
             "expected GIT_TERMINAL_PROMPT=0, got: {seen:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn author_from_readme_rejects_unsafe_schemes_and_usernames() {
+        assert!(author_from_readme("Author: [alice](javascript:alert(1))\n").is_none());
+        assert!(
+            author_from_readme("Author: [alice](data:text/html,<script>1</script>)\n").is_none()
+        );
+        assert!(author_from_readme("Author: [alice](http://github.com/alice)\n").is_none());
+        assert!(
+            author_from_readme("Author: [\" onclick=\"alert(1)](https://github.com/alice)\n")
+                .is_none()
+        );
+        assert!(author_from_readme("Author: [bad/user](https://github.com/alice)\n").is_none());
+        assert!(author_from_readme("Author: [-leading](https://github.com/alice)\n").is_none());
+
+        let valid = author_from_readme("Author: [alice-dev](https://github.com/alice-dev)\n");
+        assert!(valid.is_some());
+        if let Some(author) = valid {
+            assert_eq!(author.username, "alice-dev");
+            assert_eq!(author.github_url, "https://github.com/alice-dev");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_post_asset_enforces_extension_allowlist_and_symlink_containment(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let post_dir = dir.path().join("posts/2026-10-01-post");
+        std::fs::create_dir_all(&post_dir)?;
+        std::fs::write(post_dir.join("diagram.png"), b"png")?;
+        std::fs::write(post_dir.join("chart.svg"), b"<svg/>")?;
+        std::fs::write(post_dir.join("page.html"), b"<script>alert(1)</script>")?;
+        std::fs::write(post_dir.join("app.js"), b"alert(1)")?;
+        std::fs::write(post_dir.join("data.xml"), b"<xml/>")?;
+
+        let secret = dir.path().join("outside.png");
+        std::fs::write(&secret, b"secret")?;
+        std::os::unix::fs::symlink(&secret, post_dir.join("escape.png"))?;
+
+        let store = BlogStore::new(
+            dir.path().to_path_buf(),
+            None,
+            "https://oneuptime.com".into(),
+        );
+        assert!(store
+            .resolve_post_asset("2026-10-01-post", "diagram.png")
+            .is_some());
+        assert!(store
+            .resolve_post_asset("2026-10-01-post", "chart.svg")
+            .is_some());
+        assert!(store
+            .resolve_post_asset("2026-10-01-post", "page.html")
+            .is_none());
+        assert!(store
+            .resolve_post_asset("2026-10-01-post", "app.js")
+            .is_none());
+        assert!(store
+            .resolve_post_asset("2026-10-01-post", "data.xml")
+            .is_none());
+        assert!(store
+            .resolve_post_asset("2026-10-01-post", "escape.png")
+            .is_none());
         Ok(())
     }
 }

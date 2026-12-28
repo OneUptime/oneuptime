@@ -16,14 +16,14 @@
       {% endif %}
       {% for p in range(start, (end + 1)) %}
         {% if (p == page) %}
-          <span class="px-3 py-2 text-sm font-semibold rounded-md bg-gray-600 text-white border border-gray-600">{{ p | safe }}</span>
+          <span class="px-3 py-2 text-sm font-semibold rounded-md bg-gray-600 text-white border border-gray-600">{{ p }}</span>
         {% else %}
-          <a href="{{ page_path(p) }}" class="px-3 py-2 text-sm font-medium rounded-md border border-gray-200 bg-white hover:bg-gray-50">{{ p | safe }}</a>
+          <a href="{{ page_path(p) }}" class="px-3 py-2 text-sm font-medium rounded-md border border-gray-200 bg-white hover:bg-gray-50">{{ p }}</a>
         {% endif %}
       {% endfor %}
       {% if (end < totalPages) %}
         {% if (end < (totalPages - 1)) %}<span class="px-2 text-gray-400">…</span>{% endif %}
-        <a href="{{ page_path(totalPages) }}" class="px-3 py-2 text-sm font-medium rounded-md border border-gray-200 bg-white hover:bg-gray-50">{{ totalPages | safe }}</a>
+        <a href="{{ page_path(totalPages) }}" class="px-3 py-2 text-sm font-medium rounded-md border border-gray-200 bg-white hover:bg-gray-50">{{ totalPages }}</a>
       {% endif %}
     </div>
     <div class="flex items-center gap-2">
@@ -34,5 +34,5 @@
       {% endif %}
     </div>
   </nav>
-  <p class="mt-4 text-center text-xs text-gray-500">Showing {{ js_add(((((page - 1)) * pageSize)), 1) | safe }} - {{ js_min((page * pageSize), totalPosts) | safe }} of {{ totalPosts | safe }} posts</p>
+  <p class="mt-4 text-center text-xs text-gray-500">Showing {{ js_add(((((page - 1)) * pageSize)), 1) }} - {{ js_min((page * pageSize), totalPosts) }} of {{ totalPosts }} posts</p>
 {% endif %}

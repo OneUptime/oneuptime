@@ -8,6 +8,10 @@
 //! strings. Nothing here produces HTML; `book_html.rs` holds the allow-list that does.
 
 use crate::js;
+use std::collections::HashMap;
+
+/// Maximum open element nesting depth tracked while parsing EPUB XML/XHTML trees.
+const MAX_OPEN_TAG_DEPTH: usize = 256;
 
 /// An element's attributes by lower-case name, the first of each name kept, as browsers do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -386,6 +390,7 @@ impl Document {
             children: Vec::new(),
         }];
         let mut open = vec![0];
+        let mut open_counts: HashMap<String, usize> = HashMap::new();
         for token in tokenize(source) {
             let parent = open.last().copied().unwrap_or_default();
             match token {
@@ -396,20 +401,34 @@ impl Document {
                     self_closing,
                 } => {
                     let index = elements.len();
+                    let qualified_name = tag.qualified_name.clone();
                     elements.push(ElementData {
                         tag,
                         attributes,
                         children: Vec::new(),
                     });
                     elements[parent].children.push(Child::Element(index));
-                    if !self_closing {
+                    if !self_closing && open.len() < MAX_OPEN_TAG_DEPTH {
+                        *open_counts.entry(qualified_name).or_default() += 1;
                         open.push(index);
                     }
                 }
                 Token::Close(tag) => {
+                    if open_counts.get(&tag.qualified_name).copied().unwrap_or(0) == 0 {
+                        continue;
+                    }
                     if let Some(depth) = (1..open.len()).rev().find(|&depth| {
                         elements[open[depth]].tag.qualified_name == tag.qualified_name
                     }) {
+                        for &idx in &open[depth..] {
+                            let name = &elements[idx].tag.qualified_name;
+                            if let Some(count) = open_counts.get_mut(name) {
+                                *count = count.saturating_sub(1);
+                                if *count == 0 {
+                                    open_counts.remove(name);
+                                }
+                            }
+                        }
                         open.truncate(depth);
                     }
                 }
@@ -664,5 +683,25 @@ pub(crate) mod tests {
         assert_eq!(top.text_content(), "123t");
         assert_eq!(top.attributes().get("none"), None);
         Ok(())
+    }
+
+    #[test]
+    fn deeply_nested_unmatched_close_tags_parse_in_linear_time() {
+        let mut hostile = String::with_capacity(200_000);
+        for _ in 0..20_000 {
+            hostile.push_str("<x>");
+        }
+        hostile.push_str("<p>ok</p>");
+        for _ in 0..20_000 {
+            hostile.push_str("</y>");
+        }
+        let start = std::time::Instant::now();
+        let doc = Document::parse(&hostile);
+        assert!(doc.root().text_content().contains("ok"));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "Document::parse took {:?}",
+            start.elapsed()
+        );
     }
 }

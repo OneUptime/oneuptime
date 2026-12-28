@@ -6,19 +6,24 @@ use crate::js;
 use axum::http::{header, HeaderMap};
 use std::cmp::Ordering;
 
+/// Maximum total bytes of an `Accept` header parsed for content negotiation.
+pub const MAX_ACCEPT_HEADER_BYTES: usize = 8 * 1024;
+
 /// The `Accept` header as Node's `req.headers.accept` holds it: each `Accept` line read byte
-/// for byte as Latin-1, the lines joined by ", "; `None` when the request sent none.
+/// for byte as Latin-1, the lines joined by ", "; `None` when the request sent none or when
+/// the combined header exceeds [`MAX_ACCEPT_HEADER_BYTES`].
 pub fn accept_header(headers: &HeaderMap) -> Option<String> {
-    let lines: Vec<String> = headers
-        .get_all(header::ACCEPT)
-        .iter()
-        .map(|line| {
-            line.as_bytes()
-                .iter()
-                .map(|&byte| char::from(byte))
-                .collect()
-        })
-        .collect();
+    let mut total_bytes: usize = 0;
+    let mut lines: Vec<String> = Vec::new();
+    for line in headers.get_all(header::ACCEPT) {
+        let bytes = line.as_bytes();
+        let separator = if lines.is_empty() { 0 } else { 2 };
+        total_bytes = total_bytes.saturating_add(separator + bytes.len());
+        if total_bytes > MAX_ACCEPT_HEADER_BYTES {
+            return None;
+        }
+        lines.push(bytes.iter().map(|&byte| char::from(byte)).collect());
+    }
     (!lines.is_empty()).then(|| lines.join(", "))
 }
 
@@ -71,22 +76,29 @@ struct Priority {
 }
 
 /// `text` split at each `separator` that is not inside double quotes (negotiator's
-/// `splitMediaTypes` and `splitParameters`).
+/// `splitMediaTypes` and `splitParameters`), in a single linear pass.
 fn split_unquoted(text: &str, separator: char) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
+    let mut in_quotes = false;
     for piece in text.split(separator) {
-        match parts.last_mut() {
-            Some(last) if last.matches('"').count() % 2 == 1 => {
+        let toggles = piece.bytes().filter(|&b| b == b'"').count() % 2 == 1;
+        if in_quotes {
+            if let Some(last) = parts.last_mut() {
                 last.push(separator);
                 last.push_str(piece);
             }
-            _ => parts.push(piece.to_string()),
+        } else {
+            parts.push(piece.to_string());
         }
+        in_quotes ^= toggles;
     }
     parts
 }
 
 fn parse_accept(accept: &str) -> Vec<MediaRange> {
+    if accept.len() > MAX_ACCEPT_HEADER_BYTES {
+        return Vec::new();
+    }
     split_unquoted(accept, ',')
         .iter()
         .enumerate()
@@ -561,6 +573,36 @@ mod tests {
         assert_eq!(
             preferred_media_type(accept.as_deref(), &HTML_OR_MARKDOWN),
             Some("text/markdown")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn accept_header_caps_length_and_splits_unquoted_in_linear_time(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Oversized Accept header is ignored without allocating or scanning.
+        let oversized_str = format!("text/markdown, {}", "a,".repeat(MAX_ACCEPT_HEADER_BYTES));
+        assert_eq!(
+            preferred_media_type(Some(&oversized_str), &HTML_OR_MARKDOWN),
+            None
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.append(
+            header::ACCEPT,
+            HeaderValue::from_str(&"a".repeat(MAX_ACCEPT_HEADER_BYTES + 1))?,
+        );
+        assert_eq!(accept_header(&headers), None);
+
+        // Pathological unclosed quote + thousands of commas/semicolons finishes in linear time.
+        let pathological = format!("text/html;p=\"{}", ",".repeat(50_000));
+        let start = std::time::Instant::now();
+        let parts = split_unquoted(&pathological, ',');
+        assert_eq!(parts.len(), 1);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "split_unquoted took {:?}",
+            start.elapsed()
         );
         Ok(())
     }

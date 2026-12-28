@@ -6,11 +6,13 @@ use crate::book_html::{book_anchor_id, sanitize_book_html, HtmlOptions, Internal
 use crate::book_markup::{normalize_whitespace, Document, Element};
 use crate::catalog::{home_catalog, BookDefinition, BookLicense};
 use crate::js;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::body::Bytes;
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use flate2::read::DeflateDecoder;
+use ou_http_kit::{GuardedClient, ProxyConfig, SsrfPolicy};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,6 +23,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
+use url::Url;
 
 pub const BOOK_PAYLOAD_VERSION: u32 = 1;
 pub const CONTENTS_SECTION_ID: &str = "contents";
@@ -33,6 +36,7 @@ pub struct EpubLimits {
     pub max_entry_bytes: usize,
     pub max_sections: usize,
     pub max_section_html_bytes: usize,
+    pub max_total_html_bytes: usize,
 }
 
 impl Default for EpubLimits {
@@ -43,6 +47,7 @@ impl Default for EpubLimits {
             max_entry_bytes: 4 * 1024 * 1024,
             max_sections: 400,
             max_section_html_bytes: 1024 * 1024,
+            max_total_html_bytes: 16 * 1024 * 1024,
         }
     }
 }
@@ -834,6 +839,7 @@ pub fn parse_epub(bytes: Vec<u8>, limits: EpubLimits) -> Result<ParsedEpub, Book
     }
 
     let mut sections = Vec::with_capacity(spine_items.len());
+    let mut total_html_bytes: usize = 0;
     for item in spine_items {
         let id = section_id_by_path
             .get(&item.path)
@@ -874,6 +880,13 @@ pub fn parse_epub(bytes: Vec<u8>, limits: EpubLimits) -> Result<ParsedEpub, Book
         );
         if html.len() > limits.max_section_html_bytes {
             return Err(epub_error(format!("Section {id} is too large.")));
+        }
+        total_html_bytes = total_html_bytes.saturating_add(html.len());
+        if total_html_bytes > limits.max_total_html_bytes {
+            return Err(epub_error(format!(
+                "The EPUB exceeds the {} byte total HTML limit.",
+                limits.max_total_html_bytes
+            )));
         }
         let label = label_by_section
             .get(&id)
@@ -988,34 +1001,35 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-fn map_book_net_err(err: reqwest::Error) -> BookError {
+fn map_book_err<E: std::fmt::Display>(err: E) -> BookError {
     BookError::Unavailable(err.to_string())
 }
 
-/// Builds the bounded HTTP EPUB fetcher used by [`BookStore::new_http`].
-pub fn http_epub_fetcher(max_bytes: usize) -> BookArchiveFetcher {
+/// Builds an SSRF-guarded, redirect-refusing, bounded HTTP EPUB fetcher using `policy`.
+fn http_epub_fetcher_with_policy(max_bytes: usize, policy: SsrfPolicy) -> BookArchiveFetcher {
     Arc::new(move |url: String| {
+        let policy = policy.clone();
         Box::pin(async move {
-            let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-                .timeout(Duration::from_secs(20))
-                .build()
-                .map_err(map_book_net_err)?;
+            let parsed = Url::parse(&url).map_err(map_book_err)?;
+            let client =
+                GuardedClient::new(policy, ProxyConfig::of_process(), Duration::from_secs(20))
+                    .map_err(map_book_err)?;
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::ACCEPT,
+                HeaderValue::from_static("application/epub+zip, application/octet-stream;q=0.9"),
+            );
+            headers.insert(
+                header::USER_AGENT,
+                HeaderValue::from_static("OneUptime-Home (+https://oneuptime.com/books)"),
+            );
             let mut resp = client
-                .get(&url)
-                .header(
-                    header::ACCEPT,
-                    "application/epub+zip, application/octet-stream;q=0.9",
-                )
-                .header(
-                    header::USER_AGENT,
-                    "OneUptime-Home (+https://oneuptime.com/books)",
-                )
-                .send()
+                .send(Method::GET, parsed, headers, Bytes::new())
                 .await
-                .map_err(map_book_net_err)?;
+                .map_err(map_book_err)?;
             if !resp.status().is_success() {
                 return Err(BookError::Unavailable(format!(
-                    "Fetching {url} returned HTTP {}",
+                    "Fetching book returned HTTP {}",
                     resp.status()
                 )));
             }
@@ -1034,7 +1048,7 @@ pub fn http_epub_fetcher(max_bytes: usize) -> BookArchiveFetcher {
                 .min(max_bytes)
                 .min(64 * 1024);
             let mut bytes = Vec::with_capacity(initial_cap);
-            while let Some(chunk) = resp.chunk().await.map_err(map_book_net_err)? {
+            while let Some(chunk) = resp.chunk().await.map_err(map_book_err)? {
                 if bytes.len().saturating_add(chunk.len()) > max_bytes {
                     return Err(BookError::Unavailable(
                         "The book exceeded the byte limit while downloading.".to_string(),
@@ -1047,13 +1061,25 @@ pub fn http_epub_fetcher(max_bytes: usize) -> BookArchiveFetcher {
     })
 }
 
+/// Builds the bounded, HTTPS-only, SSRF-guarded, redirect-refusing HTTP EPUB fetcher used by
+/// [`BookStore::new_http`].
+pub fn http_epub_fetcher(max_bytes: usize) -> BookArchiveFetcher {
+    let policy = SsrfPolicy {
+        allowed_protocols: vec!["https".to_string()],
+        ..SsrfPolicy::default()
+    };
+    http_epub_fetcher_with_policy(max_bytes, policy)
+}
+
 impl BookStoreInner {
     async fn fetch_and_store(&self, slug: &str, book: &BookDefinition) -> InflightResult {
         let fetched = (self.fetcher)(book.epub_url.clone()).await;
+        let book_owned = book.clone();
+        let limits = self.limits;
         let result: Result<LoadedBook, String> = match fetched {
-            Ok(bytes) => parse_epub(bytes, self.limits)
-                .map(|parsed| {
-                    let payload = build_book_payload(book, parsed);
+            Ok(bytes) => match tokio::task::spawn_blocking(move || {
+                parse_epub(bytes, limits).map(|parsed| {
+                    let payload = build_book_payload(&book_owned, parsed);
                     // Strings, numbers and lists of them always serialize.
                     let json = serde_json::to_string(&payload).unwrap_or_default();
                     let digest = Sha256::digest(json.as_bytes());
@@ -1065,7 +1091,13 @@ impl BookStoreInner {
                         loaded_at_ms: now_ms(),
                     }
                 })
-                .map_err(|err| err.to_string()),
+            })
+            .await
+            {
+                Ok(Ok(loaded)) => Ok(loaded),
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(err) => Err(format!("Book parsing task failed: {err}")),
+            },
             Err(err) => Err(err.to_string()),
         };
 
@@ -1808,6 +1840,12 @@ mod tests {
             .route(
                 "/big.epub",
                 axum::routing::get(|| async { (StatusCode::OK, vec![b'X'; 64]) }),
+            )
+            .route(
+                "/redirect.epub",
+                axum::routing::get(|| async {
+                    (StatusCode::FOUND, [(header::LOCATION, "/ok.epub")])
+                }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -1835,14 +1873,39 @@ mod tests {
             .await
         });
 
-        let fetcher = http_epub_fetcher(1024 * 1024);
+        let loopback_policy = SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1")
+                .into_iter()
+                .collect(),
+            ..SsrfPolicy::default()
+        };
+        let fetcher = http_epub_fetcher_with_policy(1024 * 1024, loopback_policy.clone());
         let downloaded = fetcher(format!("http://{addr}/ok.epub")).await?;
         assert!(!downloaded.is_empty());
         assert!(fetcher(format!("http://{addr}/missing.epub"))
             .await
             .is_err());
+        // Redirects are never followed even when loopback is allowlisted.
+        assert!(fetcher(format!("http://{addr}/redirect.epub"))
+            .await
+            .is_err());
 
-        let small_fetcher = http_epub_fetcher(16);
+        // Production http_epub_fetcher refuses non-HTTPS, loopback, and metadata targets.
+        let strict_fetcher = http_epub_fetcher(1024 * 1024);
+        assert!(strict_fetcher(format!("http://{addr}/ok.epub"))
+            .await
+            .is_err());
+        assert!(strict_fetcher(format!("https://{addr}/ok.epub"))
+            .await
+            .is_err());
+        assert!(
+            strict_fetcher("https://169.254.169.254/latest/meta-data".into())
+                .await
+                .is_err()
+        );
+
+        let small_fetcher = http_epub_fetcher_with_policy(16, loopback_policy);
         assert!(small_fetcher(format!("http://{addr}/big.epub"))
             .await
             .is_err());
@@ -1996,5 +2059,30 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         release_refresh.notify_waiters();
         Ok(())
+    }
+
+    #[test]
+    fn parse_epub_enforces_aggregate_total_html_byte_limit() {
+        let ch1 = format!("<html><body><p>{}</p></body></html>", "a".repeat(200));
+        let ch2 = format!("<html><body><p>{}</p></body></html>", "b".repeat(200));
+        let container = r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+        let opf = r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#;
+        let zip = build_test_zip(&[
+            ("mimetype", b"application/epub+zip", false),
+            ("META-INF/container.xml", container.as_bytes(), true),
+            ("OEBPS/content.opf", opf.as_bytes(), true),
+            ("OEBPS/c1.xhtml", ch1.as_bytes(), true),
+            ("OEBPS/c2.xhtml", ch2.as_bytes(), true),
+        ]);
+        let limits = EpubLimits {
+            max_section_html_bytes: 1024,
+            max_total_html_bytes: 300,
+            ..EpubLimits::default()
+        };
+        let err = parse_epub(zip, limits);
+        assert!(err.is_err());
+        if let Err(err) = err {
+            assert!(err.to_string().contains("total HTML limit"), "{err}");
+        }
     }
 }
