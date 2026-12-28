@@ -37,7 +37,15 @@ pub fn find_column(table: &PgTableDescriptor, name: &str) -> Option<&'static PgC
 
 /// Whether an update that sends the column empty leaves what it holds: a form shows a secret as an
 /// empty field.
-pub(crate) fn keeps_its_value_when_sent_empty(column: &PgColumnDescriptor) -> bool {
+pub(crate) fn keeps_its_value_when_sent_empty(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+) -> bool {
+    // A confirmed authenticator app clears its one-time setup URI to `""` on verification,
+    // and non-root updates to `twoFactorOtpUrl` are refused by `UserTotpAuthHooks`.
+    if table.table_name == "UserTotpAuth" && column.name == "twoFactorOtpUrl" {
+        return false;
+    }
     column.encrypted || column.hashed || column.secret || column.shown_once
 }
 

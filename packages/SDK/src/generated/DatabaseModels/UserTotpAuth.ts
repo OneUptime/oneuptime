@@ -99,7 +99,7 @@ export const UserTotpAuthDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    twoFactorOtpUrl: { type: "Very Long Text", sqlType: "text", tsType: "string", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    twoFactorOtpUrl: { type: "Very Long Text", sqlType: "text", tsType: "string", secret: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     twoFactorSecret: { type: "Very Long Text", sqlType: "text", tsType: "string", secret: true, access: { create: TABLE_CREATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     userId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },

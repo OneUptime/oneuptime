@@ -125,7 +125,7 @@ class User extends UserModel {
 
   @ColumnAccessControl({
     create: [Permission.Public],
-    read: [Permission.CurrentUser],
+    read: [],
 
     update: [Permission.CurrentUser],
   })

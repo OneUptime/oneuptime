@@ -369,6 +369,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: true,
         },
+        migration!(timestamp: 1_809_358_800_000, name: "EmptyVerifiedAuthenticatorSetupUrls"),
     ]
 }
 

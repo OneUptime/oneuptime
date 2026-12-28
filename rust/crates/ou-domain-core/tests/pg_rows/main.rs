@@ -621,12 +621,21 @@ async fn users_are_one_table_with_ou_auth() -> TestResult {
     // Its second steps: rows of their own, which ou-auth reads and spends.
     let mut user = store.get_user(USER).await?.ok_or("no user")?;
     let app = "0f000000-0000-4000-8000-000000000001";
-    user.totp_authenticators = vec![UserTotpAuthenticator {
-        id: app.to_string(),
-        name: "Phone".to_string(),
-        secret: "JBSWY3DPEHPK3PXP".to_string(),
-        is_verified: true,
-    }];
+    let pending_app = "0f000000-0000-4000-8000-000000000002";
+    user.totp_authenticators = vec![
+        UserTotpAuthenticator {
+            id: app.to_string(),
+            name: "Phone".to_string(),
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            is_verified: true,
+        },
+        UserTotpAuthenticator {
+            id: pending_app.to_string(),
+            name: "Pending".to_string(),
+            secret: "JBSWY3DPEHPK3PXQ".to_string(),
+            is_verified: false,
+        },
+    ];
     let code = hash_backup_code("abcde-fghij", USER, SECRET);
     user.backup_code_hashes = vec![code.clone(), "other-code".to_string()];
     user.backup_codes_generated_at_ms = Some(1_767_225_600_000);
@@ -646,15 +655,30 @@ async fn users_are_one_table_with_ou_auth() -> TestResult {
     user.enable_two_factor_auth = true;
     user.password_hash = Some("hash".to_string());
     store.upsert_user(user.clone()).await?;
-    let url: String = column(&pool, r#"SELECT "twoFactorOtpUrl" FROM "UserTotpAuth""#).await?;
-    assert_eq!(url, totp_otp_url("JBSWY3DPEHPK3PXP", "owner@acme.test"));
+    let verified_url: String = sqlx::query_scalar(
+        r#"SELECT "twoFactorOtpUrl" FROM "UserTotpAuth" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(app)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(verified_url, "");
+    let pending_url: String = sqlx::query_scalar(
+        r#"SELECT "twoFactorOtpUrl" FROM "UserTotpAuth" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(pending_app)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        pending_url,
+        totp_otp_url("JBSWY3DPEHPK3PXQ", "owner@acme.test")
+    );
     let row = sqlx::query(r#"SELECT "counter", "transports" FROM "UserWebAuthn""#)
         .fetch_one(&pool)
         .await?;
     assert_eq!(row.try_get::<String, _>("counter")?, "3");
     assert_eq!(row.try_get::<String, _>("transports")?, "[\"internal\"]");
     let apps = identity.list_totp_authenticators(USER).await?;
-    assert_eq!(apps.len(), 1);
+    assert_eq!(apps.len(), 2);
     let keys = identity.list_webauthn_credentials(USER).await?;
     assert_eq!(keys.len(), 1);
     assert!(identity.consume_backup_code(USER, &code).await?);

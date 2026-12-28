@@ -1394,3 +1394,79 @@ async fn a_private_users_sign_in_says_when_they_were_last_there() -> TestResult 
     }
     Ok(())
 }
+
+/// Confirming an authenticator app clears its stored `twoFactorOtpUrl` both when an existing
+/// unverified row is updated to `is_verified = true` and when a verified row is saved directly.
+#[tokio::test]
+async fn confirming_an_authenticator_clears_its_setup_url() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    node_writes_ada(&pool).await?;
+    let store = store(&pool);
+
+    let app_id = Uuid::new_v4().to_string();
+    let setup_url =
+        "otpauth://totp/OneUptime%3Aada%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=OneUptime"
+            .to_string();
+    store
+        .save_totp_authenticator(ou_auth::router::TotpAuthenticatorRecord {
+            id: app_id.clone(),
+            user_id: ADA.to_string(),
+            name: "Authenticator".to_string(),
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            otp_url: setup_url.clone(),
+            is_verified: false,
+        })
+        .await?;
+
+    let before: String = sqlx::query_scalar(
+        r#"SELECT "twoFactorOtpUrl" FROM "UserTotpAuth" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&app_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(before, setup_url);
+
+    // Updating the existing row to verified clears twoFactorOtpUrl even if caller left otp_url set.
+    store
+        .save_totp_authenticator(ou_auth::router::TotpAuthenticatorRecord {
+            id: app_id.clone(),
+            user_id: ADA.to_string(),
+            name: "Authenticator".to_string(),
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            otp_url: setup_url.clone(),
+            is_verified: true,
+        })
+        .await?;
+
+    let after: (bool, String) = sqlx::query_as(
+        r#"SELECT "isVerified", "twoFactorOtpUrl" FROM "UserTotpAuth" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&app_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(after, (true, String::new()));
+
+    // Inserting a verified row directly also stores an empty twoFactorOtpUrl.
+    let direct_id = Uuid::new_v4().to_string();
+    store
+        .save_totp_authenticator(ou_auth::router::TotpAuthenticatorRecord {
+            id: direct_id.clone(),
+            user_id: ADA.to_string(),
+            name: "Second App".to_string(),
+            secret: "JBSWY3DPEHPK3PXQ".to_string(),
+            otp_url: setup_url,
+            is_verified: true,
+        })
+        .await?;
+
+    let direct_url: String = sqlx::query_scalar(
+        r#"SELECT "twoFactorOtpUrl" FROM "UserTotpAuth" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&direct_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(direct_url, "");
+    Ok(())
+}

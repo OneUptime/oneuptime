@@ -759,7 +759,7 @@ impl PgService {
                 // "leave the existing secret unchanged" (Node's edit-form parity, #14405):
                 // drop the column instead of wiping the stored ciphertext or nulling its lookup hash.
                 if is_update
-                    && keeps_its_value_when_sent_empty(col)
+                    && keeps_its_value_when_sent_empty(table, col)
                     && raw_str_opt.as_deref().is_some_and(str::is_empty)
                 {
                     row.remove(col.name);

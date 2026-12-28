@@ -21,5 +21,6 @@ mod owner_filters;
 mod parts_of_parents;
 mod periods;
 mod server;
+mod sign_in_secrets;
 mod slo_tiers;
 mod valkey;

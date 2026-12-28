@@ -1068,6 +1068,11 @@ impl IdentityStore for PgIdentityStore {
                 "An authenticator's IDs must be UUIDs.".to_string(),
             ));
         };
+        let otp_url = if authenticator.is_verified {
+            ""
+        } else {
+            authenticator.otp_url.as_str()
+        };
         sqlx::query(
             r#"INSERT INTO "UserTotpAuth" ("_id", "userId", "name", "twoFactorSecret",
                "twoFactorOtpUrl", "isVerified", "version", "createdByActorType", "createdAt",
@@ -1075,13 +1080,14 @@ impl IdentityStore for PgIdentityStore {
                VALUES ($1, $2, $3, $4, $5, $6, 1, $7, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                "isVerified" = EXCLUDED."isVerified",
+               "twoFactorOtpUrl" = CASE WHEN EXCLUDED."isVerified" THEN '' ELSE "UserTotpAuth"."twoFactorOtpUrl" END,
                "version" = "UserTotpAuth"."version" + 1, "updatedAt" = now()"#,
         )
         .bind(id)
         .bind(user)
         .bind(&authenticator.name)
         .bind(&authenticator.secret)
-        .bind(&authenticator.otp_url)
+        .bind(otp_url)
         .bind(authenticator.is_verified)
         .bind(SYSTEM_ACTOR)
         .execute(&self.pool)

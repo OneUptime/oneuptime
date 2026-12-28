@@ -289,7 +289,7 @@ pub(crate) fn store_typed_values(
             continue;
         };
         unwrap_hashed_string_for_unhashed_column(column, value);
-        let nothing = if is_update && keeps_its_value_when_sent_empty(column) {
+        let nothing = if is_update && keeps_its_value_when_sent_empty(table, column) {
             Value::String(String::new())
         } else {
             Value::Null

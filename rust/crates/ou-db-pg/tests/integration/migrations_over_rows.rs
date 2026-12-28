@@ -217,3 +217,62 @@ async fn a_migration_that_a_row_does_not_fit_is_named() -> TestResult {
     }
     Ok(())
 }
+
+/// The `EmptyVerifiedAuthenticatorSetupUrls` migration clears `twoFactorOtpUrl` on rows that
+/// were already verified while leaving unverified rows' setup URIs untouched.
+#[tokio::test]
+async fn empty_verified_authenticator_setup_urls_migration_clears_only_verified_rows() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let user_id = Uuid::new_v4();
+    let verified_id = Uuid::new_v4();
+    let unverified_id = Uuid::new_v4();
+    let pending_url =
+        "otpauth://totp/OneUptime:pending%40example.com?secret=JBSWY3DPEHPK3PXQ&issuer=OneUptime";
+    sqlx::query(
+        r#"INSERT INTO public."User" ("_id", "version", "email", "slug")
+           VALUES ($1, 1, 'migr@example.com', 'migr-user')"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO public."UserTotpAuth"
+             ("_id", "version", "userId", "name", "twoFactorSecret", "twoFactorOtpUrl", "isVerified")
+           VALUES
+             ($1, 1, $3, 'Verified App', 'JBSWY3DPEHPK3PXP', 'otpauth://totp/OneUptime:migr?secret=JBSWY3DPEHPK3PXP', true),
+             ($2, 1, $3, 'Pending App', 'JBSWY3DPEHPK3PXQ', $4, false)"#,
+    )
+    .bind(verified_id)
+    .bind(unverified_id)
+    .bind(user_id)
+    .bind(pending_url)
+    .execute(&pool)
+    .await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|m| m.name == "EmptyVerifiedAuthenticatorSetupUrls")
+        .ok_or("EmptyVerifiedAuthenticatorSetupUrls migration missing")?;
+    sqlx::raw_sql(AssertSqlSafe(migration.sql))
+        .execute(&pool)
+        .await?;
+
+    let verified_url: String = sqlx::query_scalar(
+        r#"SELECT "twoFactorOtpUrl" FROM public."UserTotpAuth" WHERE "_id" = $1"#,
+    )
+    .bind(verified_id)
+    .fetch_one(&pool)
+    .await?;
+    let still_pending_url: String = sqlx::query_scalar(
+        r#"SELECT "twoFactorOtpUrl" FROM public."UserTotpAuth" WHERE "_id" = $1"#,
+    )
+    .bind(unverified_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(verified_url, "");
+    assert_eq!(still_pending_url, pending_url);
+    Ok(())
+}

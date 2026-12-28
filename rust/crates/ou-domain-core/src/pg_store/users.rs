@@ -457,6 +457,11 @@ impl PgCoreStore {
             .map_err(failed)?;
         for app in &record.totp_authenticators {
             let Some(id) = id_of(&app.id) else { continue };
+            let otp_url = if app.is_verified {
+                String::new()
+            } else {
+                totp_otp_url(&app.secret, &record.email.trim().to_ascii_lowercase())
+            };
             sqlx::query(
                 r#"INSERT INTO "UserTotpAuth" ("_id", "userId", "name", "twoFactorSecret",
                    "twoFactorOtpUrl", "isVerified", "version", "createdByActorType", "createdAt",
@@ -468,17 +473,15 @@ impl PgCoreStore {
                    "version" = "UserTotpAuth"."version" + 1, "updatedAt" = now()
                    WHERE "UserTotpAuth"."userId" = EXCLUDED."userId"
                    AND ("UserTotpAuth"."name", "UserTotpAuth"."twoFactorSecret",
-                   "UserTotpAuth"."isVerified") IS DISTINCT FROM
-                   (EXCLUDED."name", EXCLUDED."twoFactorSecret", EXCLUDED."isVerified")"#,
+                   "UserTotpAuth"."twoFactorOtpUrl", "UserTotpAuth"."isVerified") IS DISTINCT FROM
+                   (EXCLUDED."name", EXCLUDED."twoFactorSecret", EXCLUDED."twoFactorOtpUrl",
+                   EXCLUDED."isVerified")"#,
             )
             .bind(id)
             .bind(user)
             .bind(&app.name)
             .bind(&app.secret)
-            .bind(totp_otp_url(
-                &app.secret,
-                &record.email.trim().to_ascii_lowercase(),
-            ))
+            .bind(otp_url)
             .bind(app.is_verified)
             .bind(SYSTEM_ACTOR)
             .execute(&self.pool)
