@@ -36,13 +36,13 @@
                 <div class="absolute inset-0 bg-gradient-to-br from-blue-50/0 via-transparent to-emerald-50/0 group-hover/featured:from-blue-50/30 group-hover/featured:to-emerald-50/20 transition-all duration-500 pointer-events-none"></div>
                 <div class="relative z-10">
                   <div class="">
-                    <a href="{{ featured.blogUrl | safe }}" class="group no-underline">
+                    <a href="{{ featured.blogUrl }}" class="group no-underline">
                       <p class="inline-flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-blue-600 bg-blue-50 px-3 py-1.5 rounded-full ring-1 ring-blue-100 shadow-sm">
                         <span class="h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse"></span>
                         Featured
                       </p>
-                      <h2 class="mt-5 text-3xl md:text-4xl font-bold tracking-tight text-gray-900 group-hover:text-blue-600 transition-colors duration-200">{{ featured.title | safe }}</h2>
-                      <p class="mt-5 text-base md:text-lg leading-relaxed text-gray-600 line-clamp-5">{{ featured.description | safe }}</p>
+                      <h2 class="mt-5 text-3xl md:text-4xl font-bold tracking-tight text-gray-900 group-hover:text-blue-600 transition-colors duration-200">{{ featured.title }}</h2>
+                      <p class="mt-5 text-base md:text-lg leading-relaxed text-gray-600 line-clamp-5">{{ featured.description }}</p>
                       <div class="mt-6">
                         {{ include_partial("Blog/Partials/ContributorByline.html.j2", {"contributors": featured.contributors, "date": featured.formattedPostDate, "avatarSize": "h-9 w-9", "maxAvatars": 4, "textClass": "text-gray-600"}) | safe }}                      </div>
                       <div class="mt-6">
@@ -56,7 +56,7 @@
               <!-- Posts Grid -->
               <div id="blog-posts-grid" class="grid grid-cols-1 gap-10 sm:grid-cols-2 xl:grid-cols-3 items-stretch">
                 {% for i in range(0, (rest | length)) %}{% set post = rest[i] %}
-                  <div data-blog-card class="h-full" data-search="{{ ((((((post.title ~ " ") ~ post.description) ~ " ") ~ (post.tags | join(" ")))) | lower) | safe }}">
+                  <div data-blog-card class="h-full" data-search="{{ ((((((post.title ~ " ") ~ post.description) ~ " ") ~ (post.tags | join(" ")))) | lower) }}">
                     {{ include_partial("Blog/Partials/ListItem.html.j2", {"blogPost": post, "colorIndex": i}) | safe }}                  </div>
                 {% endfor %}
               </div>

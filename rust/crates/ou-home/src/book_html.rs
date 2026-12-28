@@ -10,6 +10,7 @@
 
 use crate::book_markup::{escape_html, tokenize, Attributes, Token};
 use crate::js;
+use std::collections::HashMap;
 
 /// A link to a section of the book, and to a fragment inside it as the book wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,9 +368,14 @@ struct OpenElement {
     output_name: Option<String>,
 }
 
+/// Maximum number of open elements tracked on the sanitizer stack (well above [`MAX_DEPTH`])
+/// so deeply nested unknown tags cannot cause quadratic scans or unbounded stack growth.
+const MAX_STACK_DEPTH: usize = 256;
+
 /// The document's text and allow-listed elements, as HTML safe to put on the page.
 pub fn sanitize_book_html(markup: &str, options: &HtmlOptions<'_>) -> String {
     let mut stack: Vec<OpenElement> = Vec::new();
+    let mut open_counts: HashMap<String, usize> = HashMap::new();
     let mut html = String::new();
     let mut output_depth = 0;
     // While set, tokens are skipped until the element's matching close tag.
@@ -407,7 +413,9 @@ pub fn sanitize_book_html(markup: &str, options: &HtmlOptions<'_>) -> String {
                     }
                     continue;
                 }
-                let allowed = allowed_attributes(&tag.name).is_some() && output_depth < MAX_DEPTH;
+                let allowed = allowed_attributes(&tag.name).is_some()
+                    && output_depth < MAX_DEPTH
+                    && stack.len() < MAX_STACK_DEPTH;
                 if tag.name == "br" || tag.name == "hr" {
                     if allowed {
                         let (_, attributes) = build_attributes(&tag.name, &attributes, options);
@@ -417,7 +425,8 @@ pub fn sanitize_book_html(markup: &str, options: &HtmlOptions<'_>) -> String {
                 }
                 if !allowed {
                     // Unknown or too deeply nested: the content stays, the element goes.
-                    if !self_closing && !void {
+                    if !self_closing && !void && stack.len() < MAX_STACK_DEPTH {
+                        *open_counts.entry(tag.name.clone()).or_default() += 1;
                         stack.push(OpenElement {
                             source_name: tag.name,
                             output_name: None,
@@ -430,6 +439,7 @@ pub fn sanitize_book_html(markup: &str, options: &HtmlOptions<'_>) -> String {
                 if self_closing {
                     html.push_str(&format!("</{output_name}>"));
                 } else {
+                    *open_counts.entry(tag.name.clone()).or_default() += 1;
                     stack.push(OpenElement {
                         source_name: tag.name,
                         output_name: Some(output_name),
@@ -439,10 +449,19 @@ pub fn sanitize_book_html(markup: &str, options: &HtmlOptions<'_>) -> String {
             }
             // A close tag closes everything opened since its matching open tag.
             Token::Close(tag) => {
+                if open_counts.get(&tag.name).copied().unwrap_or(0) == 0 {
+                    continue;
+                }
                 let Some(at) = stack.iter().rposition(|open| open.source_name == tag.name) else {
                     continue;
                 };
                 for open in stack.drain(at..).rev() {
+                    if let Some(count) = open_counts.get_mut(&open.source_name) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            open_counts.remove(&open.source_name);
+                        }
+                    }
                     if let Some(name) = open.output_name {
                         html.push_str(&format!("</{name}>"));
                         output_depth -= 1;
@@ -555,5 +574,25 @@ mod tests {
         }
         assert!(format!("{OPTIONS:?}").contains("s1"));
         Ok(())
+    }
+
+    #[test]
+    fn deeply_nested_unmatched_close_tags_sanitize_in_linear_time() {
+        let mut hostile = String::with_capacity(200_000);
+        for _ in 0..20_000 {
+            hostile.push_str("<x>");
+        }
+        hostile.push_str("<p>ok</p>");
+        for _ in 0..20_000 {
+            hostile.push_str("</y>");
+        }
+        let start = std::time::Instant::now();
+        let out = sanitize_book_html(&hostile, &OPTIONS);
+        assert!(out.contains("ok"));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "sanitize_book_html took {:?}",
+            start.elapsed()
+        );
     }
 }

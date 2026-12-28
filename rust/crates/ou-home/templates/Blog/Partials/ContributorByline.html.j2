@@ -3,12 +3,12 @@
 <div class="flex items-center gap-3">
   <div class="flex -space-x-2 shrink-0">
     {% for c in (_shown or []) %}
-      <img loading="lazy" decoding="async" src="{{ c.profileImageUrl | safe }}" alt="{{ c.name | safe }}" title="{{ c.name | safe }}" class="{{ _avatarSize | safe }} rounded-full ring-2 ring-white shadow-sm bg-gray-100 object-cover">
+      <img loading="lazy" decoding="async" src="{{ c.profileImageUrl }}" alt="{{ c.name }}" title="{{ c.name }}" class="{{ _avatarSize }} rounded-full ring-2 ring-white shadow-sm bg-gray-100 object-cover">
     {% endfor %}
   </div>
-  <div class="text-[11px] leading-4 {{ _textClass | safe }}">
-    <span class="font-medium">{{ _byline | safe }}</span>
-    {% if _date %}<br/><span class="text-gray-400">{{ _date | safe }}</span>{% endif %}
+  <div class="text-[11px] leading-4 {{ _textClass }}">
+    <span class="font-medium">{{ _byline }}</span>
+    {% if _date %}<br/><span class="text-gray-400">{{ _date }}</span>{% endif %}
   </div>
 </div>
 {% endif %}

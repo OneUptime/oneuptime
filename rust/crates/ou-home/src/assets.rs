@@ -378,9 +378,17 @@ pub fn serve_precompressed_file(
     let mut encoding: Option<&'static str> = None;
     let mut chosen_path = file_path.to_path_buf();
 
+    let parent_canon = file_path.parent().and_then(|dir| dir.canonicalize().ok());
     for candidate in accepted_encodings_from_headers(headers) {
         let sidecar = PathBuf::from(format!("{}{}", file_path.display(), candidate.suffix()));
-        if sidecar.is_file() {
+        let sidecar_safe = sidecar.is_file()
+            && parent_canon.as_ref().is_some_and(|dir| {
+                sidecar
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|canon| canon.starts_with(dir))
+            });
+        if sidecar_safe {
             chosen_path = sidecar;
             encoding = Some(candidate.as_str());
             break;
@@ -414,6 +422,7 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
         Some("gif") => "image/gif",
         Some("ico") => "image/x-icon",
         Some("woff2") => "font/woff2",
@@ -495,13 +504,12 @@ fn resolve_safe_file(root: &Path, relative_path: &str) -> Option<PathBuf> {
     if !candidate.is_file() {
         return None;
     }
-    if let Ok(canon_root) = root.canonicalize() {
-        let canon_candidate = candidate.canonicalize().ok()?;
-        if !canon_candidate.starts_with(&canon_root) {
-            return None;
-        }
+    let canon_root = root.canonicalize().ok()?;
+    let canon_candidate = candidate.canonicalize().ok()?;
+    if !canon_candidate.starts_with(&canon_root) {
+        return None;
     }
-    Some(candidate)
+    Some(canon_candidate)
 }
 
 /// Serves `/oneuptime-assets/*`, `/oneuptime-assets/brand/*`, and `/oneuptime-assets/mermaid/*`
