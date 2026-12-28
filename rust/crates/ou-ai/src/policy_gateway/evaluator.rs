@@ -171,8 +171,8 @@ pub fn match_any_policy_glob<S: AsRef<str>>(patterns: &[S], value: Option<&str>)
         .any(|pattern| match_policy_glob(pattern.as_ref(), value, true))
 }
 
-/// `normalizePolicyFilePath`: a repository path with `\` as `/`, no leading `./` or `/`, no
-/// doubled `/` - or why it is refused: a NUL, too long, empty, or climbing out with `..`.
+/// `normalizePolicyFilePath`: a repository path with `\` as `/`, no empty or `.` segments -
+/// or why it is refused: a NUL, too long, empty, or climbing out with `..`.
 pub fn normalize_policy_file_path(raw: &str) -> Result<String, String> {
     if raw.contains('\0') {
         return Err("File path contains an illegal null byte.".to_string());
@@ -182,25 +182,23 @@ pub fn normalize_policy_file_path(raw: &str) -> Result<String, String> {
             "File path exceeds the {MAX_GLOB_VALUE_LENGTH}-character limit."
         ));
     }
-    let mut normalized = raw.trim().replace('\\', "/");
-    while let Some(rest) = normalized.strip_prefix("./") {
-        normalized = rest.to_string();
+    let replaced = raw.trim().replace('\\', "/");
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in replaced.split('/') {
+        if segment == ".." {
+            return Err(format!(
+                "File path \"{raw}\" contains disallowed directory traversal."
+            ));
+        }
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        segments.push(segment);
     }
-    while let Some(rest) = normalized.strip_prefix('/') {
-        normalized = rest.to_string();
-    }
-    while normalized.contains("//") {
-        normalized = normalized.replace("//", "/");
-    }
-    if normalized.is_empty() {
+    if segments.is_empty() {
         return Err("File path cannot be empty.".to_string());
     }
-    if normalized.split('/').any(|segment| segment == "..") {
-        return Err(format!(
-            "File path \"{raw}\" contains disallowed directory traversal."
-        ));
-    }
-    Ok(normalized)
+    Ok(segments.join("/"))
 }
 
 /// `isNonEmptyStringArray`.
