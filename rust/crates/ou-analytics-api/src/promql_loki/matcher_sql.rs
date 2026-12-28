@@ -248,7 +248,7 @@ mod tests {
         );
         assert_eq!(
             asked("code", MatchOp::RegexNeq, "5..")?,
-            " AND NOT match(attributes['code'], '^(?:5..)$')"
+            r" AND NOT match(attributes['code'], '(?s)\A(?:5..)\z')"
         );
         assert_eq!(
             asked("instance", MatchOp::Neq, "a")?,
@@ -270,14 +270,14 @@ mod tests {
     fn a_label_several_attributes_may_make_keeps_the_points_that_join_them() -> TestResult {
         let of = |test: &str| {
             format!(
-                "((k, v) -> v != ''{test} AND match(k, '^(?:http[^a-zA-Z0-9]route)$'), \
+                "((k, v) -> v != ''{test} AND match(k, '(?s)\\A(?:http[^a-zA-Z0-9]route)\\z'), \
                  mapKeys(attributes), mapValues(attributes))"
             )
         };
         let several = format!("arrayCount{} > 1", of(""));
         let any = |test: &str| format!("arrayExists{}", of(test));
         let is_a = any(" AND v = '/a'");
-        let matches_a = any(" AND match(v, '^(?:/a|/b)$')");
+        let matches_a = any(r" AND match(v, '(?s)\A(?:/a|/b)\z')");
         for (op, value, expected) in [
             (
                 MatchOp::Eq,
@@ -318,10 +318,9 @@ mod tests {
     fn the_attributes_a_label_is_read_from_are_told_by_one_pattern() {
         assert_eq!(
             keys_of_labels(["http_route", "code", "job"].into_iter()),
-            "^(?:http[^a-zA-Z0-9]route|code|job|resource[.]service[.]name|\
-             resource[.]service[.]namespace)$"
+            r"(?s)\A(?:http[^a-zA-Z0-9]route|code|job|resource[.]service[.]name|resource[.]service[.]namespace)\z"
         );
         // No label: no attribute.
-        assert_eq!(keys_of_labels(std::iter::empty()), "^(?:)$");
+        assert_eq!(keys_of_labels(std::iter::empty()), r"(?s)\A(?:)\z");
     }
 }
