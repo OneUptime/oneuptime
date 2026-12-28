@@ -5753,7 +5753,6 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
- "ou-delivery-ledger",
  "ou-http-kit",
  "ou-jobs",
  "ou-markdown",

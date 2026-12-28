@@ -1667,7 +1667,6 @@ pub use ai_and_analytics::external_mcp_access;
 pub(crate) use ai_and_analytics::{
     ai_clickhouse_query_client, code_hosts_block_private_addresses, github_app, read_only_ai_tools,
 };
-pub(crate) use core_and_notifications::project_send_checks;
 pub use core_and_notifications::{read_docs_nav, DOCS_NAV_FILE};
 pub(crate) use runbook_and_jobs::{runbook_step_executor, runbook_store};
 pub(crate) use shared_wiring::{SharedWiring, WiringParts};

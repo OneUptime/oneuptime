@@ -1,5 +1,5 @@
 //! Comprehensive behavioral coverage for live PG/Valkey/HTTP workflow infrastructure:
-//! - `live_integration.rs` (Slack, Teams, Discord, Mattermost, Telegram, Email, SMS, Call, Webhook, PgWorkspaceAuthLoader, ProjectSendChecks)
+//! - `live_integration.rs` (Slack, Teams, Discord, Mattermost, Telegram, Email, PgWorkspaceAuthLoader)
 //! - `run_as.rs` (`assert_may_give`, `assert_may_act`, `resolve_for_run`, `record_run_as_given`, person & API key givers)
 //! - `approval_storage.rs` (`PgApprovalStorage` and `ValkeyApprovalStorage`)
 //! - `worker_executor.rs` (`WorkflowJobExecutor` payload parsing, `register_on`, timeout & schedule handlers)
@@ -36,7 +36,6 @@ use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::messaging_push::TelegramClient;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::fake_microsoft::FakeMicrosoft;
-use ou_notifications::voice_sms::CallAndSmsGatewayClient;
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::{
@@ -272,24 +271,6 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .await
         .is_err());
 
-    // SMS & Call: unconfigured -> err; gateway ok -> ok; gateway 500 -> err
-    assert!(bare
-        .execute_integration(
-            "send-sms",
-            &project_id,
-            &map_of(json!({ "to": "+15551234567", "message": "hi" })),
-        )
-        .await
-        .is_err());
-    assert!(bare
-        .execute_integration(
-            "make-call",
-            &project_id,
-            &map_of(json!({ "to": "+15551234567", "message": "hi" })),
-        )
-        .await
-        .is_err());
-
     let microsoft = FakeMicrosoft::start().await?;
     microsoft.answers(
         "/v1.0/teams/team-1/channels",
@@ -300,10 +281,6 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         }),
     );
     let gw_backend = LiveIntegrationBackend::new()
-        .with_gateway_client(Arc::new(CallAndSmsGatewayClient::new(
-            format!("{mock_url}/gw"),
-            "gw-secret",
-        )))
         .with_slack_client(Arc::new(SlackClient::new(&mock_url, false)))
         .with_teams_client(Arc::new(microsoft.client()))
         .with_teams_app(FakeMicrosoft::app())
@@ -311,7 +288,6 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .with_ssrf_policy(allow_loopback())
         .with_dns_lookup(Arc::new(LoopbackDns))
         .with_enforce_provider_hosts(false)
-        .with_webhook_retry_delays([Duration::from_millis(1), Duration::from_millis(1)])
         .with_workspace_auth_loader(Arc::new(StaticWorkspaceAuth(Some(WorkspaceAuthRecord {
             auth_token: "xoxb-test-token".to_string(),
             auth_token_expires_at: None,
@@ -323,24 +299,6 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
                 }
             })),
         }))));
-
-    let sms_ok = gw_backend
-        .execute_integration(
-            "send-sms",
-            &project_id,
-            &map_of(json!({ "to": "+15551234567", "message": "Alert!" })),
-        )
-        .await?;
-    assert_eq!(sms_ok.get("delivered"), Some(&json!(true)));
-
-    let call_ok = gw_backend
-        .execute_integration(
-            "make-call",
-            &project_id,
-            &map_of(json!({ "to": "+15551234567", "message": "Wake up!" })),
-        )
-        .await?;
-    assert_eq!(call_ok.get("delivered"), Some(&json!(true)));
 
     // Slack connected workspace channel + empty channel + webhook + missing target + strict host refusal
     let slack_ok = gw_backend
@@ -437,7 +395,7 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .await?;
     assert_eq!(teams_hook.get("delivered"), Some(&json!(true)));
 
-    // Discord, Telegram, and signed Webhook (ok + strict host checks + HTTP 500 error)
+    // Discord and Telegram (ok + strict host checks + HTTP 500 error)
     let disc_ok = gw_backend
         .execute_integration(
             "discord-send-message-to-channel",
@@ -464,39 +422,9 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .await?;
     assert_eq!(tg_ok.get("delivered"), Some(&json!(true)));
 
-    let wh_ok = gw_backend
-        .execute_integration(
-            "send-webhook",
-            &project_id,
-            &map_of(json!({
-                "url": format!("{mock_url}/wh"),
-                "secret": "wh-sec",
-                "event-type": "incident.created",
-                "payload": { "id": 1 }
-            })),
-        )
-        .await?;
-    assert_eq!(wh_ok.get("delivered"), Some(&json!(true)));
-
-    // Switch mock server to HTTP 500 -> verify SMS, Call, and Webhook error handling
+    // Switch mock server to HTTP 500 -> verify webhook error handling
     *mock_state.status.lock() = StatusCode::INTERNAL_SERVER_ERROR;
     *mock_state.body.lock() = r#"{"error":"upstream failed"}"#.to_string();
-    assert!(gw_backend
-        .execute_integration(
-            "send-sms",
-            &project_id,
-            &map_of(json!({ "to": "+15551234567", "message": "fail" })),
-        )
-        .await
-        .is_err());
-    assert!(gw_backend
-        .execute_integration(
-            "make-call",
-            &project_id,
-            &map_of(json!({ "to": "+15551234567", "message": "fail" })),
-        )
-        .await
-        .is_err());
     assert!(gw_backend
         .execute_integration(
             "discord-send-message-to-channel",

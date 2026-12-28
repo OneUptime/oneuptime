@@ -25,8 +25,6 @@ ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
-# The workflow components' texts and calls, counted for OneUptime Health > Delivery.
-ou-delivery-ledger.workspace = true
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-jobs.workspace = true
 ou-markdown.workspace = true

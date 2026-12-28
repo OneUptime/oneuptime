@@ -1,7 +1,7 @@
 //! Integration tests for `ou-workflow` Wave 2C features:
 //! - `WorkflowState::with_auth_resolver` authenticating real signed-in users via `AuthResolver`
-//! - `LiveIntegrationBackend` delivering Email, SMS, Call, Slack, Teams, Discord,
-//!   Telegram, and signed Outgoing Webhook steps with SSRF protection
+//! - `LiveIntegrationBackend` delivering Email, Slack, Teams, Discord, and
+//!   Telegram steps with SSRF protection
 //! - `WorkflowJobExecutor` executing queued `Workflow:Run` jobs end-to-end via
 //!   `ou_workers::WorkerRuntime` + PostgreSQL `PgWorkflowStore` + `PgRunQueue`
 
@@ -27,10 +27,7 @@ use ou_db_pg::{
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::messaging_push::TelegramClient;
-use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
-use ou_notifications::voice_sms::TwilioClient;
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_security::ClusterKeyAuthorization;
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
@@ -316,7 +313,6 @@ async fn live_integration_backend_delivers_all_channels_and_blocks_ssrf() -> Tes
 
     // 3. Real deliveries to local mock servers when explicitly allowlisted in SSRF policy
     let (hook_base, hook_log) = start_capture_server(r#"{"ok":true}"#).await?;
-    let (twilio_base, twilio_log) = start_capture_server(r#"{"sid":"SM12345"}"#).await?;
     let (tg_base, tg_log) =
         start_capture_server(r#"{"ok":true,"result":{"message_id":42}}"#).await?;
     let mail = Arc::new(RecordingMail::default());
@@ -327,17 +323,10 @@ async fn live_integration_backend_delivers_all_channels_and_blocks_ssrf() -> Tes
     };
     let backend = LiveIntegrationBackend::new()
         .with_mail_transport(Arc::clone(&mail) as Arc<dyn MailTransport>)
-        .with_twilio_client(Arc::new(TwilioClient::new(
-            "AC123",
-            "tok",
-            "+15550001111",
-            Some(twilio_base),
-        )))
         .with_telegram_client(Arc::new(TelegramClient::new(&tg_base)))
         .with_ssrf_policy(allow_loopback)
         .with_dns_lookup(Arc::new(FixedLoopbackDns))
-        .with_enforce_provider_hosts(false)
-        .with_webhook_retry_delays([Duration::from_millis(1), Duration::from_millis(1)]);
+        .with_enforce_provider_hosts(false);
 
     // Email
     let email_res = backend
@@ -354,27 +343,6 @@ async fn live_integration_backend_delivers_all_channels_and_blocks_ssrf() -> Tes
         .await?;
     assert_eq!(email_res["delivered"], true);
     assert_eq!(mail.sent.lock().len(), 1);
-
-    // SMS
-    let sms_res = backend
-        .execute_integration(
-            "send-sms",
-            "proj-1",
-            &json_map(json!({ "to": "+15559990000", "message": "DB CPU high" })),
-        )
-        .await?;
-    assert_eq!(sms_res["sid"], "SM12345");
-
-    // Voice Call
-    let call_res = backend
-        .execute_integration(
-            "make-call",
-            "proj-1",
-            &json_map(json!({ "to": "+15559990000", "message": "Checkout incident" })),
-        )
-        .await?;
-    assert_eq!(call_res["sid"], "SM12345");
-    assert_eq!(twilio_log.lock().len(), 2);
 
     // Slack webhook
     let slack_res = backend
@@ -411,22 +379,7 @@ async fn live_integration_backend_delivers_all_channels_and_blocks_ssrf() -> Tes
         )
         .await?;
     assert_eq!(discord_res["delivered"], true);
-
-    // Signed outgoing webhook
-    let wh_res = backend
-        .execute_integration(
-            "send-webhook",
-            "proj-1",
-            &json_map(json!({
-                "url": format!("{hook_base}/webhook"),
-                "secret": "whsec_test",
-                "event-type": "workflow.alert",
-                "payload": { "severity": "critical" }
-            })),
-        )
-        .await?;
-    assert_eq!(wh_res["delivered"], true);
-    assert_eq!(hook_log.lock().len(), 4);
+    assert_eq!(hook_log.lock().len(), 3);
 
     // Telegram
     let tg_res = backend
@@ -676,16 +629,16 @@ async fn live_integration_backend_enforces_13926_credential_loading_and_ssrf_pin
     assert_eq!(delivered["delivered"], true);
     assert_eq!(slack_log.lock().len(), 1);
 
-    // 3. Caller-supplied resolved_ips cannot bypass SSRF validation on send-webhook or chat webhooks.
+    // 3. Caller-supplied resolved_ips cannot bypass SSRF validation on chat webhooks.
     let ssrf_attempt = backend
         .execute_integration(
-            "send-webhook",
+            "discord-send-message-to-channel",
             &project_id.to_string(),
             &json_map(json!({
-                "url": "http://169.254.169.254/latest/meta-data/",
+                "webhook-url": "http://169.254.169.254/latest/meta-data/",
                 "resolved_ips": ["93.184.216.34"],
                 "resolvedIps": ["93.184.216.34"],
-                "payload": { "test": true }
+                "text": "should be blocked"
             })),
         )
         .await;
@@ -916,359 +869,5 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
             .await?;
     assert_eq!(db_label_name, "Contoso MSP");
 
-    Ok(())
-}
-
-/// A workflow's texts and calls are counted for OneUptime Health > Delivery as every SMS and
-/// call the server sends (#15398): on the server's account, for the workflow's project - sent,
-/// failed with Twilio's code, or failed with nothing to send through. Keys of this test's own
-/// in the Valkey every test shares, taken out after; nextest runs it in a process of its own.
-#[tokio::test]
-async fn a_workflow_s_texts_and_calls_are_counted_for_delivery() -> TestResult {
-    use ou_cache::{CacheBackend as _, ValkeyCacheBackend};
-    use ou_delivery_ledger::{
-        DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS,
-    };
-
-    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    let prefix = format!("ou-workflow-test:{}:", Uuid::new_v4());
-    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
-    ou_delivery_ledger::install(ledger.clone());
-
-    let (twilio_base, _) = start_capture_server(r#"{"sid":"SM12345"}"#).await?;
-    // A Twilio that refuses every message to the number.
-    let refusing = Router::new().fallback(|| async {
-        (
-            StatusCode::BAD_REQUEST,
-            [(header::CONTENT_TYPE, "application/json")],
-            r#"{"code":21610,"message":"Attempt to send to unsubscribed recipient"}"#,
-        )
-    });
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let refusing_base = format!("http://{}", listener.local_addr()?);
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, refusing).await;
-    });
-    let twilio_of = |base: String| {
-        LiveIntegrationBackend::new().with_twilio_client(Arc::new(TwilioClient::new(
-            "AC123",
-            "tok",
-            "+15550001111",
-            Some(base),
-        )))
-    };
-    let project_id = Uuid::new_v4().to_string();
-    let sms = json_map(json!({ "to": "+15559990000", "message": "DB CPU high" }));
-    let call = json_map(json!({ "to": "+15559990000", "message": "Checkout incident" }));
-
-    let sent = twilio_of(twilio_base.clone())
-        .execute_integration("send-sms", &project_id, &sms)
-        .await?;
-    assert_eq!(sent["sid"], "SM12345");
-    twilio_of(twilio_base)
-        .execute_integration("make-call", &project_id, &call)
-        .await?;
-    assert!(twilio_of(refusing_base)
-        .execute_integration("send-sms", &project_id, &sms)
-        .await
-        .is_err());
-    assert!(LiveIntegrationBackend::new()
-        .execute_integration("make-call", &project_id, &call)
-        .await
-        .is_err());
-
-    // Once the four are in, a moment in which another would have come: none is waited for.
-    for _ in 0..50 {
-        let read = ledger.read(Utc::now()).await?;
-        if read.hours.iter().map(|count| count.count).sum::<u64>() >= 4 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let read: LedgerRead = ledger.read(Utc::now()).await?;
-    let hour = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
-    for hour in [hour - HOUR_MS, hour] {
-        valkey.delete(&ledger.minutes_key(hour)).await?;
-        valkey.delete(&ledger.hours_key(hour)).await?;
-    }
-    for channel in [DeliveryChannel::Sms, DeliveryChannel::Call] {
-        for config in DeliveryConfig::ALL {
-            valkey
-                .delete(&ledger.failed_projects_key(channel, config))
-                .await?;
-        }
-    }
-    let mut counted: Vec<(String, u64)> = read
-        .hours
-        .iter()
-        .map(|count| (count.key.to_field(), count.count))
-        .collect();
-    counted.sort();
-    assert_eq!(
-        counted,
-        vec![
-            ("call|server|0|failed|".to_string(), 1),
-            ("call|server|0|sent|".to_string(), 1),
-            ("sms|server|0|failed|twilio:21610".to_string(), 1),
-            ("sms|server|0|sent|".to_string(), 1),
-        ]
-    );
-    Ok(())
-}
-
-/// A workflow's texts and calls are held to its project as every message the server sends for
-/// one (#15518): none for a project a master admin blocked, none while the project has SMS or
-/// calls off, none its balance cannot pay for where the server bills - each counted as not sent
-/// and failing the step with why - and one that went out paid from the balance: every segment of
-/// a text, a minute of a call.
-#[tokio::test]
-async fn a_workflow_s_texts_and_calls_are_held_to_its_project_and_paid_for() -> TestResult {
-    use ou_cache::{CacheBackend as _, ValkeyCacheBackend};
-    use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryLedger, HOUR_MS};
-
-    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
-        return Ok(());
-    };
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    let prefix = format!("ou-workflow-test:{}:", Uuid::new_v4());
-    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
-    ou_delivery_ledger::install(ledger.clone());
-
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
-    let checks = Arc::new(ProjectSendChecks::new(
-        pool.clone(),
-        Arc::new(PgEmailStore::new(service)),
-        true,
-        MessagingCostConfig {
-            sms_default_cents: 5,
-            call_default_cents_per_min: 7,
-            ..MessagingCostConfig::default()
-        },
-    ));
-    let (twilio_base, twilio_requests) = start_capture_server(r#"{"sid":"SM12345"}"#).await?;
-    let backend = LiveIntegrationBackend::new()
-        .with_twilio_client(Arc::new(TwilioClient::new(
-            "AC123",
-            "tok",
-            "+15550001111",
-            Some(twilio_base),
-        )))
-        .with_project_send_checks(checks);
-    let project = |blocked: bool, channels_on: bool, balance: i32| {
-        let pool = pool.clone();
-        async move {
-            let id = Uuid::new_v4().to_string();
-            sqlx::query(
-                r#"INSERT INTO "Project" ("_id", "name", "slug", "isBlocked",
-                       "enableSmsNotifications", "enableCallNotifications",
-                       "smsOrCallCurrentBalanceInUSDCents", "version")
-                   VALUES ($1::uuid, 'Acme', $1, $2, $3, $3, $4, 1)"#,
-            )
-            .bind(&id)
-            .bind(blocked)
-            .bind(channels_on)
-            .bind(balance)
-            .execute(&pool)
-            .await
-            .map(|_| id)
-        }
-    };
-    let balance_of = |id: String| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query_scalar::<_, i32>(
-                r#"SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "Project" WHERE "_id" = $1::uuid"#,
-            )
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-        }
-    };
-    let sms = json_map(json!({ "to": "+15559990000", "message": "a".repeat(161) }));
-    let call = json_map(json!({ "to": "+15559990000", "message": "Checkout incident" }));
-    let refusal = |result: Result<Value, ou_workflow::WorkflowError>| match result {
-        Ok(answer) => format!("sent: {answer}"),
-        Err(error) => error.to_string(),
-    };
-
-    let blocked = project(true, true, 100).await?;
-    let blocked_words = "This project has been blocked. Please contact your administrator.";
-    assert!(refusal(
-        backend
-            .execute_integration("send-sms", &blocked, &sms)
-            .await
-    )
-    .contains(&format!("SMS not sent: {blocked_words}")));
-    assert!(refusal(
-        backend
-            .execute_integration("make-call", &blocked, &call)
-            .await
-    )
-    .contains(&format!("Call not sent: {blocked_words}")));
-    let off = project(false, false, 100).await?;
-    assert!(
-        refusal(backend.execute_integration("send-sms", &off, &sms).await)
-            .contains("SMS not sent: SMS is off in this project. A Project Owner, ")
-    );
-    assert!(
-        refusal(backend.execute_integration("make-call", &off, &call).await)
-            .contains("Call not placed: Phone calls are off in this project. A Project Owner, ")
-    );
-    let empty = project(false, true, 0).await?;
-    assert!(
-        refusal(backend.execute_integration("send-sms", &empty, &sms).await)
-            .contains("SMS not sent: This project's balance is used up. A Project Owner ")
-    );
-    assert!(refusal(
-        backend
-            .execute_integration("make-call", &empty, &call)
-            .await
-    )
-    .contains("Call not placed: This project's balance is used up. A Project Owner "));
-    assert!(twilio_requests.lock().is_empty(), "nothing went out");
-    assert_eq!(balance_of(blocked).await?, 100);
-    assert_eq!(balance_of(off).await?, 100);
-
-    let paying = project(false, true, 100).await?;
-    let sent = backend
-        .execute_integration("send-sms", &paying, &sms)
-        .await?;
-    assert_eq!(sent["sid"], "SM12345");
-    // 161 characters: two segments, at 5 cents each.
-    assert_eq!(balance_of(paying.clone()).await?, 90);
-    backend
-        .execute_integration("make-call", &paying, &call)
-        .await?;
-    assert_eq!(balance_of(paying).await?, 83);
-    assert_eq!(twilio_requests.lock().len(), 2);
-
-    for _ in 0..50 {
-        let read = ledger.read(Utc::now()).await?;
-        if read.hours.iter().map(|count| count.count).sum::<u64>() >= 8 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let read = ledger.read(Utc::now()).await?;
-    let hour = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
-    for hour in [hour - HOUR_MS, hour] {
-        valkey.delete(&ledger.minutes_key(hour)).await?;
-        valkey.delete(&ledger.hours_key(hour)).await?;
-    }
-    for channel in [DeliveryChannel::Sms, DeliveryChannel::Call] {
-        for config in DeliveryConfig::ALL {
-            valkey
-                .delete(&ledger.failed_projects_key(channel, config))
-                .await?;
-        }
-    }
-    let mut counted: Vec<(String, u64)> = read
-        .hours
-        .iter()
-        .map(|count| (count.key.to_field(), count.count))
-        .collect();
-    counted.sort();
-    assert_eq!(
-        counted,
-        vec![
-            ("call|server|0|not_sent|".to_string(), 3),
-            ("call|server|0|sent|".to_string(), 1),
-            ("sms|server|0|not_sent|".to_string(), 3),
-            ("sms|server|0|sent|".to_string(), 1),
-        ]
-    );
-    Ok(())
-}
-
-/// Regression (#15935): a billed workflow SMS or call whose configured cost is `0` cents is held
-/// back as Low Balance when the project's balance is `0`, and goes out when balance is positive.
-#[tokio::test]
-async fn a_billed_workflow_sms_or_call_with_zero_cost_is_held_back_on_zero_balance() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
-    let checks = Arc::new(ProjectSendChecks::new(
-        pool.clone(),
-        Arc::new(PgEmailStore::new(service)),
-        true,
-        MessagingCostConfig::default(),
-    ));
-    let (twilio_base, twilio_requests) = start_capture_server(r#"{"sid":"SM99999"}"#).await?;
-    let backend = LiveIntegrationBackend::new()
-        .with_twilio_client(Arc::new(TwilioClient::new(
-            "AC123",
-            "tok",
-            "+15550001111",
-            Some(twilio_base),
-        )))
-        .with_project_send_checks(checks);
-
-    let project_id = Uuid::new_v4().to_string();
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "name", "slug", "isBlocked",
-               "enableSmsNotifications", "enableCallNotifications",
-               "smsOrCallCurrentBalanceInUSDCents", "version")
-           VALUES ($1::uuid, 'Acme', $1, FALSE, TRUE, TRUE, 0, 1)"#,
-    )
-    .bind(&project_id)
-    .execute(&pool)
-    .await?;
-
-    let sms = json_map(json!({ "to": "+15559990000", "message": "Checkout incident" }));
-    let call = json_map(json!({ "to": "+15559990000", "message": "Checkout incident" }));
-
-    let sms_err = backend
-        .execute_integration("send-sms", &project_id, &sms)
-        .await
-        .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default();
-    assert!(
-        sms_err.contains("SMS not sent: This project's balance is used up. A Project Owner "),
-        "{sms_err}"
-    );
-    let call_err = backend
-        .execute_integration("make-call", &project_id, &call)
-        .await
-        .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default();
-    assert!(
-        call_err.contains("Call not placed: This project's balance is used up. A Project Owner "),
-        "{call_err}"
-    );
-    assert!(twilio_requests.lock().is_empty());
-
-    // Once the balance is positive, zero-cost workflow messages go out and keep balance unchanged.
-    sqlx::query(
-        r#"UPDATE "Project" SET "smsOrCallCurrentBalanceInUSDCents" = 1 WHERE "_id" = $1::uuid"#,
-    )
-    .bind(&project_id)
-    .execute(&pool)
-    .await?;
-    let sent = backend
-        .execute_integration("send-sms", &project_id, &sms)
-        .await?;
-    assert_eq!(sent["sid"], "SM99999");
-    let called = backend
-        .execute_integration("make-call", &project_id, &call)
-        .await?;
-    assert_eq!(called["sid"], "SM99999");
-    assert_eq!(twilio_requests.lock().len(), 2);
     Ok(())
 }

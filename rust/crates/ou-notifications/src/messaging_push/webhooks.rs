@@ -605,6 +605,7 @@ pub(super) fn read_retry_after(headers: &HeaderMap) -> Option<Duration> {
 /// outside of tests). A request that never reached the receiver (its connection was refused)
 /// is tried again after `retry_delays`; a timeout, a reset or a hang-up may come after the
 /// receiver took the event, and is never tried again (#12947).
+#[cfg(any(test, feature = "testkit"))]
 #[allow(clippy::too_many_arguments)]
 pub async fn send_signed_webhook(
     policy: &SsrfPolicy,
@@ -629,7 +630,7 @@ pub async fn send_signed_webhook(
     .map(|checked| checked.delivery)
 }
 
-/// [`send_signed_webhook`] to a custom channel, as Node's `SignedWebhookPost` sends to one: it
+/// Sends a signed webhook to a custom channel, as Node's `SignedWebhookPost` sends to one: it
 /// is the installation's own service, and a page twice is better than none. So whatever kept it
 /// from answering, and an answer of `408`, is tried again too, and never sooner than
 /// `retry_delays` ([`OWN_SERVICE_RETRY_DELAYS`] outside of tests).
@@ -745,7 +746,7 @@ pub(crate) async fn read_bounded_body(mut resp: Response, limit: usize) -> Strin
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// [`send_signed_webhook`], the receiver's certificate checked as `check` says, and why it was
+/// Sends a signed webhook, the receiver's certificate checked as `check` says, and why it was
 /// refused when it was: a refused certificate is never tried again.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_signed_webhook_checked(
