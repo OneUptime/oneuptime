@@ -1021,4 +1021,79 @@ mod tests {
         assert!(is_view_lineage_due(Some(now - Duration::hours(2)), now));
         Ok(())
     }
+
+    #[test]
+    fn reads_inferred_columns_column_mappings_spend_and_partial_complete_from_probe(
+    ) -> Result<(), &'static str> {
+        let now = DateTime::from_timestamp(1_767_225_600, 0).unwrap_or_default();
+        let snapshot = read_table_health_snapshot(
+            &json!({
+                "engine": "snowflake",
+                "collectedAt": now.to_rfc3339(),
+                "isComplete": false,
+                "isViewLineageComplete": true,
+                "tables": [
+                    {
+                        "schema": "PUBLIC",
+                        "name": "ORDERS",
+                        "kind": "Table",
+                        "columnsAreInferred": true,
+                        "columns": [{ "name": "AMOUNT", "dataType": "NUMBER(10,2)", "isNullable": true, "position": 1 }]
+                    }
+                ],
+                "lineage": [
+                    {
+                        "source": "Query History",
+                        "upstreamSchema": "RAW",
+                        "upstreamTable": "EVENTS",
+                        "downstreamSchema": "PUBLIC",
+                        "downstreamTable": "ORDERS",
+                        "secondsSinceSeen": 120,
+                        "seenBy": "ETL_USER",
+                        "columnMappings": [{ "upstreamColumn": "evt_amount", "downstreamColumn": "AMOUNT" }]
+                    }
+                ],
+                "spend": [
+                    {
+                        "jobKey": "job-1",
+                        "name": "Daily Orders",
+                        "user": "DBT_BOT",
+                        "warehouse": "TRANSFORM_WH",
+                        "team": "data-eng",
+                        "runs": 4,
+                        "failedRuns": 1,
+                        "credits": 2.5,
+                        "bytesBilled": null,
+                        "writtenTables": [{ "schema": "PUBLIC", "table": "ORDERS" }],
+                        "secondsSinceLastRun": 300
+                    }
+                ]
+            }),
+            now,
+        )
+        .ok_or("probe snapshot should parse")?;
+
+        assert!(!snapshot.is_complete);
+        assert!(snapshot.tables[0].columns_are_inferred);
+        assert_eq!(
+            snapshot.tables[0]
+                .columns
+                .as_ref()
+                .and_then(|c| c.first())
+                .map(|c| c.data_type.as_str()),
+            Some("number(10,2)")
+        );
+        let edges = snapshot.lineage.ok_or("missing lineage")?;
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].column_mappings.len(), 1);
+        assert_eq!(edges[0].column_mappings[0].upstream_column, "evt_amount");
+        assert_eq!(edges[0].column_mappings[0].downstream_column, "AMOUNT");
+        let spend = snapshot.spend.ok_or("missing spend")?;
+        assert_eq!(spend.len(), 1);
+        assert_eq!(spend[0].job_key, "job-1");
+        assert_eq!(spend[0].credits, Some(2.5));
+        assert_eq!(spend[0].written_tables.len(), 1);
+        assert_eq!(spend[0].written_tables[0].table, "ORDERS");
+        Ok(())
+    }
 }

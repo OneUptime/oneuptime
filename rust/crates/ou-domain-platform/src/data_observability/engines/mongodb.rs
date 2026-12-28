@@ -15,9 +15,9 @@ use crate::data_observability::check_rules::contains_forbidden_mongo_key;
 use crate::data_observability::collection::ApprovedHosts;
 use crate::data_observability::engines::http::EngineError;
 use crate::data_observability::engines::{
-    read_count_json, read_lineage_row, read_text_json, CatalogRead, CatalogSession, LineageRead,
-    RawColumn, RawTable, APPLICATION_NAME, CONNECT_TIMEOUT, MAX_COLUMN_NAME_LENGTH,
-    MAX_COLUMN_TYPE_LENGTH, MAX_IDENTIFIER_LENGTH, STATEMENT_TIMEOUT,
+    read_lineage_row, read_text_json, CatalogRead, CatalogSession, LineageRead, RawColumn,
+    RawTable, APPLICATION_NAME, CONNECT_TIMEOUT, MAX_COLUMN_NAME_LENGTH, MAX_IDENTIFIER_LENGTH,
+    STATEMENT_TIMEOUT,
 };
 use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::lineage::VIEW_DEFINITION_SOURCE;
@@ -31,12 +31,16 @@ use futures::TryStreamExt;
 use mongodb::bson::{self, doc, Bson, Document};
 use mongodb::options::{ClientOptions, ReadPreference, SelectionCriteria, ServerAddress};
 use mongodb::{Client as MongoClient, Collection, Database};
+use ou_data_source_reader::warehouse::{
+    read_mongo_collection_stats as shared_mongo_collection_stats,
+    read_mongo_field_type as shared_mongo_field_type,
+};
 use ou_database_agent::check_types::MAX_SEGMENTS_PER_CHECK;
 use ou_database_agent::rows::{Cell, Row};
 use ou_mongodb_relay::{describe_mongo_error, read_connection_string, MongoRelay};
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 const DEFAULT_PORT: u16 = 27017;
@@ -44,8 +48,6 @@ const MONGO_FIELD_SAMPLE_SIZE: i64 = 100;
 const MONGO_COLLECTION_CONCURRENCY: usize = 4;
 
 const SYSTEM_DATABASES: [&str; 3] = ["admin", "local", "config"];
-const MONGO_NUMBER_TYPES: [&str; 6] = ["int", "long", "double", "decimal", "integer", "number"];
-const MONGO_ABSENT_TYPES: [&str; 3] = ["null", "missing", "undefined"];
 
 /// One host parsed from a MongoDB URI (`MongoUriHost`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,24 +186,7 @@ pub fn read_mongo_check_statement(sql: &str) -> Result<MongoCheckStatement, Engi
 
 /// Collapses BSON/JSON Schema types into a sorted column type string (`readMongoFieldType`).
 pub fn read_mongo_field_type(types: &[String]) -> String {
-    let mut names = BTreeSet::new();
-    for raw in types {
-        let lower = raw.trim().to_lowercase();
-        if !lower.is_empty() && !MONGO_ABSENT_TYPES.contains(&lower.as_str()) {
-            let mapped = if MONGO_NUMBER_TYPES.contains(&lower.as_str()) {
-                "number".to_string()
-            } else {
-                lower
-            };
-            names.insert(mapped);
-        }
-    }
-    let joined = if names.is_empty() {
-        "null".to_string()
-    } else {
-        names.into_iter().collect::<Vec<_>>().join("|")
-    };
-    clamp_utf16(&joined, MAX_COLUMN_TYPE_LENGTH).into_owned()
+    shared_mongo_field_type(types)
 }
 
 /// Extracts fields declared by a collection validator's `$jsonSchema` (`readMongoSchemaFields`).
@@ -342,33 +327,7 @@ pub fn build_mongo_sample_pipeline() -> Vec<Document> {
 
 /// Sums `$collStats` documents across shards (`readMongoCollectionStats`).
 pub fn read_mongo_collection_stats(docs: &[Value]) -> (Option<u64>, Option<u64>, Option<u64>) {
-    let add = |total: Option<u64>, val: Option<u64>| match val {
-        None => total,
-        Some(v) => Some(total.unwrap_or(0).saturating_add(v)),
-    };
-    let mut rows = None;
-    let mut size = None;
-    let mut writes = None;
-    for doc in docs {
-        let storage = doc.get("storageStats");
-        let storage_size = read_count_json(storage.and_then(|s| s.get("storageSize")));
-        rows = add(rows, read_count_json(storage.and_then(|s| s.get("count"))));
-        let doc_size = read_count_json(storage.and_then(|s| s.get("totalSize"))).or_else(|| {
-            storage_size.map(|ss| {
-                ss.saturating_add(
-                    read_count_json(storage.and_then(|s| s.get("totalIndexSize"))).unwrap_or(0),
-                )
-            })
-        });
-        size = add(size, doc_size);
-        let write_ops = read_count_json(
-            doc.get("latencyStats")
-                .and_then(|l| l.get("writes"))
-                .and_then(|w| w.get("ops")),
-        );
-        writes = add(writes, write_ops);
-    }
-    (rows, size, writes)
+    shared_mongo_collection_stats(docs)
 }
 
 /// Converts a BSON value to [`ou_database_agent::rows::Cell`] (`readMongoCell`).
@@ -894,6 +853,9 @@ impl CatalogSession for MongoCatalog {
         let mut columns_unknown = HashSet::new();
         let now = Utc::now();
         let mut is_complete = true;
+        let mut attempted_databases = 0usize;
+        let mut listed_databases = 0usize;
+        let mut last_list_error: Option<String> = None;
         self.view_edges.clear();
 
         let databases = self.databases.clone();
@@ -905,14 +867,18 @@ impl CatalogSession for MongoCatalog {
                 is_complete = false;
                 break;
             }
+            attempted_databases += 1;
             let database = self.client.database(&db_name);
             let infos = match Self::list_collections(&database).await {
-                Ok(list) => list
-                    .into_iter()
-                    .filter(|info| !is_excluded(&db_name, &info.name, &excluded))
-                    .collect::<Vec<_>>(),
+                Ok(list) => {
+                    listed_databases += 1;
+                    list.into_iter()
+                        .filter(|info| !is_excluded(&db_name, &info.name, &excluded))
+                        .collect::<Vec<_>>()
+                }
                 Err(err) => {
                     is_complete = false;
+                    last_list_error = Some(err.message.clone());
                     warnings.push(format!(
                         "The collections of {db_name} were left out: {}",
                         clamp_utf16(&err.message, 200)
@@ -972,6 +938,14 @@ impl CatalogSession for MongoCatalog {
             }
         }
 
+        if attempted_databases > 0 && listed_databases == 0 {
+            let reason =
+                last_list_error.unwrap_or_else(|| "no database could be listed".to_string());
+            return Err(EngineError::plain(format!(
+                "Could not list collections of any database: {reason}"
+            )));
+        }
+
         self.is_complete = is_complete;
         Ok(CatalogRead {
             tables,
@@ -979,6 +953,7 @@ impl CatalogSession for MongoCatalog {
             warnings,
             seconds_since_stats_reset: None,
             columns_unknown,
+            is_table_list_partial: !is_complete,
             ..CatalogRead::default()
         })
     }
@@ -1589,10 +1564,16 @@ mod tests {
                                         "cursor": {
                                             "id": 0_i64,
                                             "ns": format!("{db_name}.{coll}"),
-                                            "firstBatch": [{
-                                                "storageStats": { "count": 25_i64, "totalSize": 4096_i64 },
-                                                "latencyStats": { "writes": { "ops": 7_i64 } }
-                                            }]
+                                            "firstBatch": [
+                                                {
+                                                    "storageStats": { "count": 10_i64, "size": 99999_i64, "totalSize": 1024_i64 },
+                                                    "latencyStats": { "writes": { "ops": 3_i64 } }
+                                                },
+                                                {
+                                                    "storageStats": { "count": 15_i64, "size": 88888_i64, "totalSize": 3072_i64 },
+                                                    "latencyStats": { "writes": { "ops": 4_i64 } }
+                                                }
+                                            ]
                                         },
                                         "ok": 1.0
                                     }
@@ -1758,6 +1739,10 @@ mod tests {
                     .columns_unknown
                     .contains(&data_table_key("shop", "active_orders")));
                 assert!(r.warnings.iter().any(|w| w.contains("broken_db")));
+                assert!(
+                    r.is_table_list_partial,
+                    "broken_db failure must mark the table list partial"
+                );
             }
             let lin = cat.read_lineage(&opts).await;
             assert!(lin.is_ok());
@@ -1821,6 +1806,19 @@ mod tests {
             if let Ok(r) = read {
                 assert_eq!(r.tables.len(), 1);
             }
+            Box::new(cat).close().await;
+        }
+
+        // 3. When the only database cannot be listed, fail the collection rather than reporting 0 tables.
+        let url_broken = format!("mongodb://127.0.0.1:{port}/broken_db");
+        let opened_broken = MongoCatalog::open(&url_broken, &approved).await;
+        assert!(opened_broken.is_ok());
+        if let Ok(mut cat) = opened_broken {
+            let err = cat.read(&TableHealthCollectOptions::new()).await;
+            assert!(
+                err.is_err(),
+                "expected collection failure when no database could be listed"
+            );
             Box::new(cat).close().await;
         }
 

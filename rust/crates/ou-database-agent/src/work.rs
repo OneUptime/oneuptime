@@ -488,6 +488,9 @@ pub struct DatabaseAgentTable {
     pub seconds_since_read: Option<u64>,
     /// Its columns; `None` when the column list was cut before them.
     pub columns: Option<Vec<DatabaseAgentColumn>>,
+    /// Whether `columns` were inferred from sampled documents rather than a declared schema.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns_are_inferred: Option<bool>,
     /// Whether `seconds_since_change` came from its freshness column.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_change_time_from_data: Option<bool>,

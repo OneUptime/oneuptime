@@ -17,7 +17,15 @@ use ou_data_source_reader::http::{
     busy_of_exchange, classify_snowflake_answer, read_error_code, DataCheckRestarts,
     DataSourceHttpRetry, EngineError,
 };
-use ou_data_source_reader::snowflake::SnowflakeConnection;
+use ou_data_source_reader::snowflake::{
+    build_snowflake_column_lineage_query, build_snowflake_query_lineage_query,
+    build_snowflake_spend_query, read_snowflake_column_type, read_snowflake_object_name,
+    read_snowflake_object_parts, read_snowflake_table_kind, snowflake_identifier,
+    snowflake_view_lineage_query, snowflake_written_tables_query, SnowflakeConnection,
+    SNOWFLAKE_ACCOUNT_USAGE_LATENCY_IN_SECONDS,
+};
+use ou_data_source_reader::spend::{read_spend_row, WrittenTableRef};
+use ou_data_source_reader::warehouse::ColumnMappingWire;
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::SsrfPolicy;
 use ou_security_connectors::transport::{HttpBody, HttpRequest};
@@ -34,7 +42,6 @@ const POLL_WAIT: Duration = Duration::from_millis(500);
 const MAX_PARTITIONS: usize = 50;
 const TOKEN_LIFETIME_SECS: i64 = 59 * 60;
 const MAX_COLUMN_NAME_LEN: usize = 240;
-const MAX_COLUMN_TYPE_LEN: usize = 120;
 
 fn get_token_account(account: &str) -> String {
     account
@@ -100,10 +107,6 @@ pub(super) fn build_snowflake_token(
     ))
 }
 
-fn snowflake_identifier(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
 fn read_snowflake_rows(
     body: &Map<String, Value>,
     fallback_metadata: Option<&Value>,
@@ -139,37 +142,6 @@ fn read_snowflake_rows(
         rows.push(row);
     }
     rows
-}
-
-fn read_snowflake_table_kind(row: &Map<String, Value>) -> Option<&'static str> {
-    let kind = stringify_json(row.get("kind"), 40).to_ascii_uppercase();
-    if kind.contains("TEMPORARY") {
-        return None;
-    }
-    if kind.contains("EXTERNAL") {
-        return Some(asset_kind::FOREIGN_TABLE);
-    }
-    Some(asset_kind::TABLE)
-}
-
-fn read_snowflake_column_type(data_type: Option<&Value>) -> (String, bool) {
-    let raw = match data_type {
-        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
-        Some(v @ Value::Object(_)) => Some(v.clone()),
-        _ => None,
-    };
-    if let Some(obj) = raw.as_ref().and_then(Value::as_object) {
-        let ty = obj
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("text")
-            .trim()
-            .to_ascii_lowercase();
-        let nullable = obj.get("nullable") != Some(&Value::Bool(false));
-        return (utf16_prefix(&ty, MAX_COLUMN_TYPE_LEN).to_string(), nullable);
-    }
-    let fallback = stringify_json(data_type, MAX_COLUMN_TYPE_LEN).to_ascii_lowercase();
-    (fallback, true)
 }
 
 struct SnowflakeApiClient {
@@ -513,6 +485,7 @@ async fn collect_snowflake_at(
             read_count: None,
             seconds_since_read: None,
             columns: None,
+            columns_are_inferred: None,
             is_change_time_from_data: None,
             columns_not_read: None,
             entity_set_name: None,
@@ -560,6 +533,7 @@ async fn collect_snowflake_at(
                     read_count: None,
                     seconds_since_read: None,
                     columns: None,
+                    columns_are_inferred: None,
                     is_change_time_from_data: None,
                     columns_not_read: None,
                     entity_set_name: None,
@@ -631,50 +605,17 @@ async fn collect_snowflake_at(
         }
     }
 
-    let lineage = if work.query_history_lookback_in_seconds > 0 {
-        let sql = format!(
-            "SELECT REFERENCED_DATABASE AS upstream_database, REFERENCED_SCHEMA AS upstream_schema,
-               REFERENCED_OBJECT_NAME AS upstream_table, REFERENCING_SCHEMA AS downstream_schema,
-               REFERENCING_OBJECT_NAME AS downstream_table
-             FROM SNOWFLAKE.ACCOUNT_USAGE.OBJECT_DEPENDENCIES
-             WHERE UPPER(REFERENCING_DATABASE) = UPPER(?)
-               AND REFERENCING_OBJECT_DOMAIN IN ('VIEW', 'MATERIALIZED VIEW')
-             LIMIT {MAX_LINEAGE_EDGES_PER_COLLECTION}"
-        );
-        match api
-            .query(
-                &sql,
-                std::slice::from_ref(&database),
-                "reading view lineage",
-            )
-            .await
-        {
-            Ok(rows) => {
-                let is_complete = rows.len() < MAX_LINEAGE_EDGES_PER_COLLECTION;
-                let normalized: Vec<Row> = rows
-                    .into_iter()
-                    .map(|mut m| {
-                        if stringify_json(m.get("upstream_database"), MAX_IDENTIFIER_LENGTH)
-                            .eq_ignore_ascii_case(&database)
-                        {
-                            m.insert(
-                                "upstream_database".to_string(),
-                                Value::String(String::new()),
-                            );
-                        }
-                        json_map_to_row(&m)
-                    })
-                    .collect();
-                Some(LineageRead {
-                    edges: read_lineage_rows(&normalized, VIEW_DEFINITION_SOURCE),
-                    is_view_lineage_complete: is_complete,
-                    warnings: Vec::new(),
-                })
-            }
-            Err(_) => Some(LineageRead::empty()),
-        }
+    tables.sort_by_key(|a| data_table_key(&a.schema, &a.name));
+    tables.truncate(work.max_tables);
+
+    let (lineage, spend) = if work.query_history_lookback_in_seconds > 0 {
+        let lineage =
+            read_snowflake_lineage(&mut api, &database, work.query_history_lookback_in_seconds)
+                .await;
+        let spend = read_snowflake_spend(&mut api, &database).await;
+        (Some(lineage), Some(spend))
     } else {
-        None
+        (None, None)
     };
 
     let restarts = if poll_wait.is_zero() {
@@ -698,12 +639,240 @@ async fn collect_snowflake_at(
         collected_at,
         catalog,
         lineage,
+        spend,
+        columns_unknown: HashSet::new(),
+        is_table_list_partial: false,
         check_results,
         freshness_ages: &freshness_ages,
         extra_warnings,
         work,
         secrets,
     }))
+}
+
+async fn read_snowflake_lineage(
+    api: &mut SnowflakeApiClient,
+    database: &str,
+    lookback: u64,
+) -> LineageRead {
+    let window = lookback.max(SNOWFLAKE_ACCOUNT_USAGE_LATENCY_IN_SECONDS);
+    let mut warnings = Vec::new();
+    let mut edges = Vec::new();
+    let mut is_view_lineage_complete = false;
+    let db_bindings = vec![database.to_string()];
+
+    match api
+        .query(
+            &snowflake_view_lineage_query(MAX_LINEAGE_EDGES_PER_COLLECTION),
+            &db_bindings,
+            "reading view lineage (OBJECT_DEPENDENCIES)",
+        )
+        .await
+    {
+        Ok(rows) => {
+            let row_count = rows.len();
+            let normalized: Vec<Row> = rows
+                .into_iter()
+                .map(|mut m| {
+                    if stringify_json(m.get("upstream_database"), MAX_IDENTIFIER_LENGTH)
+                        .eq_ignore_ascii_case(database)
+                    {
+                        m.insert(
+                            "upstream_database".to_string(),
+                            Value::String(String::new()),
+                        );
+                    }
+                    json_map_to_row(&m)
+                })
+                .collect();
+            edges.extend(read_lineage_rows(&normalized, VIEW_DEFINITION_SOURCE));
+            is_view_lineage_complete = row_count < MAX_LINEAGE_EDGES_PER_COLLECTION;
+        }
+        Err(error) => {
+            warnings.push(format!(
+                "View lineage was left out (SNOWFLAKE.ACCOUNT_USAGE needs IMPORTED PRIVILEGES): {}",
+                utf16_prefix(&error.message, 200)
+            ));
+        }
+    }
+
+    match api
+        .query(
+            &build_snowflake_query_lineage_query(window, MAX_LINEAGE_EDGES_PER_COLLECTION),
+            &db_bindings,
+            "reading query lineage (ACCESS_HISTORY)",
+        )
+        .await
+    {
+        Ok(rows) => {
+            let mut query_edges: Vec<(String, CollectedLineageEdge)> = Vec::new();
+            let mut edge_index: HashMap<String, usize> = HashMap::new();
+            for row_map in rows {
+                let up_raw = stringify_json(row_map.get("upstream_object"), 1000);
+                let down_raw = stringify_json(row_map.get("downstream_object"), 1000);
+                let Some((up_db, up_schema, up_table)) =
+                    read_snowflake_object_parts(row_map.get("upstream_object"), database)
+                else {
+                    continue;
+                };
+                let Some((down_db, down_schema, down_table)) =
+                    read_snowflake_object_parts(row_map.get("downstream_object"), database)
+                else {
+                    continue;
+                };
+                if !down_db.is_empty() {
+                    continue;
+                }
+                let mut m = Map::new();
+                m.insert("upstream_database".to_string(), Value::String(up_db));
+                m.insert("upstream_schema".to_string(), Value::String(up_schema));
+                m.insert("upstream_table".to_string(), Value::String(up_table));
+                m.insert("downstream_schema".to_string(), Value::String(down_schema));
+                m.insert("downstream_table".to_string(), Value::String(down_table));
+                if let Some(s) = row_map.get("seconds_since_seen") {
+                    m.insert("seconds_since_seen".to_string(), s.clone());
+                }
+                if let Some(sb) = row_map.get("seen_by") {
+                    m.insert("seen_by".to_string(), sb.clone());
+                }
+                if let Some(edge) = read_lineage_rows(&[json_map_to_row(&m)], QUERY_HISTORY_SOURCE)
+                    .into_iter()
+                    .next()
+                {
+                    let key = format!("{up_raw}\0{down_raw}").to_ascii_uppercase();
+                    if let Some(&idx) = edge_index.get(&key) {
+                        query_edges[idx].1 = edge;
+                    } else {
+                        edge_index.insert(key.clone(), query_edges.len());
+                        query_edges.push((key, edge));
+                    }
+                }
+            }
+
+            match api
+                .query(
+                    &build_snowflake_column_lineage_query(window, MAX_LINEAGE_EDGES_PER_COLLECTION),
+                    &db_bindings,
+                    "reading column lineage (ACCESS_HISTORY)",
+                )
+                .await
+            {
+                Ok(col_rows) => {
+                    for row_map in col_rows {
+                        let up_raw = stringify_json(row_map.get("upstream_object"), 1000);
+                        let down_raw = stringify_json(row_map.get("downstream_object"), 1000);
+                        let key = format!("{up_raw}\0{down_raw}").to_ascii_uppercase();
+                        let up_col =
+                            stringify_json(row_map.get("upstream_column"), MAX_COLUMN_NAME_LEN);
+                        let down_col =
+                            stringify_json(row_map.get("downstream_column"), MAX_COLUMN_NAME_LEN);
+                        if !up_col.is_empty() && !down_col.is_empty() {
+                            if let Some(&idx) = edge_index.get(&key) {
+                                query_edges[idx].1.column_mappings.push(ColumnMappingWire {
+                                    upstream_column: up_col,
+                                    downstream_column: down_col,
+                                });
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    warnings.push(format!(
+                        "Column lineage was left out: {}",
+                        utf16_prefix(&error.message, 200)
+                    ));
+                }
+            }
+            edges.extend(query_edges.into_iter().map(|(_, e)| e));
+        }
+        Err(error) => {
+            warnings.push(format!(
+                "Query lineage was left out (ACCESS_HISTORY is Snowflake Enterprise's): {}",
+                utf16_prefix(&error.message, 200)
+            ));
+        }
+    }
+
+    LineageRead {
+        edges,
+        is_view_lineage_complete,
+        warnings,
+    }
+}
+
+async fn read_snowflake_spend(api: &mut SnowflakeApiClient, database: &str) -> SpendRead {
+    let mut warnings = Vec::new();
+    let db_bindings = vec![database.to_string()];
+    let rows = match api
+        .query(
+            &build_snowflake_spend_query(true),
+            &db_bindings,
+            "reading credits per job (QUERY_ATTRIBUTION_HISTORY)",
+        )
+        .await
+    {
+        Ok(rows) => rows,
+        Err(attr_err) => match api
+            .query(
+                &build_snowflake_spend_query(false),
+                &db_bindings,
+                "reading warehouse spend (QUERY_HISTORY)",
+            )
+            .await
+        {
+            Ok(rows) => {
+                warnings.push(format!(
+                    "Credits per job were left out (QUERY_ATTRIBUTION_HISTORY could not be read): {}",
+                    utf16_prefix(&attr_err.message, 200)
+                ));
+                rows
+            }
+            Err(error) => {
+                return SpendRead {
+                    jobs: Vec::new(),
+                    warnings: vec![format!(
+                        "Warehouse spend was left out (SNOWFLAKE.ACCOUNT_USAGE needs IMPORTED PRIVILEGES on the SNOWFLAKE database): {}",
+                        utf16_prefix(&error.message, 200)
+                    )],
+                    is_read: false,
+                };
+            }
+        },
+    };
+
+    let mut written: HashMap<String, Vec<WrittenTableRef>> = HashMap::new();
+    if let Ok(w_rows) = api
+        .query(
+            &snowflake_written_tables_query(),
+            &db_bindings,
+            "reading the tables jobs wrote (ACCESS_HISTORY)",
+        )
+        .await
+    {
+        for row_map in w_rows {
+            let job_key = stringify_json(row_map.get("job_key"), 200);
+            if let (false, Some(table)) = (
+                job_key.is_empty(),
+                read_snowflake_object_name(row_map.get("object_name"), database),
+            ) {
+                written.entry(job_key).or_default().push(table);
+            }
+        }
+    }
+
+    let jobs = rows
+        .iter()
+        .filter_map(|row_map| {
+            let key = stringify_json(row_map.get("job_key"), 200);
+            let tables = written.get(&key).cloned().unwrap_or_default();
+            read_spend_row(row_map, tables)
+        })
+        .collect();
+    SpendRead {
+        jobs,
+        warnings,
+        is_read: true,
+    }
 }
 
 #[cfg(test)]

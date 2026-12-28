@@ -54,6 +54,32 @@ pub const POSTGRES_RELATION_FILTER: &str = r"c.relkind IN ('r', 'v', 'm', 'p', '
       AND n.nspname NOT LIKE 'pg\_toast%'
       AND n.nspname NOT LIKE 'pg\_temp\_%'";
 
+/// Row estimate for one PostgreSQL relation (`rel` = `pg_class`, `stat` = `pg_stat_user_tables`):
+/// uses `pg_class.reltuples` on read replicas (`pg_is_in_recovery()`), when no `pg_stat_user_tables`
+/// row exists (materialized views), and after a failover/crash/stats reset when `n_live_tup` is 0
+/// while `reltuples > 0` and the relation has not been vacuumed or analyzed since stats started.
+fn postgres_row_estimate_sql(rel: &str, stat: &str) -> String {
+    format!(
+        "GREATEST(
+          CASE
+            WHEN pg_catalog.pg_is_in_recovery()
+              OR {stat}.relid IS NULL
+              OR (
+                COALESCE({stat}.n_live_tup, 0) = 0
+                AND {rel}.reltuples > 0
+                AND {stat}.last_vacuum IS NULL
+                AND {stat}.last_autovacuum IS NULL
+                AND {stat}.last_analyze IS NULL
+                AND {stat}.last_autoanalyze IS NULL
+              )
+              THEN {rel}.reltuples
+            ELSE {stat}.n_live_tup
+          END,
+          0
+        )"
+    )
+}
+
 /// Every relation with its row estimate, size and read and write counters, at most `$1` of
 /// them. Sizing every relation is the costly part, so a read that fails with sizes is tried
 /// once more without them.
@@ -69,16 +95,18 @@ pub fn postgres_tables_sql(with_sizes: bool) -> String {
     } else {
         "NULL::bigint"
     };
+    let child_rows = postgres_row_estimate_sql("child", "cs");
+    let rel_rows = postgres_row_estimate_sql("c", "s");
     format!(
         "SELECT n.nspname AS table_schema, c.relname AS table_name, c.relkind AS relkind,
         CASE
           WHEN c.relkind = 'p' THEN (
-            SELECT SUM(GREATEST(COALESCE(cs.n_live_tup, child.reltuples), 0))
+            SELECT SUM({child_rows})
             FROM pg_catalog.pg_inherits i
             JOIN pg_catalog.pg_class child ON child.oid = i.inhrelid
             LEFT JOIN pg_catalog.pg_stat_user_tables cs ON cs.relid = child.oid
             WHERE i.inhparent = c.oid)
-          WHEN c.relkind IN ('r', 'm') THEN GREATEST(COALESCE(s.n_live_tup, c.reltuples), 0)
+          WHEN c.relkind IN ('r', 'm') THEN {rel_rows}
           ELSE NULL
         END::bigint AS estimated_rows,
         {size} AS size_bytes,

@@ -9,9 +9,11 @@
 //! - [`entra`]: the access tokens of Microsoft Entra ID.
 //! - [`search_cluster`]: an Elasticsearch or OpenSearch cluster, read with GET requests alone.
 //! - [`skipped_tables`]: the tables a data source keeps refusing, left alone until their next try.
-//! - [`snowflake`]: the connection to a Snowflake account.
+//! - [`snowflake`]: the connection to a Snowflake account, catalog types, lineage, and spend SQL.
+//! - [`spend`]: shared warehouse job spend types and row parsers.
 //! - [`sql_server`]: the connection to a SQL Server, and the rows of what speaks its protocol.
 //! - [`sql_tables`]: dialect-aware SQL table extraction for views and BI queries.
+//! - [`warehouse`]: shared BigQuery, Databricks, Athena, and MongoDB catalog/lineage/guard helpers.
 
 pub mod clickhouse;
 pub mod dataverse;
@@ -22,5 +24,7 @@ pub mod secrets;
 mod settings;
 pub mod skipped_tables;
 pub mod snowflake;
+pub mod spend;
 pub mod sql_server;
 pub mod sql_tables;
+pub mod warehouse;

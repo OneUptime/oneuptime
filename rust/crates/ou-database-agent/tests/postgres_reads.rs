@@ -325,3 +325,59 @@ fn a_database_that_describes_types_without_end_is_an_error() -> TestResult {
     assert!(refused.contains("more than 100 levels deep"), "{refused}");
     Ok(())
 }
+
+/// After crash recovery, a failover, or a stats reset, `pg_stat_user_tables.n_live_tup` is 0 and
+/// `last_analyze`/`last_vacuum` are NULL while `pg_class.reltuples` still holds the planner's row
+/// estimate. Table health must report `reltuples` rather than 0, for both regular and partitioned
+/// tables, while still reporting 0 once an analyzed table genuinely has all its rows deleted.
+#[tokio::test]
+async fn postgres_catalog_falls_back_to_reltuples_when_table_stats_reset() -> TestResult {
+    let Some(database) = TestPgDatabase::create_empty().await? else {
+        return Ok(());
+    };
+    let setup = database.connect().await?;
+    let mut conn = setup.acquire().await?;
+    for statement in [
+        "CREATE TABLE big_orders (id INT PRIMARY KEY)",
+        "INSERT INTO big_orders SELECT generate_series(1, 500)",
+        "CREATE TABLE part_events (id INT, bucket INT) PARTITION BY RANGE (bucket)",
+        "CREATE TABLE part_events_1 PARTITION OF part_events FOR VALUES FROM (0) TO (100)",
+        "INSERT INTO part_events SELECT g, 10 FROM generate_series(1, 250) AS g",
+        "CREATE TABLE emptied (id INT PRIMARY KEY)",
+        "INSERT INTO emptied SELECT generate_series(1, 50)",
+        // Flush pending INSERT deltas on this backend before ANALYZE and stats reset so
+        // ANALYZE does not leave unflushed +50 deltas that cancel out the subsequent DELETE.
+        "SELECT pg_stat_force_next_flush()",
+        "ANALYZE big_orders",
+        "ANALYZE part_events",
+        "ANALYZE emptied",
+        "DELETE FROM emptied",
+        "SELECT pg_stat_force_next_flush()",
+        // Reset per-table stats on big_orders and part_events_1 (simulating failover/crash recovery).
+        "SELECT pg_stat_reset_single_table_counters('public.big_orders'::regclass)",
+        "SELECT pg_stat_reset_single_table_counters('public.part_events_1'::regclass)",
+        "SELECT pg_stat_force_next_flush()",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await?;
+    }
+    drop(conn);
+    setup.close().await;
+
+    let options = PgConnectOptions::from_str(database.url())?;
+    let mut session = ReadOnlySession::open_postgres(options, None, SessionError::from).await?;
+    let read = read_postgres_catalog(&mut session, 5_000, 200_000, REPLICA).await?;
+    let by_name = |name: &str| read.tables.iter().find(|t| t.name == name);
+
+    let big = by_name("big_orders").ok_or("big_orders missing")?;
+    assert_eq!(big.estimated_rows, Some(500));
+
+    let part = by_name("part_events").ok_or("part_events missing")?;
+    assert_eq!(part.estimated_rows, Some(250));
+
+    // An analyzed table whose rows were genuinely deleted reports 0 rather than stale reltuples.
+    let emptied = by_name("emptied").ok_or("emptied missing")?;
+    assert_eq!(emptied.estimated_rows, Some(0));
+
+    session.close().await;
+    Ok(())
+}

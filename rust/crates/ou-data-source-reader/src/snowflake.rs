@@ -2,10 +2,14 @@
 //! custom probe (`SnowflakeSqlApi.ts`): JSON, or an address,
 //! `snowflake://USER@ACCOUNT/DATABASE?warehouse=WH&role=ROLE&private_key=<the PEM, in base64>`.
 
+use crate::spend::{WrittenTableRef, MAX_SPEND_JOBS, SPEND_WINDOW_IN_HOURS};
 use ou_config::js;
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 use url::Url;
+
+/// Account Usage view latency buffer in seconds (`SNOWFLAKE_ACCOUNT_USAGE_LATENCY_IN_SECONDS`).
+pub const SNOWFLAKE_ACCOUNT_USAGE_LATENCY_IN_SECONDS: u64 = 6 * 60 * 60;
 
 /// What an account is read with over Snowflake's SQL API.
 #[derive(Clone, PartialEq, Eq)]
@@ -179,6 +183,266 @@ pub fn get_snowflake_host(account: &str) -> String {
     format!("{}.snowflakecomputing.com", account.to_ascii_lowercase())
 }
 
+fn snowflake_stringify_json(value: Option<&Value>, max_length: usize) -> String {
+    let raw = match value {
+        None | Some(Value::Null) => return String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(other) => other.to_string(),
+    };
+    js::utf16_prefix(&raw, max_length).to_string()
+}
+
+/// Formats a Snowflake identifier (`snowflakeIdentifier`).
+pub fn snowflake_identifier(name: &str) -> String {
+    let is_bare = name
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'));
+    if is_bare {
+        name.to_string()
+    } else {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+}
+
+/// Maps a Snowflake `SHOW TABLES` row to asset kind (`readSnowflakeTableKind`).
+/// Excludes temporary tables and external tables (`is_external == "Y"`).
+pub fn read_snowflake_table_kind(row: &Map<String, Value>) -> Option<&'static str> {
+    let kind = row
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("TABLE")
+        .to_ascii_uppercase();
+    let is_external = row
+        .get("is_external")
+        .and_then(Value::as_str)
+        .unwrap_or("N");
+    if kind == "TEMPORARY" || is_external == "Y" {
+        return None;
+    }
+    Some("Table")
+}
+
+/// Parses Snowflake `SHOW COLUMNS` JSON `data_type` (`readSnowflakeColumnType`), mapping
+/// `FIXED` to `NUMBER(precision,scale)`, `TEXT` to `VARCHAR(length)` / `VARCHAR`, and `REAL` to
+/// `FLOAT`.
+pub fn read_snowflake_column_type(data_type: Option<&Value>) -> (String, bool) {
+    let parsed: Map<String, Value> = match data_type {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default(),
+        Some(Value::Object(obj)) => obj.clone(),
+        _ => Map::new(),
+    };
+    let ty = parsed
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let is_nullable = parsed.get("nullable") != Some(&Value::Bool(false));
+    if ty == "FIXED" {
+        let prec = parsed
+            .get("precision")
+            .map(|v| snowflake_stringify_json(Some(v), 20))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "38".to_string());
+        let scale = parsed
+            .get("scale")
+            .map(|v| snowflake_stringify_json(Some(v), 20))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "0".to_string());
+        return (format!("NUMBER({prec},{scale})"), is_nullable);
+    }
+    if ty == "TEXT" {
+        let len = parsed
+            .get("length")
+            .map(|v| snowflake_stringify_json(Some(v), 20))
+            .filter(|s| !s.is_empty() && s != "0");
+        return (
+            match len {
+                Some(l) => format!("VARCHAR({l})"),
+                None => "VARCHAR".to_string(),
+            },
+            is_nullable,
+        );
+    }
+    if ty == "REAL" {
+        return ("FLOAT".to_string(), is_nullable);
+    }
+    (
+        if ty.is_empty() {
+            "UNKNOWN".to_string()
+        } else {
+            ty
+        },
+        is_nullable,
+    )
+}
+
+/// Splits `DB.SCHEMA.TABLE` into `(schema, table)` if it belongs to `database`
+/// (`readSnowflakeObjectName`).
+pub fn read_snowflake_object_name(
+    object_name: Option<&Value>,
+    database: &str,
+) -> Option<WrittenTableRef> {
+    let raw = snowflake_stringify_json(object_name, 1000);
+    let parts: Vec<String> = raw
+        .split('.')
+        .map(|p| p.trim_matches('"').to_string())
+        .collect();
+    if parts.len() != 3
+        || parts.iter().any(String::is_empty)
+        || !parts[0].eq_ignore_ascii_case(database)
+    {
+        return None;
+    }
+    Some(WrittenTableRef {
+        schema: parts[1].clone(),
+        table: parts[2].clone(),
+    })
+}
+
+/// Splits `DB.SCHEMA.TABLE` into `(other_database_or_empty, schema, table)`
+/// (`readSnowflakeObjectParts`).
+pub fn read_snowflake_object_parts(
+    value: Option<&Value>,
+    store_database: &str,
+) -> Option<(String, String, String)> {
+    let raw = snowflake_stringify_json(value, 1000);
+    let parts: Vec<&str> = raw.split('.').collect();
+    if parts.len() != 3 || parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let db = if parts[0].eq_ignore_ascii_case(store_database) {
+        String::new()
+    } else {
+        parts[0].to_string()
+    };
+    Some((db, parts[1].to_string(), parts[2].to_string()))
+}
+
+/// Builds the Snowflake `OBJECT_DEPENDENCIES` view lineage query.
+pub fn snowflake_view_lineage_query(limit: usize) -> String {
+    format!(
+        "SELECT d.referenced_database AS upstream_database,
+    d.referenced_schema AS upstream_schema, d.referenced_object_name AS upstream_table,
+    d.referencing_schema AS downstream_schema, d.referencing_object_name AS downstream_table
+  FROM SNOWFLAKE.ACCOUNT_USAGE.OBJECT_DEPENDENCIES d
+  WHERE UPPER(d.referencing_database) = UPPER(?)
+    AND d.referencing_object_domain IN ('VIEW', 'MATERIALIZED VIEW')
+    AND d.referenced_object_domain IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')
+  LIMIT {limit}"
+    )
+}
+
+/// Builds the Snowflake `ACCESS_HISTORY` table-level query lineage statement.
+pub fn build_snowflake_query_lineage_query(lookback_in_seconds: u64, limit: usize) -> String {
+    format!(
+        "SELECT base.value:\"objectName\"::string AS upstream_object,
+    written.value:\"objectName\"::string AS downstream_object,
+    DATEDIFF('second', MAX(h.query_start_time), CURRENT_TIMESTAMP()) AS seconds_since_seen,
+    MAX(h.user_name) AS seen_by
+  FROM SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY h,
+    LATERAL FLATTEN(input => h.base_objects_accessed) base,
+    LATERAL FLATTEN(input => h.objects_modified) written
+  WHERE h.query_start_time > DATEADD('second', -{lookback_in_seconds}, CURRENT_TIMESTAMP())
+    AND base.value:\"objectDomain\"::string IN ('Table', 'Materialized view')
+    AND written.value:\"objectDomain\"::string = 'Table'
+    AND STARTSWITH(UPPER(written.value:\"objectName\"::string), UPPER(?) || '.')
+  GROUP BY 1, 2
+  LIMIT {limit}"
+    )
+}
+
+/// Builds the Snowflake `ACCESS_HISTORY` column-level lineage statement.
+pub fn build_snowflake_column_lineage_query(lookback_in_seconds: u64, limit: usize) -> String {
+    format!(
+        "SELECT source.value:\"objectName\"::string AS upstream_object,
+    source.value:\"columnName\"::string AS upstream_column,
+    written.value:\"objectName\"::string AS downstream_object,
+    col.value:\"columnName\"::string AS downstream_column
+  FROM SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY h,
+    LATERAL FLATTEN(input => h.objects_modified) written,
+    LATERAL FLATTEN(input => written.value:\"columns\") col,
+    LATERAL FLATTEN(input => col.value:\"baseSources\") source
+  WHERE h.query_start_time > DATEADD('second', -{lookback_in_seconds}, CURRENT_TIMESTAMP())
+    AND written.value:\"objectDomain\"::string = 'Table'
+    AND STARTSWITH(UPPER(written.value:\"objectName\"::string), UPPER(?) || '.')
+  GROUP BY 1, 2, 3, 4
+  LIMIT {limit}"
+    )
+}
+
+/// Builds the Snowflake `QUERY_HISTORY` / `QUERY_ATTRIBUTION_HISTORY` spend statement.
+pub fn build_snowflake_spend_query(with_attribution: bool) -> String {
+    let attr_cte = if with_attribution {
+        format!(
+            ", a AS (
+      SELECT query_id, credits_attributed_compute AS credits
+      FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_ATTRIBUTION_HISTORY
+      WHERE start_time > DATEADD('hour', -{}, CURRENT_TIMESTAMP())
+    )",
+            SPEND_WINDOW_IN_HOURS + 6
+        )
+    } else {
+        String::new()
+    };
+    let credits_expr = if with_attribution {
+        "SUM(a.credits)"
+    } else {
+        "NULL"
+    };
+    let join_clause = if with_attribution {
+        " LEFT JOIN a ON a.query_id = q.query_id"
+    } else {
+        ""
+    };
+    format!(
+        "WITH q AS (
+      SELECT query_id, query_parameterized_hash AS job_key, query_tag, query_type, user_name,
+        warehouse_name, execution_status, end_time
+      FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY
+      WHERE end_time > DATEADD('hour', -{SPEND_WINDOW_IN_HOURS}, CURRENT_TIMESTAMP())
+        AND warehouse_name IS NOT NULL
+        AND query_parameterized_hash IS NOT NULL
+        AND UPPER(database_name) = UPPER(?)
+    ){attr_cte}
+    SELECT q.job_key, ANY_VALUE(q.query_tag) AS query_tag, ANY_VALUE(q.query_type) AS query_type,
+      ANY_VALUE(q.user_name) AS user_name, ANY_VALUE(q.warehouse_name) AS warehouse_name,
+      COUNT(*) AS runs, COUNT_IF(q.execution_status = 'FAIL') AS failed_runs,
+      {credits_expr} AS credits,
+      DATEDIFF('second', MAX(q.end_time), CURRENT_TIMESTAMP()) AS seconds_since_last_run
+    FROM q{join_clause}
+    GROUP BY q.job_key
+    ORDER BY credits DESC NULLS LAST, runs DESC
+    LIMIT {MAX_SPEND_JOBS}"
+    )
+}
+
+/// Builds the Snowflake `ACCESS_HISTORY` written-tables query for attributing job spend.
+pub fn snowflake_written_tables_query() -> String {
+    format!(
+        "SELECT q.query_parameterized_hash AS job_key,
+    f.value:\"objectName\"::string AS object_name
+  FROM SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY h,
+    LATERAL FLATTEN(input => h.objects_modified) f,
+    SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY q
+  WHERE q.query_id = h.query_id
+    AND h.query_start_time > DATEADD('hour', -{SPEND_WINDOW_IN_HOURS}, CURRENT_TIMESTAMP())
+    AND q.end_time > DATEADD('hour', -{SPEND_WINDOW_IN_HOURS}, CURRENT_TIMESTAMP())
+    AND f.value:\"objectDomain\"::string = 'Table'
+    AND UPPER(q.database_name) = UPPER(?)
+  GROUP BY 1, 2
+  LIMIT 5000"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +566,45 @@ mod tests {
         assert!(shown.contains("myorg-acct"));
         assert!(!shown.contains("MIIE") && !shown.contains("PRIVATE KEY"));
         Ok(())
+    }
+
+    #[test]
+    fn snowflake_table_kind_excludes_external_and_temporary_and_formats_column_types() {
+        let regular = json!({ "kind": "TABLE", "is_external": "N" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let external = json!({ "kind": "TABLE", "is_external": "Y" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let temp = json!({ "kind": "TEMPORARY", "is_external": "N" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(read_snowflake_table_kind(&regular), Some("Table"));
+        assert_eq!(read_snowflake_table_kind(&external), None);
+        assert_eq!(read_snowflake_table_kind(&temp), None);
+
+        assert_eq!(
+            read_snowflake_column_type(Some(&json!(
+                r#"{"type":"FIXED","precision":10,"scale":2,"nullable":false}"#
+            ))),
+            ("NUMBER(10,2)".to_string(), false)
+        );
+        assert_eq!(
+            read_snowflake_column_type(Some(&json!(
+                r#"{"type":"TEXT","length":255,"nullable":true}"#
+            ))),
+            ("VARCHAR(255)".to_string(), true)
+        );
+        assert_eq!(
+            read_snowflake_column_type(Some(&json!(r#"{"type":"REAL","nullable":true}"#))),
+            ("FLOAT".to_string(), true)
+        );
+        assert_eq!(
+            read_snowflake_column_type(Some(&json!(r#"{"type":"TIMESTAMP_NTZ"}"#))),
+            ("TIMESTAMP_NTZ".to_string(), true)
+        );
     }
 }

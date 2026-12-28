@@ -112,11 +112,7 @@ pub const MONGO_WRITES: &str =
 
 /// Maximum nesting depth allowed when validating a MongoDB aggregation pipeline. Any structure
 /// nested deeper than this fails closed so deeply nested forbidden operators cannot slip past.
-pub const MAX_MONGO_PIPELINE_DEPTH: usize = 50;
-
-/// Stages and operators a pipeline never needs: each writes, or runs code.
-const FORBIDDEN_PIPELINE_KEYS: [&str; 5] =
-    ["$out", "$merge", "$function", "$accumulator", "$where"];
+pub use ou_data_source_reader::warehouse::MAX_MONGO_PIPELINE_DEPTH;
 
 /// `isColumnCheckType`.
 pub fn is_column_check_type(check_type: &str) -> bool {
@@ -443,22 +439,7 @@ pub fn check_custom_sql_for_dialect(
 /// (`$out`, `$merge`, `$function`, `$accumulator`, `$where`), or exceeds
 /// [`MAX_MONGO_PIPELINE_DEPTH`] (failing closed so deeply nested stages cannot slip past).
 pub fn contains_forbidden_mongo_key(value: &Value, depth: usize) -> bool {
-    if depth > MAX_MONGO_PIPELINE_DEPTH {
-        return true;
-    }
-    match value {
-        Value::Array(items) => items
-            .iter()
-            .any(|item| contains_forbidden_mongo_key(item, depth + 1)),
-        Value::Object(map) => map.iter().any(|(key, item)| {
-            let trimmed = key.trim();
-            FORBIDDEN_PIPELINE_KEYS
-                .iter()
-                .any(|forbidden| trimmed.eq_ignore_ascii_case(forbidden))
-                || contains_forbidden_mongo_key(item, depth + 1)
-        }),
-        _ => false,
-    }
+    ou_data_source_reader::warehouse::contains_forbidden_mongo_key(value, depth)
 }
 
 /// `checkMongoPipeline`: a custom check's pipeline is a JSON array of stages, none that writes or

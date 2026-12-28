@@ -203,14 +203,19 @@ pub fn detect_change_time(
         (Some(previous), Some(count)) => previous.write_count.is_some_and(|known| count > known),
         _ => false,
     };
+    let counter_went_down = match (previous, table.write_count) {
+        (Some(previous), Some(count)) => previous.write_count.is_some_and(|known| count < known),
+        _ => false,
+    };
     if let Some(since) = table.seconds_since_change {
         let change_at = collected_at - seconds(since);
         // A time that only inserts move misses an update: a counter that moved while the time
-        // stood still says the table changed since the last collection.
+        // stood still (within one second, allowing for integer-second rounding of `since`) says
+        // the table changed since the last collection.
         if counter_moved
             && previous
                 .and_then(|p| p.last_changed_at)
-                .is_some_and(|last| change_at <= last)
+                .is_some_and(|last| (change_at - last).num_milliseconds() < 1000)
         {
             return Some(collected_at);
         }
@@ -220,9 +225,11 @@ pub fn detect_change_time(
     if counter_moved {
         return Some(collected_at);
     }
-    if let (Some(rows), Some(known)) = (table.estimated_rows, previous.row_count) {
-        if rows != known {
-            return Some(collected_at);
+    if !counter_went_down {
+        if let (Some(rows), Some(known)) = (table.estimated_rows, previous.row_count) {
+            if rows != known {
+                return Some(collected_at);
+            }
         }
     }
     // An engine with no write counter: its bytes moved.
@@ -1558,5 +1565,70 @@ mod tests {
             base + chrono::Duration::seconds(7200),
         );
         assert!(blended.is_some_and(|v| v > 3600 && v < 7200));
+    }
+
+    #[test]
+    fn detect_change_time_handles_stats_reset_and_subsecond_mongo_updates(
+    ) -> Result<(), chrono::ParseError> {
+        // #21790: when the write counter went down (failover / crash recovery / stats reset),
+        // a difference in estimated_rows must not mark the table as changed.
+        let t0 = DateTime::parse_from_rfc3339("2026-06-01T12:00:00.000Z")?.to_utc();
+        let t1 = DateTime::parse_from_rfc3339("2026-06-01T12:05:00.000Z")?.to_utc();
+        let prev_pg = previous(Some(5000), Some(120), Some(t0 - Duration::days(3)));
+        let after_failover = table(Some(4950), Some(0));
+        assert_eq!(
+            detect_change_time(Some(&prev_pg), &after_failover, t1),
+            None
+        );
+
+        // #21794: MongoDB in-place update moves write_count while newest ObjectId stands still;
+        // must be noticed regardless of whether the second collection lands later or earlier
+        // within its second than the first did.
+        let doc_time = DateTime::parse_from_rfc3339("2026-05-20T11:49:22.000Z")?.to_utc();
+
+        // Case A: first collection at .131, second at .909 (change_at = last + 778 ms < 1000 ms).
+        let first_a = DateTime::parse_from_rfc3339("2026-06-01T11:49:22.131Z")?.to_utc();
+        let second_a = DateTime::parse_from_rfc3339("2026-06-01T11:54:22.909Z")?.to_utc();
+        let since_a1 = (first_a - doc_time).num_seconds() as u64;
+        let since_a2 = (second_a - doc_time).num_seconds() as u64;
+        let prev_a = previous(
+            Some(20),
+            Some(1),
+            Some(first_a - Duration::seconds(since_a1 as i64)),
+        );
+        let mut tbl_a = table(Some(20), Some(2));
+        tbl_a.seconds_since_change = Some(since_a2);
+        assert_eq!(
+            detect_change_time(Some(&prev_a), &tbl_a, second_a),
+            Some(second_a)
+        );
+
+        // Case B: first collection at .909, second at .131 (change_at = last - 778 ms < 1000 ms).
+        let first_b = DateTime::parse_from_rfc3339("2026-06-01T11:49:22.909Z")?.to_utc();
+        let second_b = DateTime::parse_from_rfc3339("2026-06-01T11:54:22.131Z")?.to_utc();
+        let since_b1 = (first_b - doc_time).num_seconds() as u64;
+        let since_b2 = (second_b - doc_time).num_seconds() as u64;
+        let prev_b = previous(
+            Some(20),
+            Some(1),
+            Some(first_b - Duration::seconds(since_b1 as i64)),
+        );
+        let mut tbl_b = table(Some(20), Some(2));
+        tbl_b.seconds_since_change = Some(since_b2);
+        assert_eq!(
+            detect_change_time(Some(&prev_b), &tbl_b, second_b),
+            Some(second_b)
+        );
+
+        // Case C: a genuine newer document (+10s) reports the newer document's timestamp, not now.
+        let newer_doc = doc_time + Duration::seconds(10);
+        let since_c = (second_a - newer_doc).num_seconds() as u64;
+        let mut tbl_c = table(Some(21), Some(2));
+        tbl_c.seconds_since_change = Some(since_c);
+        assert_eq!(
+            detect_change_time(Some(&prev_a), &tbl_c, second_a),
+            Some(second_a - Duration::seconds(since_c as i64))
+        );
+        Ok(())
     }
 }

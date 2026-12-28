@@ -13,6 +13,7 @@ use ou_data_source_reader::http::{
     busy_of_exchange, classify_databricks_answer, read_error_code, DataCheckRestarts,
     DataSourceBusy, DataSourceHttpRetry, EngineError, DATABRICKS_BUSY_STATEMENT_CODES,
 };
+use ou_data_source_reader::warehouse::build_databricks_lineage_query;
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::SsrfPolicy;
 use ou_security_connectors::transport::{HttpBody, HttpRequest};
@@ -457,6 +458,7 @@ impl DatabricksApiClient {
         &mut self,
         statement: &str,
         params: &[String],
+        named_params: &[(&str, &str)],
         operation: &str,
     ) -> Result<Vec<Map<String, Value>>, EngineError> {
         let warehouse_id = self
@@ -478,17 +480,18 @@ impl DatabricksApiClient {
         payload.insert("on_wait_timeout".to_string(), json!("CONTINUE"));
         payload.insert("disposition".to_string(), json!("INLINE"));
         payload.insert("format".to_string(), json!("JSON_ARRAY"));
-        if !params.is_empty() {
-            payload.insert(
-                "parameters".to_string(),
-                Value::Array(
-                    params
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, val)| json!({ "name": format!("p{}", idx + 1), "value": val, "type": "STRING" }))
-                        .collect(),
-                ),
-            );
+        let mut parameters: Vec<Value> = params
+            .iter()
+            .enumerate()
+            .map(|(idx, val)| {
+                json!({ "name": format!("p{}", idx + 1), "value": val, "type": "STRING" })
+            })
+            .collect();
+        for (name, val) in named_params {
+            parameters.push(json!({ "name": name, "value": val, "type": "STRING" }));
+        }
+        if !parameters.is_empty() {
+            payload.insert("parameters".to_string(), Value::Array(parameters));
         }
 
         let started = Instant::now();
@@ -614,7 +617,7 @@ impl CheckQueryRunner for DatabricksApiClient {
         params: &[String],
         _max_bytes_scanned: Option<u64>,
     ) -> Result<Vec<Row>, EngineError> {
-        let rows = self.query_sql(sql, params, "running a check").await?;
+        let rows = self.query_sql(sql, params, &[], "running a check").await?;
         Ok(rows.iter().map(json_map_to_row).collect())
     }
 }
@@ -661,6 +664,7 @@ async fn collect_databricks_at(
         policy,
     } = *ctx;
     let catalog_name = connection.catalog.clone();
+    let has_warehouse = connection.warehouse_id.is_some();
     let mut api = DatabricksApiClient::new(connection, base_url, trusted_cas, policy, poll_wait);
     #[cfg(test)]
     if poll_wait.is_zero() {
@@ -671,6 +675,7 @@ async fn collect_databricks_at(
     let mut tables = Vec::new();
     let mut columns: Vec<ColumnRow> = Vec::new();
     let mut view_edges = Vec::new();
+    let mut is_catalog_complete = true;
 
     let encoded_cat: String =
         url::form_urlencoded::byte_serialize(catalog_name.as_bytes()).collect();
@@ -689,6 +694,7 @@ async fn collect_databricks_at(
             continue;
         }
         if tables.len() >= work.max_tables {
+            is_catalog_complete = false;
             break;
         }
         let encoded_schema: String =
@@ -745,6 +751,7 @@ async fn collect_databricks_at(
                         read_count: None,
                         seconds_since_read: None,
                         columns: None,
+                        columns_are_inferred: None,
                         is_change_time_from_data: None,
                         columns_not_read: None,
                         entity_set_name: None,
@@ -802,24 +809,73 @@ async fn collect_databricks_at(
                                     downstream_table: name.clone(),
                                     seconds_since_seen: None,
                                     seen_by: None,
+                                    column_mappings: Vec::new(),
                                 });
                             }
                         }
                     }
                 }
             }
-            Err(err) => warnings.push(format!(
-                "Tables of schema {schema_name} were left out: {}",
-                utf16_prefix(&err.message, 200)
-            )),
+            Err(err) => {
+                is_catalog_complete = false;
+                warnings.push(format!(
+                    "Tables of schema {schema_name} were left out: {}",
+                    utf16_prefix(&err.message, 200)
+                ));
+            }
         }
     }
 
-    let lineage = (work.query_history_lookback_in_seconds > 0).then_some(LineageRead {
-        edges: view_edges,
-        is_view_lineage_complete: true,
-        warnings: Vec::new(),
-    });
+    let lineage = if work.query_history_lookback_in_seconds > 0 {
+        let mut edges = view_edges;
+        let mut lineage_warnings = Vec::new();
+        if !has_warehouse {
+            lineage_warnings.push(
+                "Lineage from query history, and when each table was last read, need a SQL warehouse in the Databricks connection."
+                    .to_string(),
+            );
+        } else {
+            let sql = build_databricks_lineage_query(
+                work.query_history_lookback_in_seconds,
+                MAX_LINEAGE_EDGES_PER_COLLECTION,
+            );
+            match api
+                .query_sql(
+                    &sql,
+                    &[],
+                    &[("catalog", catalog_name.as_str())],
+                    "reading lineage (system.access.table_lineage)",
+                )
+                .await
+            {
+                Ok(rows) => {
+                    let parsed = read_databricks_lineage_rows(&rows, &catalog_name);
+                    edges.extend(parsed.edges);
+                    for table in &mut tables {
+                        let key = data_table_key(&table.schema, &table.name);
+                        if table.seconds_since_change.is_none() {
+                            table.seconds_since_change = parsed.written_ago.get(&key).copied();
+                        }
+                        table.seconds_since_read = parsed.read_ago.get(&key).copied();
+                    }
+                }
+                Err(error) => {
+                    lineage_warnings.push(format!(
+                        "Lineage from query history was left out (system.access.table_lineage needs SELECT on the system.access schema): {}",
+                        utf16_prefix(&error.message, 200)
+                    ));
+                }
+            }
+        }
+        edges.truncate(MAX_LINEAGE_EDGES_PER_COLLECTION);
+        Some(LineageRead {
+            edges,
+            is_view_lineage_complete: is_catalog_complete,
+            warnings: lineage_warnings,
+        })
+    } else {
+        None
+    };
 
     let restarts = if poll_wait.is_zero() {
         DataCheckRestarts::new().without_sleep()
@@ -842,12 +898,89 @@ async fn collect_databricks_at(
         collected_at,
         catalog,
         lineage,
+        spend: None,
+        columns_unknown: HashSet::new(),
+        is_table_list_partial: !is_catalog_complete,
         check_results,
         freshness_ages: &freshness_ages,
         extra_warnings,
         work,
         secrets,
     }))
+}
+
+struct DatabricksLineageRows {
+    edges: Vec<CollectedLineageEdge>,
+    written_ago: HashMap<String, u64>,
+    read_ago: HashMap<String, u64>,
+}
+
+fn read_databricks_lineage_rows(
+    rows: &[Map<String, Value>],
+    catalog: &str,
+) -> DatabricksLineageRows {
+    let mut edges = Vec::new();
+    let mut written_ago: HashMap<String, u64> = HashMap::new();
+    let mut read_ago: HashMap<String, u64> = HashMap::new();
+    let keep = |map: &mut HashMap<String, u64>, key: String, secs: u64| {
+        map.entry(key)
+            .and_modify(|existing| {
+                if secs < *existing {
+                    *existing = secs;
+                }
+            })
+            .or_insert(secs);
+    };
+    for row in rows {
+        let Some(secs) = read_count_json(row.get("seconds_since_seen")) else {
+            continue;
+        };
+        let src_cat = stringify_json(row.get("source_catalog"), MAX_IDENTIFIER_LENGTH);
+        let src_schema = stringify_json(row.get("source_schema"), MAX_IDENTIFIER_LENGTH);
+        let src_table = stringify_json(row.get("source_table"), MAX_IDENTIFIER_LENGTH);
+        let dst_cat = stringify_json(row.get("target_catalog"), MAX_IDENTIFIER_LENGTH);
+        let dst_schema = stringify_json(row.get("target_schema"), MAX_IDENTIFIER_LENGTH);
+        let dst_table = stringify_json(row.get("target_table"), MAX_IDENTIFIER_LENGTH);
+        if !src_table.is_empty() && src_cat.eq_ignore_ascii_case(catalog) {
+            keep(&mut read_ago, data_table_key(&src_schema, &src_table), secs);
+        }
+        if dst_table.is_empty() || !dst_cat.eq_ignore_ascii_case(catalog) {
+            continue;
+        }
+        keep(
+            &mut written_ago,
+            data_table_key(&dst_schema, &dst_table),
+            secs,
+        );
+        if src_table.is_empty() {
+            continue;
+        }
+        let mut m = Map::new();
+        if !src_cat.eq_ignore_ascii_case(catalog) {
+            m.insert("upstream_database".to_string(), Value::String(src_cat));
+        }
+        m.insert("upstream_schema".to_string(), Value::String(src_schema));
+        m.insert("upstream_table".to_string(), Value::String(src_table));
+        m.insert("downstream_schema".to_string(), Value::String(dst_schema));
+        m.insert("downstream_table".to_string(), Value::String(dst_table));
+        m.insert("seconds_since_seen".to_string(), json!(secs));
+        if let Some(sb) = row.get("seen_by") {
+            m.insert("seen_by".to_string(), sb.clone());
+        }
+        if let Some(edge) = read_lineage_rows(&[json_map_to_row(&m)], QUERY_HISTORY_SOURCE)
+            .into_iter()
+            .next()
+        {
+            if edges.len() < MAX_LINEAGE_EDGES_PER_COLLECTION {
+                edges.push(edge);
+            }
+        }
+    }
+    DatabricksLineageRows {
+        edges,
+        written_ago,
+        read_ago,
+    }
 }
 
 #[cfg(test)]
@@ -1051,7 +1184,7 @@ mod tests {
         .without_sleep();
 
         let rows = client
-            .query_sql("SELECT CHUNKED", &["p1".to_string()], "chunked query")
+            .query_sql("SELECT CHUNKED", &["p1".to_string()], &[], "chunked query")
             .await
             .map_err(|e| format!("chunked query failed: {e}"))?;
         assert_eq!(chunks.load(Ordering::SeqCst), 1);
@@ -1059,7 +1192,7 @@ mod tests {
         assert_eq!(rows[2].get("id"), Some(&json!("3")));
 
         let fail_err = client
-            .query_sql("SELECT BAD", &[], "failed query")
+            .query_sql("SELECT BAD", &[], &[], "failed query")
             .await
             .err()
             .ok_or("expected FAILED error")?;
@@ -1069,7 +1202,7 @@ mod tests {
 
         client.statement_deadline = Duration::ZERO;
         let timeout_err = client
-            .query_sql("SELECT TIMEOUT", &[], "slow query")
+            .query_sql("SELECT TIMEOUT", &[], &[], "slow query")
             .await
             .err()
             .ok_or("expected timeout error")?;
@@ -1193,7 +1326,7 @@ mod tests {
 
         // OAuth2 retries 503 once; POST /statements retries TEMPORARILY_UNAVAILABLE + 429 w/ RetryInfo.
         let rows = client
-            .query_sql("SELECT UNDONE", &[], "running retry test")
+            .query_sql("SELECT UNDONE", &[], &[], "running retry test")
             .await
             .map_err(|e| format!("expected retries to succeed: {e}"))?;
         assert_eq!(token_hits.load(Ordering::SeqCst), 2);
@@ -1204,7 +1337,7 @@ mod tests {
         // Bare 503 without error_code may have accepted the statement -> NOT retried for POST,
         // but still marked busy so DataCheckRestarts can restart the check once.
         let bare_err = client
-            .query_sql("SELECT BARE_503", &[], "testing bare 503")
+            .query_sql("SELECT BARE_503", &[], &[], "testing bare 503")
             .await
             .err()
             .ok_or("expected bare 503 error")?;
@@ -1214,7 +1347,7 @@ mod tests {
 
         // 429 RESOURCE_EXHAUSTED with no RetryInfo/Retry-After -> NOT retried and NOT busy.
         let quota_err = client
-            .query_sql("SELECT QUOTA_429", &[], "testing hard 429")
+            .query_sql("SELECT QUOTA_429", &[], &[], "testing hard 429")
             .await
             .err()
             .ok_or("expected 429 error")?;

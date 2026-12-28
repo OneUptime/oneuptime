@@ -6,10 +6,18 @@ use super::egress::{
 use super::*;
 use async_trait::async_trait;
 use http::Method;
-use ou_data_source_reader::clickhouse::escape_clickhouse_param;
+use ou_data_source_reader::clickhouse::{
+    clickhouse_insert_lineage_sql, clickhouse_view_definition_sql, clickhouse_view_definitions_sql,
+    escape_clickhouse_param, is_clickhouse_view_definition_truncated,
+    read_clickhouse_insert_target, read_clickhouse_materialized_view_target, read_clickhouse_name,
+    CLICKHOUSE_VIEW_DEFINITION_MAX_CHARS,
+};
 use ou_data_source_reader::http::{
     busy_of_exchange, classify_clickhouse_answer, read_clickhouse_exception, read_error_code,
     DataCheckRestarts, DataSourceHttpRetry, EngineError,
+};
+use ou_data_source_reader::sql_tables::{
+    read_sql_tables_for_dialect, BiTableDefaults, SqlTableDialect,
 };
 use ou_http_kit::{pinned_client, read_answer, PinnedRequestError, SsrfPolicy};
 use ou_security_connectors::transport::{
@@ -819,6 +827,7 @@ pub(super) async fn collect_clickhouse(
             read_count: None,
             seconds_since_read: read_ago.get(&key).copied(),
             columns: None,
+            columns_are_inferred: None,
             is_change_time_from_data: None,
             columns_not_read: None,
             entity_set_name: None,
@@ -853,8 +862,16 @@ pub(super) async fn collect_clickhouse(
         }
     };
 
+    let has_regular_views = tables.iter().any(|t| t.kind == asset_kind::VIEW);
     let (dep_sql, dep_params) = db_filter("database");
-    let lineage = read_clickhouse_lineage(&mut api, &dep_sql, &dep_params).await;
+    let lineage = read_clickhouse_lineage(
+        &mut api,
+        &dep_sql,
+        &dep_params,
+        has_regular_views,
+        work.query_history_lookback_in_seconds,
+    )
+    .await;
     #[cfg(test)]
     let restarts = DataCheckRestarts::new().without_sleep();
     #[cfg(not(test))]
@@ -875,6 +892,9 @@ pub(super) async fn collect_clickhouse(
         collected_at,
         catalog,
         lineage,
+        spend: None,
+        columns_unknown: HashSet::new(),
+        is_table_list_partial: false,
         check_results: reported_checks,
         freshness_ages: &freshness_ages,
         extra_warnings,
@@ -883,12 +903,14 @@ pub(super) async fn collect_clickhouse(
     }))
 }
 
-async fn read_clickhouse_lineage(
+async fn read_clickhouse_dependency_lineage(
     api: &mut ClickHouseHttpClient,
     dep_sql: &str,
     dep_params: &[String],
-) -> Option<LineageRead> {
-    match api
+    edges: &mut Vec<CollectedLineageEdge>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let dep_res = api
         .query(
             &format!(
                 "SELECT database, name, dependencies_database, dependencies_table
@@ -899,10 +921,26 @@ async fn read_clickhouse_lineage(
             dep_params,
             "reading view lineage (system.tables)",
         )
+        .await;
+    let mv_res = if dep_res.is_ok() {
+        api.query(
+            &format!(
+                "SELECT database, name, substring(create_table_query, 1, 4000) AS definition
+                 FROM system.tables
+                 WHERE {dep_sql} AND engine = 'MaterializedView'
+                 LIMIT {MAX_LINEAGE_EDGES_PER_COLLECTION}"
+            ),
+            dep_params,
+            "reading materialized view lineage (system.tables)",
+        )
         .await
-    {
-        Ok(dep_rows) => {
-            let mut edges = Vec::new();
+    } else {
+        Ok(Vec::new())
+    };
+
+    match (dep_res, mv_res) {
+        (Ok(dep_rows), Ok(mv_rows)) => {
+            let mut raw_edge_count = 0usize;
             for row in &dep_rows {
                 let up_db = row.get("database").as_text().unwrap_or_default();
                 let up_tbl = row.get("name").as_text().unwrap_or_default();
@@ -918,6 +956,7 @@ async fn read_clickhouse_lineage(
                     .unwrap_or_default();
                 for (idx, dep_tbl) in dep_tbls.into_iter().enumerate() {
                     let dep_db = dep_dbs.get(idx).cloned().unwrap_or_else(|| up_db.clone());
+                    raw_edge_count += 1;
                     if !up_tbl.is_empty()
                         && !dep_tbl.is_empty()
                         && !(up_db == dep_db && up_tbl == dep_tbl)
@@ -931,19 +970,258 @@ async fn read_clickhouse_lineage(
                             downstream_table: dep_tbl,
                             seconds_since_seen: None,
                             seen_by: None,
+                            column_mappings: Vec::new(),
                         });
                     }
                 }
             }
-            let is_complete = dep_rows.len() < MAX_LINEAGE_EDGES_PER_COLLECTION;
-            Some(LineageRead {
-                edges,
-                is_view_lineage_complete: is_complete,
-                warnings: Vec::new(),
-            })
+            for row in &mv_rows {
+                let def = row.get("definition").as_text().unwrap_or_default();
+                let db = row.get("database").as_text().unwrap_or_default();
+                let name = row.get("name").as_text().unwrap_or_default();
+                if let Some((to_schema, to_table)) =
+                    read_clickhouse_materialized_view_target(&def, &db)
+                {
+                    raw_edge_count += 1;
+                    if !db.is_empty()
+                        && !name.is_empty()
+                        && !to_table.is_empty()
+                        && !(db == to_schema && name == to_table)
+                    {
+                        edges.push(CollectedLineageEdge {
+                            source: VIEW_DEFINITION_SOURCE.to_string(),
+                            upstream_database: None,
+                            upstream_schema: db,
+                            upstream_table: name,
+                            downstream_schema: to_schema,
+                            downstream_table: to_table,
+                            seconds_since_seen: None,
+                            seen_by: None,
+                            column_mappings: Vec::new(),
+                        });
+                    }
+                }
+            }
+            raw_edge_count < MAX_LINEAGE_EDGES_PER_COLLECTION
         }
-        Err(_) => Some(LineageRead::empty()),
+        (Err(error), _) | (_, Err(error)) => {
+            warnings.push(format!(
+                "The lineage of views was left out: {}",
+                utf16_prefix(&error.message, 200)
+            ));
+            false
+        }
     }
+}
+
+async fn read_clickhouse_regular_view_lineage(
+    api: &mut ClickHouseHttpClient,
+    dep_sql: &str,
+    dep_params: &[String],
+    edges: &mut Vec<CollectedLineageEdge>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let v_sql = clickhouse_view_definitions_sql(dep_sql, MAX_LINEAGE_EDGES_PER_COLLECTION);
+    match api
+        .query(
+            &v_sql,
+            dep_params,
+            "reading view definitions (system.tables)",
+        )
+        .await
+    {
+        Ok(regular_rows) => {
+            let count = regular_rows.len();
+            let mut truncated_count = 0usize;
+            let mut seen: HashSet<String> = HashSet::new();
+            for row in &regular_rows {
+                let mut trunc_map = Map::new();
+                match row.get("is_truncated") {
+                    Cell::Bool(b) => {
+                        trunc_map.insert("is_truncated".to_string(), Value::Bool(*b));
+                    }
+                    Cell::Int(i) => {
+                        trunc_map.insert("is_truncated".to_string(), Value::from(*i));
+                    }
+                    other => {
+                        if let Some(txt) = other.as_text() {
+                            trunc_map.insert("is_truncated".to_string(), Value::String(txt));
+                        }
+                    }
+                }
+                if is_clickhouse_view_definition_truncated(&trunc_map) {
+                    truncated_count += 1;
+                }
+                let database = utf16_prefix(
+                    js_trim(&row.get("database").as_text().unwrap_or_default()),
+                    MAX_IDENTIFIER_LENGTH,
+                )
+                .to_string();
+                let view_name = utf16_prefix(
+                    js_trim(&row.get("name").as_text().unwrap_or_default()),
+                    MAX_IDENTIFIER_LENGTH,
+                )
+                .to_string();
+                let definition = row.get("definition").as_text().unwrap_or_default();
+                if database.is_empty() || view_name.is_empty() || definition.is_empty() {
+                    continue;
+                }
+                let sql = clickhouse_view_definition_sql(&definition);
+                for table_ref in read_sql_tables_for_dialect(
+                    sql,
+                    &BiTableDefaults::default(),
+                    SqlTableDialect::ClickHouse,
+                ) {
+                    let up_schema = table_ref.schema.unwrap_or_else(|| database.clone());
+                    let up_table = table_ref.table;
+                    let same_db = up_schema.eq_ignore_ascii_case(&database);
+                    if same_db && up_table.eq_ignore_ascii_case(&view_name) {
+                        continue;
+                    }
+                    let dedup =
+                        format!("{up_schema}\0{up_table}\0{database}\0{view_name}").to_lowercase();
+                    if !seen.insert(dedup) {
+                        continue;
+                    }
+                    edges.push(CollectedLineageEdge {
+                        source: VIEW_DEFINITION_SOURCE.to_string(),
+                        upstream_database: (!same_db).then(|| up_schema.clone()),
+                        upstream_schema: up_schema,
+                        upstream_table: up_table,
+                        downstream_schema: database.clone(),
+                        downstream_table: view_name.clone(),
+                        seconds_since_seen: None,
+                        seen_by: None,
+                        column_mappings: Vec::new(),
+                    });
+                }
+            }
+            let mut complete = count < MAX_LINEAGE_EDGES_PER_COLLECTION;
+            if truncated_count > 0 {
+                complete = false;
+                warnings.push(format!(
+                    "The lineage of {truncated_count} view(s) may be incomplete because their definition is longer than {CLICKHOUSE_VIEW_DEFINITION_MAX_CHARS} characters."
+                ));
+            }
+            edges.truncate(MAX_LINEAGE_EDGES_PER_COLLECTION);
+            complete
+        }
+        Err(error) => {
+            warnings.push(format!(
+                "The lineage of regular views was left out: {}",
+                utf16_prefix(&error.message, 200)
+            ));
+            false
+        }
+    }
+}
+
+async fn read_clickhouse_insert_lineage(
+    api: &mut ClickHouseHttpClient,
+    lookback: u64,
+    edges: &mut Vec<CollectedLineageEdge>,
+    warnings: &mut Vec<String>,
+) {
+    let ins_sql = clickhouse_insert_lineage_sql(lookback, MAX_LINEAGE_EDGES_PER_COLLECTION);
+    match api
+        .query(&ins_sql, &[], "reading insert lineage (system.query_log)")
+        .await
+    {
+        Ok(rows) => {
+            for row in &rows {
+                let query_text = row.get("query_text").as_text().unwrap_or_default();
+                let current_db = row.get("current_database").as_text().unwrap_or_default();
+                let Some((down_schema, down_table)) =
+                    read_clickhouse_insert_target(&query_text, &current_db)
+                else {
+                    continue;
+                };
+                let tables_raw = row
+                    .get("query_tables")
+                    .as_text()
+                    .or_else(|| row.get("tables").as_text())
+                    .unwrap_or_default();
+                let tables: Vec<String> = serde_json::from_str(&tables_raw).unwrap_or_default();
+                let secs = read_count(row.get("seconds_since_seen"));
+                let seen_by = row
+                    .get("seen_by")
+                    .as_text()
+                    .map(|s| utf16_prefix(s.trim(), MAX_SEEN_BY_LENGTH).to_string())
+                    .filter(|s| !s.is_empty());
+                for text in tables {
+                    let Some((up_schema, up_table)) =
+                        read_clickhouse_name(&text, "").or_else(|| {
+                            text.split_once('.')
+                                .filter(|(s, t)| !s.is_empty() && !t.is_empty())
+                                .map(|(s, t)| (s.to_string(), t.to_string()))
+                        })
+                    else {
+                        continue;
+                    };
+                    if up_schema.is_empty()
+                        || up_table.is_empty()
+                        || (up_schema == down_schema && up_table == down_table)
+                    {
+                        continue;
+                    }
+                    edges.push(CollectedLineageEdge {
+                        source: QUERY_HISTORY_SOURCE.to_string(),
+                        upstream_database: None,
+                        upstream_schema: up_schema,
+                        upstream_table: up_table,
+                        downstream_schema: down_schema.clone(),
+                        downstream_table: down_table.clone(),
+                        seconds_since_seen: secs,
+                        seen_by: seen_by.clone(),
+                        column_mappings: Vec::new(),
+                    });
+                }
+            }
+            edges.truncate(MAX_LINEAGE_EDGES_PER_COLLECTION);
+        }
+        Err(error) => {
+            warnings.push(format!(
+                "Lineage from query history was left out (system.query_log could not be read): {}",
+                utf16_prefix(&error.message, 200)
+            ));
+        }
+    }
+}
+
+async fn read_clickhouse_lineage(
+    api: &mut ClickHouseHttpClient,
+    dep_sql: &str,
+    dep_params: &[String],
+    has_regular_views: bool,
+    lookback: u64,
+) -> Option<LineageRead> {
+    let mut edges = Vec::new();
+    let mut warnings = Vec::new();
+    let mut is_view_lineage_complete =
+        read_clickhouse_dependency_lineage(api, dep_sql, dep_params, &mut edges, &mut warnings)
+            .await;
+
+    if has_regular_views {
+        let regular_complete = read_clickhouse_regular_view_lineage(
+            api,
+            dep_sql,
+            dep_params,
+            &mut edges,
+            &mut warnings,
+        )
+        .await;
+        is_view_lineage_complete = is_view_lineage_complete && regular_complete;
+    }
+
+    if lookback > 0 {
+        read_clickhouse_insert_lineage(api, lookback, &mut edges, &mut warnings).await;
+    }
+
+    Some(LineageRead {
+        edges,
+        is_view_lineage_complete,
+        warnings,
+    })
 }
 
 #[cfg(test)]
