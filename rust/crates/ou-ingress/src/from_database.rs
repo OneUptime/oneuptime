@@ -37,7 +37,10 @@ use ou_admin::text::js_trim;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
-use crate::files::{ensure_private, node_error, write_atomically, write_if_changed, KeyOwner};
+use crate::files::{
+    canonicalize_pem_for_nginx, ensure_private, node_error, write_atomically, write_if_changed,
+    KeyOwner,
+};
 use crate::host_certificate::{
     self, fix_of, where_of, HostCertificateRead, Level, SERVER_CERTS_FOLDER,
 };
@@ -747,10 +750,13 @@ impl FromDatabase {
             ));
         }
         let directory = self.folder(CUSTOM_DOMAINS_FOLDER);
+        let certificate = canonicalize_pem_for_nginx(certificate);
+        let key = canonicalize_pem_for_nginx(key);
         let mut changed = false;
-        for (extension, content, is_private_key) in
-            [("crt", certificate, false), ("key", key, true)]
-        {
+        for (extension, content, is_private_key) in [
+            ("crt", certificate.as_ref(), false),
+            ("key", key.as_ref(), true),
+        ] {
             let path = directory.join(format!("{domain}.{extension}"));
             changed |= write_if_changed(&path, content, is_private_key, self.owner.as_ref())
                 .map_err(|error| error.to_string())?;

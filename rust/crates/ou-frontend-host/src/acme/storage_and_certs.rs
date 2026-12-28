@@ -2,8 +2,8 @@
 //! (`PgAcmeStorage` + `InMemoryAcmeStorage`).
 
 use crate::tls::{
-    certificate_covers_host, normalize_hostname, parse_pem_blocks, parse_x509_der, ParsedX509Info,
-    TlsError,
+    certificate_covers_host, encode_pem, normalize_hostname, parse_pem_blocks, parse_x509_der,
+    ParsedX509Info, TlsError,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -128,22 +128,56 @@ pub fn validate_uploaded_custom_domain_certificate(
     {
         return refused(UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE);
     }
-    let key_der = parse_uploaded_key_der(key_trimmed)?;
+    let (key_label, key_der_bytes, key_der) = parse_uploaded_key_der(key_trimmed)?;
     let Ok(signing_key) = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key_der) else {
         return refused(UPLOADED_KEY_UNREADABLE_MESSAGE);
     };
 
-    // 5. Verify private key matches the leaf (first) certificate in the chain.
+    // 5. Re-encode validated DER blocks as canonical 64-char RFC 7468 PEM so indented, one-line,
+    // tabbed, or blank-line pastes are stored in the exact form nginx/OpenSSL reads (#21737).
+    let canonical_cert_pem: String = chain
+        .iter()
+        .map(|cert| encode_pem("CERTIFICATE", cert.as_ref()))
+        .collect();
+    let canonical_key_pem = encode_pem(&key_label, &key_der_bytes);
+
+    // 6. Verify private key matches the leaf (first) certificate in the chain.
     if CertifiedKey::new(chain, signing_key).keys_match().is_err() {
         return refused(UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE);
     }
 
     Ok(ValidatedUploadedCertificate {
-        certificate_pem: cert_trimmed.to_string(),
-        private_key_pem: key_trimmed.to_string(),
+        certificate_pem: canonical_cert_pem,
+        private_key_pem: canonical_key_pem,
         issued_at: leaf.not_before,
         expires_at: leaf.not_after,
     })
+}
+
+/// Re-encodes valid PEM blocks in `pem_text` as canonical 64-character-per-line RFC 7468 PEM
+/// so pasted certificates or keys with indentation, single-line spacing, tabs, or blank lines
+/// are stored in the form nginx/OpenSSL reads (#21737). Returns `None` if `pem_text` has no
+/// valid PEM blocks, any block fails base64 decoding, or it carries legacy PEM encryption headers.
+pub fn canonicalize_uploaded_pem(pem_text: &str) -> Option<String> {
+    if pem_text.contains("Proc-Type:") || pem_text.contains("DEK-Info:") {
+        return None;
+    }
+    let blocks = parse_pem_blocks(pem_text);
+    if blocks.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for (label, decoded) in blocks {
+        if label.is_empty() {
+            return None;
+        }
+        let der = decoded.ok()?;
+        if der.is_empty() {
+            return None;
+        }
+        out.push_str(&encode_pem(&label, &der));
+    }
+    Some(out)
 }
 
 /// When an uploaded certificate ends (`UploadedCertificate.expiryOf`): the first of its chain, the
@@ -172,7 +206,7 @@ fn read_uploaded_chain(cert_pem: &str) -> Option<(ParsedX509Info, Vec<Certificat
 
 fn parse_uploaded_key_der(
     key_pem: &str,
-) -> Result<PrivateKeyDer<'static>, UploadedCertificateError> {
+) -> Result<(String, Vec<u8>, PrivateKeyDer<'static>), UploadedCertificateError> {
     for (label, decoded) in parse_pem_blocks(key_pem) {
         if !label.ends_with("PRIVATE KEY") {
             continue;
@@ -180,14 +214,17 @@ fn parse_uploaded_key_der(
         let der = decoded.map_err(|_| UploadedCertificateError {
             message: UPLOADED_KEY_UNREADABLE_MESSAGE,
         })?;
-        return match label.as_str() {
-            "PRIVATE KEY" => Ok(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der))),
-            "EC PRIVATE KEY" => Ok(PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(der))),
-            "RSA PRIVATE KEY" => Ok(PrivateKeyDer::Pkcs1(der.into())),
-            _ => Err(UploadedCertificateError {
-                message: UPLOADED_KEY_UNREADABLE_MESSAGE,
-            }),
+        let key_der = match label.as_str() {
+            "PRIVATE KEY" => PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der.clone())),
+            "EC PRIVATE KEY" => PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(der.clone())),
+            "RSA PRIVATE KEY" => PrivateKeyDer::Pkcs1(der.clone().into()),
+            _ => {
+                return Err(UploadedCertificateError {
+                    message: UPLOADED_KEY_UNREADABLE_MESSAGE,
+                });
+            }
         };
+        return Ok((label, der, key_der));
     }
     Err(UploadedCertificateError {
         message: UPLOADED_KEY_UNREADABLE_MESSAGE,

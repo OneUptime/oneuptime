@@ -1559,6 +1559,85 @@ fn uploaded_custom_domain_certificate_validation_checks_key_domain_chain_and_val
     assert!(extract_spki_from_csr(&csr_der).is_ok());
     assert!(key_pem.contains("BEGIN PRIVATE KEY"));
 
+    // Regression for #21737: indented, single-line, blank-line, tabbed, or key-only indented PEM
+    // pastes are canonicalized to 64-char RFC 7468 PEM so nginx/OpenSSL can always load them.
+    let clean = validate_uploaded_custom_domain_certificate(
+        "status.example.com",
+        Some(&valid_pair.certificate_pem),
+        Some(&valid_pair.private_key_pem),
+        now,
+    )?;
+    let indent = |pem: &str| {
+        pem.lines()
+            .map(|line| format!("    {line}\n"))
+            .collect::<String>()
+    };
+    let variants = [
+        (
+            "four-space indented",
+            indent(&valid_pair.certificate_pem),
+            indent(&valid_pair.private_key_pem),
+        ),
+        (
+            "one-line space-separated",
+            valid_pair.certificate_pem.replace('\n', " "),
+            valid_pair.private_key_pem.replace('\n', " "),
+        ),
+        (
+            "blank lines between lines",
+            valid_pair.certificate_pem.replace('\n', "\n\n"),
+            valid_pair.private_key_pem.replace('\n', "\n\n"),
+        ),
+        (
+            "tab-indented",
+            valid_pair
+                .certificate_pem
+                .lines()
+                .map(|line| format!("\t{line}\n"))
+                .collect::<String>(),
+            valid_pair
+                .private_key_pem
+                .lines()
+                .map(|line| format!("\t{line}\n"))
+                .collect::<String>(),
+        ),
+        (
+            "only key indented",
+            valid_pair.certificate_pem.clone(),
+            indent(&valid_pair.private_key_pem),
+        ),
+    ];
+    for (label, cert_in, key_in) in variants {
+        let out = validate_uploaded_custom_domain_certificate(
+            "status.example.com",
+            Some(&cert_in),
+            Some(&key_in),
+            now,
+        )?;
+        assert_eq!(
+            out.certificate_pem, clean.certificate_pem,
+            "{label}: certificate PEM must be canonical RFC 7468"
+        );
+        assert_eq!(
+            out.private_key_pem, clean.private_key_pem,
+            "{label}: private key PEM must be canonical RFC 7468"
+        );
+        assert!(
+            out.certificate_pem.lines().all(|l| !l.starts_with(' ')
+                && !l.starts_with('\t')
+                && !l.is_empty()
+                && l.len() <= 64),
+            "{label}: certificate lines must be canonical"
+        );
+        assert!(
+            out.private_key_pem.lines().all(|l| !l.starts_with(' ')
+                && !l.starts_with('\t')
+                && !l.is_empty()
+                && l.len() <= 64),
+            "{label}: key lines must be canonical"
+        );
+    }
+
     Ok(())
 }
 

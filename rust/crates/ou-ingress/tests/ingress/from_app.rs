@@ -57,7 +57,8 @@ async fn copies_the_custom_domains_certificates_where_nginx_serves_them_a_key_re
         Copied {
             certificates: 2,
             files_written: 4,
-            unchanged: false
+            write_failures: 0,
+            unchanged: false,
         }
     );
     for domain in ["status.acme.com", "dash.acme.com"] {
@@ -129,7 +130,8 @@ async fn asks_with_the_sets_last_etag_and_writes_nothing_when_the_app_answers_th
         Copied {
             certificates: 0,
             files_written: 0,
-            unchanged: true
+            write_failures: 0,
+            unchanged: true,
         }
     );
     let after = std::fs::metadata(&key)?;
@@ -632,7 +634,8 @@ async fn an_answer_that_is_not_the_certificates_says_why() -> TestResult {
         Ok(Copied {
             certificates: 1,
             files_written: 2,
-            unchanged: false
+            write_failures: 0,
+            unchanged: false,
         })
     );
     Ok(())
@@ -1195,7 +1198,8 @@ async fn your_own_certificate_for_host_is_copied_from_its_files_where_nginx_serv
         Copied {
             certificates: 1,
             files_written: 2,
-            unchanged: false
+            write_failures: 0,
+            unchanged: false,
         }
     );
     let served = ingress.file(&["ServerCerts", "oneuptime.acme.com.crt"]);
@@ -1230,7 +1234,8 @@ async fn your_own_certificate_for_host_is_copied_from_its_files_where_nginx_serv
         Copied {
             certificates: 1,
             files_written: 0,
-            unchanged: false
+            write_failures: 0,
+            unchanged: false,
         }
     );
     assert_eq!(ingress.calls().len(), 3);
@@ -1442,5 +1447,132 @@ async fn without_your_own_certificate_nothing_is_copied_from_files() -> TestResu
         Copied::default()
     );
     assert!(ingress.calls().is_empty());
+    Ok(())
+}
+
+/// Regression for #21741: when a custom domain's certificate files fail to write (e.g. ENOSPC or
+/// EISDIR), the ingress must NOT store the answer's ETag and must NOT claim all certificates were
+/// copied, so once disk space / permissions recover the very next round writes the missing domain
+/// even when the app's ETag has not changed.
+#[tokio::test]
+async fn a_custom_domain_that_could_not_be_written_is_retried_without_keeping_the_etag(
+) -> TestResult {
+    let app = App::start().await?;
+    let ingress = Ingress::new()?;
+    let blocked = ingress.file(&["StatusPageCerts", "retry.acme.com.crt"]);
+    std::fs::create_dir_all(&blocked)?;
+
+    // App honors ETag: if the ingress sends "etag-1", app answers unchanged with no cert lines.
+    app.answer(|request| {
+        if request.json()["etag"] == "etag-1" {
+            unchanged_answer("etag-1")
+        } else {
+            certificates_answer(
+                &[line_of("retry.acme.com", 1), line_of("good.acme.com", 1)],
+                "etag-1",
+            )
+        }
+    });
+
+    let from_app = ingress.copies_from_app(app.env());
+
+    // Round 1: retry.acme.com fails to write, good.acme.com succeeds; ETag must NOT be stored!
+    let first = from_app
+        .copy_set(Set::CustomDomains)
+        .await
+        .map_err(failed)?;
+    assert_eq!(first.certificates, 2);
+    assert_eq!(first.files_written, 2);
+    assert_eq!(first.write_failures, 1);
+    assert!(!first.unchanged);
+    assert!(
+        !ingress
+            .said(LogLevel::Info)
+            .iter()
+            .any(|line| line.contains("Every TLS certificate has been copied")),
+        "partial write failure must not log all certificates copied"
+    );
+
+    // Clear the write obstacle (simulating disk space freed) without changing the app's ETag.
+    std::fs::remove_dir_all(&blocked)?;
+
+    // Round 2: ingress must ask with an empty ETag so the app resends the set and writes retry.acme.com.
+    let second = from_app
+        .copy_set(Set::CustomDomains)
+        .await
+        .map_err(failed)?;
+    assert_eq!(second.certificates, 2);
+    assert_eq!(second.files_written, 2);
+    assert_eq!(second.write_failures, 0);
+    assert!(!second.unchanged);
+    assert_eq!(app.requests()[1].json()["etag"], "");
+    assert_eq!(
+        ingress.files_in("StatusPageCerts"),
+        [
+            "good.acme.com.crt",
+            "good.acme.com.key",
+            "retry.acme.com.crt",
+            "retry.acme.com.key"
+        ]
+    );
+
+    // Round 3: now that every certificate wrote cleanly, the ETag IS stored and app answers unchanged.
+    let third = from_app
+        .copy_set(Set::CustomDomains)
+        .await
+        .map_err(failed)?;
+    assert_eq!(app.requests()[2].json()["etag"], "etag-1");
+    assert!(third.unchanged);
+    assert_eq!(third.write_failures, 0);
+
+    Ok(())
+}
+
+/// Regression for #21737: malformed custom-domain PEMs already stored in the database (indented,
+/// flattened onto one line, or with blank lines/tabs) are rewritten as canonical 64-char RFC 7468
+/// PEM when the ingress writes them to disk for nginx.
+#[tokio::test]
+async fn indented_and_one_line_custom_domain_pem_is_written_canonically_for_nginx() -> TestResult {
+    let app = App::start().await?;
+    let ingress = Ingress::new()?;
+    let made = Made::new()?;
+    let indented_cert: String = made
+        .good
+        .certificate
+        .lines()
+        .map(|line| format!("    {line}\n"))
+        .collect();
+    let one_line_key = made.good.key.replace('\n', " ");
+    let line = format!(
+        "{}\n",
+        json!({
+            "domain": "status.acme.com",
+            "certificate": indented_cert,
+            "key": one_line_key,
+        })
+    );
+    app.answer_with(certificates_answer(&[line], "etag-pem"));
+
+    let copied = ingress
+        .copies_from_app(app.env())
+        .copy_set(Set::CustomDomains)
+        .await
+        .map_err(failed)?;
+    assert_eq!(copied.files_written, 2);
+    assert_eq!(copied.write_failures, 0);
+
+    let written_cert =
+        std::fs::read_to_string(ingress.file(&["StatusPageCerts", "status.acme.com.crt"]))?;
+    let written_key =
+        std::fs::read_to_string(ingress.file(&["StatusPageCerts", "status.acme.com.key"]))?;
+    assert!(written_cert.starts_with("-----BEGIN CERTIFICATE-----\n"));
+    assert!(written_cert.ends_with("-----END CERTIFICATE-----\n"));
+    assert!(written_cert
+        .lines()
+        .all(|l| !l.starts_with(' ') && !l.is_empty() && l.len() <= 64));
+    assert!(written_key.starts_with("-----BEGIN "));
+    assert!(written_key
+        .lines()
+        .all(|l| !l.starts_with(' ') && !l.is_empty() && l.len() <= 64));
     Ok(())
 }

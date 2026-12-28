@@ -44,7 +44,7 @@ use ou_admin::text::js_trim;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
-use crate::files::{node_error, write_if_changed, KeyOwner};
+use crate::files::{canonicalize_pem_for_nginx, node_error, write_if_changed, KeyOwner};
 use crate::from_database::Job;
 use crate::host_certificate::{self, fix_of, where_of, Level, SERVER_CERTS_FOLDER};
 use crate::nginx::configure_primary_host;
@@ -155,6 +155,8 @@ pub struct Copied {
     pub certificates: usize,
     /// The files whose bytes changed.
     pub files_written: usize,
+    /// Certificates whose files could not be written to disk (#21741).
+    pub write_failures: usize,
     /// Whether the app said nothing changed.
     pub unchanged: bool,
 }
@@ -314,6 +316,7 @@ struct Tally {
     last: Option<Value>,
     certificates: usize,
     files_written: usize,
+    write_failures: usize,
     primary_changed: bool,
 }
 
@@ -422,10 +425,13 @@ impl FromApp {
         let directory = self.paths.certificates_directory.join(set.folder());
         std::fs::create_dir_all(&directory)
             .map_err(|error| node_error(&error, "mkdir", &directory))?;
+        let certificate = canonicalize_pem_for_nginx(certificate);
+        let key = canonicalize_pem_for_nginx(key);
         let mut written = 0;
-        for (extension, content, is_private_key) in
-            [("crt", certificate, false), ("key", key, true)]
-        {
+        for (extension, content, is_private_key) in [
+            ("crt", certificate.as_ref(), false),
+            ("key", key.as_ref(), true),
+        ] {
             let path = directory.join(format!("{domain}.{extension}"));
             if write_if_changed(&path, content, is_private_key, self.owner.as_ref())
                 .map_err(|error| error.to_string())?
@@ -470,13 +476,16 @@ impl FromApp {
                     tally.primary_changed || (set == Set::PrimaryHost && written > 0);
             }
             Err(error) if set == Set::PrimaryHost => return Err(CopyError::Failed(error)),
-            Err(error) => self.say(
-                LogLevel::Error,
-                &format!(
-                    "Could not write the certificate of {}: {error}",
-                    domain_shown(&line)
-                ),
-            ),
+            Err(error) => {
+                tally.write_failures += 1;
+                self.say(
+                    LogLevel::Error,
+                    &format!(
+                        "Could not write the certificate of {}: {error}",
+                        domain_shown(&line)
+                    ),
+                );
+            }
         }
         Ok(())
     }
@@ -607,11 +616,17 @@ impl FromApp {
         };
         let hostname = {
             let mut state = self.state.lock();
-            state.etags[set.index()] = last
-                .get("etag")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            if tally.write_failures == 0 {
+                state.etags[set.index()] = last
+                    .get("etag")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+            } else {
+                // Do not keep the ETag when any certificate could not be written, so the next
+                // copy asks the app for the set again even when nothing changed (#21741).
+                state.etags[set.index()].clear();
+            }
             state
                 .primary_hostname
                 .clone()
@@ -631,6 +646,7 @@ impl FromApp {
         Ok(Copied {
             certificates: tally.certificates,
             files_written: tally.files_written,
+            write_failures: tally.write_failures,
             unchanged: last.get("unchanged") == Some(&Value::Bool(true)),
         })
     }
@@ -707,6 +723,7 @@ impl FromApp {
         Ok(Copied {
             certificates: 1,
             files_written,
+            write_failures: 0,
             unchanged: false,
         })
     }
@@ -755,7 +772,7 @@ impl FromApp {
                 return Ok(());
             }
             let copied = self.copy_set(set).await;
-            count(copied.is_ok());
+            count(copied.as_ref().is_ok_and(|c| c.write_failures == 0));
             match copied {
                 Ok(copied) => {
                     let first = {
@@ -764,19 +781,38 @@ impl FromApp {
                         state.refusal = None;
                         !state.copies.has_copied(set.index())
                     };
-                    // Once, and whenever something changed: not on every unchanged answer.
-                    if first || copied.files_written > 0 {
+                    if copied.write_failures > 0 {
+                        let retry = if self.has_copied(set) {
+                            interval
+                        } else {
+                            FIRST_COPY_RETRY
+                        };
                         self.say(
-                            LogLevel::Info,
+                            LogLevel::Error,
                             &format!(
-                                "Copied {} from the app: {}, {} written.",
+                                "Copied {} from the app with {}: {}, {} written. Trying again in {} seconds.",
                                 set.description(),
+                                counted(copied.write_failures, "write failure", "write failures"),
                                 counted(copied.certificates, "certificate", "certificates"),
-                                counted(copied.files_written, "file", "files")
+                                counted(copied.files_written, "file", "files"),
+                                retry.as_secs()
                             ),
                         );
+                    } else {
+                        // Once, and whenever something changed: not on every unchanged answer.
+                        if first || copied.files_written > 0 {
+                            self.say(
+                                LogLevel::Info,
+                                &format!(
+                                    "Copied {} from the app: {}, {} written.",
+                                    set.description(),
+                                    counted(copied.certificates, "certificate", "certificates"),
+                                    counted(copied.files_written, "file", "files")
+                                ),
+                            );
+                        }
+                        self.mark_copied(set);
                     }
-                    self.mark_copied(set);
                 }
                 Err(CopyError::FallBack(message)) => return Err(CopyError::FallBack(message)),
                 Err(error) => {
@@ -858,6 +894,19 @@ impl FromApp {
                 continue;
             }
             match self.copy_set(set).await {
+                Ok(copied) if copied.write_failures > 0 => {
+                    self.say(
+                        LogLevel::Error,
+                        &format!(
+                            "Copied {} from the app with {}: {}, {} written.",
+                            set.description(),
+                            counted(copied.write_failures, "write failure", "write failures"),
+                            counted(copied.certificates, "certificate", "certificates"),
+                            counted(copied.files_written, "file", "files")
+                        ),
+                    );
+                    status = 1;
+                }
                 Ok(copied) => self.say(
                     LogLevel::Info,
                     &format!(
