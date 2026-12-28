@@ -388,6 +388,7 @@ pub(super) struct Handed {
     table: &'static str,
     pub(super) data: Map<String, Value>,
     misc: Map<String, Value>,
+    defer_state_change_feed: bool,
 }
 
 /// How the state timeline stand-in answers.
@@ -404,6 +405,7 @@ enum Timelines {
 pub(super) struct StandIns {
     pool: PgPool,
     handed: Mutex<Vec<Handed>>,
+    resumed_defers: Mutex<Vec<(&'static str, bool)>>,
     timelines: Mutex<Timelines>,
 }
 
@@ -412,6 +414,7 @@ impl StandIns {
         Arc::new(Self {
             pool: pool.clone(),
             handed: Mutex::new(Vec::new()),
+            resumed_defers: Mutex::new(Vec::new()),
             timelines: Mutex::new(Timelines::Written),
         })
     }
@@ -463,6 +466,7 @@ impl ModelHooks for StandIns {
             table,
             data: create_by.data.clone(),
             misc: create_by.misc_data_props.clone(),
+            defer_state_change_feed: create_by.defer_state_change_feed,
         });
         let Some((kind, is_timeline)) = kind_of(table) else {
             return Ok(OnCreate::new(create_by));
@@ -509,9 +513,15 @@ impl ModelHooks for StandIns {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
+        if on_create.resumed.is_some() {
+            self.resumed_defers.lock().push((
+                ctx.table.table_name,
+                on_create.create_by.defer_state_change_feed,
+            ));
+        }
         // A state timeline moves its record to its state.
         if let Some((kind, true)) = kind_of(ctx.table.table_name) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -2738,6 +2748,97 @@ async fn grouped_monitor_resolves_many_series_together_and_reads_each_table_once
         )
         .await;
     assert!(opened.is_empty(), "{opened:?}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitor_evaluation_defers_state_change_feeds_on_resolve_and_timeline_recovery(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let node = Node::load()?;
+    let base = node.scenario("offline-opens")?;
+    seed_project(&pool, &node, base).await?;
+    let monitor_id = node.monitor_id()?;
+    let (online, _) = (node.id("online")?, node.id("offline")?);
+    seed_monitor(&pool, &node, monitor_id, "Shop", node.steps(), online).await?;
+    let stand_ins = StandIns::new(&pool);
+    let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
+    let statuses = Statuses::at(online);
+    let evaluator = PgMonitorEvaluator::new(
+        pool.clone(),
+        statuses,
+        records,
+        Arc::new(LocalCacheBackend::new(100)),
+    );
+    let at = now()?;
+
+    // 1. Go down (opens incidents + alert), then recover (resolves them).
+    let down = evaluator
+        .evaluate_probe_response(&base["check"], at)
+        .await?;
+    assert!(!down.incidents_opened.is_empty());
+    assert!(!down.alerts_opened.is_empty());
+
+    let up_check = node.scenario("online-resolves")?["check"].clone();
+    let up = evaluator
+        .evaluate_probe_response(&up_check, at + chrono::Duration::seconds(10))
+        .await?;
+    assert!(!up.incidents_resolved.is_empty());
+    assert!(!up.alerts_resolved.is_empty());
+
+    for table in ["IncidentStateTimeline", "AlertStateTimeline"] {
+        let handed = stand_ins.handed(table);
+        assert!(!handed.is_empty(), "expected {table} creates on resolve");
+        assert!(
+            handed.iter().all(|item| item.defer_state_change_feed),
+            "every {table} written during evaluation must defer state-change feeds: {handed:?}"
+        );
+    }
+
+    // 2. Interrupted timeline recovery (`follow_its_timeline` -> `go_on_with_create`) must also
+    //    set `defer_state_change_feed = true`.
+    let down_again = evaluator
+        .evaluate_probe_response(&base["check"], at + chrono::Duration::seconds(20))
+        .await?;
+    let inc_id = *down_again
+        .incidents_opened
+        .first()
+        .ok_or("expected reopened incident")?;
+    let resolved_state: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "IncidentState"
+           WHERE "projectId" = $1 AND "isResolvedState" = TRUE LIMIT 1"#,
+    )
+    .bind(node.project_id()?)
+    .fetch_one(&pool)
+    .await?;
+    // Seed a timeline row in resolved state while Incident.currentIncidentStateId is still open,
+    // and force the stand-in to reject a duplicate timeline so `follow_its_timeline` runs.
+    sqlx::query(
+        r#"INSERT INTO "IncidentStateTimeline"
+             ("_id", "version", "projectId", "incidentId", "incidentStateId", "startsAt")
+           VALUES ($1, 1, $2, $3, $4, now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(node.project_id()?)
+    .bind(inc_id)
+    .bind(resolved_state)
+    .execute(&pool)
+    .await?;
+    *stand_ins.timelines.lock() = Timelines::AlreadyInState;
+    let recovered = evaluator
+        .evaluate_probe_response(&up_check, at + chrono::Duration::seconds(30))
+        .await?;
+    assert!(recovered.incidents_resolved.contains(&inc_id));
+    let resumed = stand_ins.resumed_defers.lock().clone();
+    assert!(
+        resumed
+            .iter()
+            .any(|&(table, defers)| table == "IncidentStateTimeline" && defers),
+        "expected follow_its_timeline to resume with defer_state_change_feed = true, got {resumed:?}"
+    );
 
     Ok(())
 }

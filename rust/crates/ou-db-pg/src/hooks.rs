@@ -105,6 +105,11 @@ pub struct CreateBy {
     /// after `create` returns and release `RecordCreatedFollowUp` itself (Node's
     /// `CreatedNotificationHold`, as the `Caller`, e.g. `ToolImportApplier::create_policy`).
     pub caller_holds_follow_up: bool,
+    /// Set only by server code (never from request JSON) when a state change's feed and chat
+    /// message must be posted through the follow-up queue rather than awaited inside the create
+    /// (for example inside a monitor evaluation so a slow or rate-limited chat tool cannot hold
+    /// up monitoring).
+    pub defer_state_change_feed: bool,
     /// What the create is decided by together with its `INSERT` (Node's `getCreateLimit`): its
     /// `on_before_create` hooks add to it (`ProjectCountLimit::hold`), and so may the server code
     /// that asks for the create.
@@ -124,6 +129,7 @@ impl CreateBy {
             fields_left_out: Vec::new(),
             server_set_columns: PgRow::new(),
             caller_holds_follow_up: false,
+            defer_state_change_feed: false,
             limits: Vec::new(),
             writes: Vec::new(),
         }

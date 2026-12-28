@@ -167,7 +167,9 @@ impl MonitorRecords {
     }
 
     /// `data` created in `table_name` through the shared service, as Node's
-    /// services create it for OneUptime itself (`isRoot`).
+    /// services create it for OneUptime itself (`isRoot`). State-change feeds are
+    /// always deferred to the follow-up queue so a monitor evaluation never waits
+    /// on Slack, Microsoft Teams, or another chat tool (#21677).
     pub(super) async fn create(
         &self,
         table_name: &str,
@@ -177,6 +179,7 @@ impl MonitorRecords {
         let table = find_table(table_name).ok_or(DbError::NotFound(table_name.to_string()))?;
         let mut create = CreateBy::new(data, InteractionProps::root());
         create.misc_data_props = misc;
+        create.defer_state_change_feed = true;
         Ok(self.service.create_with(table, create).await?.record)
     }
 
@@ -596,6 +599,7 @@ impl MonitorRecords {
         let timeline = find_table(name).ok_or(DbError::NotFound(name.to_string()))?;
         let mut go_on = CreateBy::new(PgRow::new(), InteractionProps::root());
         go_on.misc_data_props = misc;
+        go_on.defer_state_change_feed = true;
         self.service
             .go_on_with_create(timeline, line, go_on, Value::Null)
             .await?;

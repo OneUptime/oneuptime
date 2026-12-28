@@ -325,85 +325,74 @@ impl PgService {
         Ok(Some(created))
     }
 
+    async fn prepare_raw_create_input(
+        &self,
+        table: &'static PgTableDescriptor,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        // Node's coerceBooleanColumns: every switch as it will be stored, before any check, plan
+        // or hook reads one.
+        make_switches_booleans(table, &mut create_by.data);
+        read_typed_values(table, &mut create_by.data)?;
+        read_empty_lists(table, &mut create_by.data);
+        RbacEngine::assert_credential_can_write(&create_by.props, DatabaseRequestType::Create)?;
+        boxed(|| self.assert_product_is_on_for_write(table, &create_by.props)).await?;
+        enforce_tenant_relation_matches_scalar(table, &mut create_by.data, &create_by.props)?;
+        fill_id_columns_from_relations(
+            table,
+            &mut create_by.data,
+            &create_by.props,
+            DatabaseRequestType::Create,
+            &mut create_by.fields_left_out,
+        )?;
+        refuse_an_id_from_the_caller(&create_by.data, &create_by.props)
+    }
+
     async fn create_pipeline(
         &self,
         ctx: HookContext<'_>,
         hooks: Option<&dyn ModelHooks>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
         handed_back: &mut Option<OnCreate>,
         statement: &mut FailedStatement,
     ) -> Result<CreateResult, DbError> {
         let table = ctx.table;
-        let CreateBy {
-            data: mut raw_data,
-            misc_data_props,
-            props,
-            mut fields_left_out,
-            server_set_columns,
-            caller_holds_follow_up,
-            limits,
-            writes,
-        } = create_by;
-        // Node's coerceBooleanColumns: every switch as it will be stored, before any check, plan
-        // or hook reads one.
-        make_switches_booleans(table, &mut raw_data);
-        read_typed_values(table, &mut raw_data)?;
-        read_empty_lists(table, &mut raw_data);
-        RbacEngine::assert_credential_can_write(&props, DatabaseRequestType::Create)?;
-        boxed(|| self.assert_product_is_on_for_write(table, &props)).await?;
-        enforce_tenant_relation_matches_scalar(table, &mut raw_data, &props)?;
-        fill_id_columns_from_relations(
-            table,
-            &mut raw_data,
-            &props,
-            DatabaseRequestType::Create,
-            &mut fields_left_out,
-        )?;
-
-        refuse_an_id_from_the_caller(&raw_data, &props)?;
-        let hooks = hooks.filter(|_| !props.ignore_hooks);
+        self.prepare_raw_create_input(table, &mut create_by).await?;
+        let hooks = hooks.filter(|_| !create_by.props.ignore_hooks);
         // A new project (`Project`, `tenant_column == Some("_id")`) resolves its own plan in
         // `on_before_create` (`ProjectHooks`, matching Node's `ProjectService.getNewProjectProps`).
         // Defer per-column billing checks until after `on_before_create` so settings are checked
         // against the new project's plan rather than the request's prior project (or none).
         let defer_column_billing = hooks.is_some() && table.tenant_column == Some("_id");
-        let pre_hook_plan = props.current_plan;
+        let pre_hook_plan = create_by.props.current_plan;
         let rbac_res = self
             .config
             .rbac
             .check_create_permission_with_column_billing(
                 table,
-                &raw_data,
-                &props,
-                fields_left_out,
+                &create_by.data,
+                &create_by.props,
+                std::mem::take(&mut create_by.fields_left_out),
                 !defer_column_billing,
             )?;
-        refuse_values_no_switch_stores(table, &raw_data)?;
-        refuse_unknown_time_zones(table, &raw_data)?;
-        let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
+        refuse_values_no_switch_stores(table, &create_by.data)?;
+        refuse_unknown_time_zones(table, &create_by.data)?;
+        let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &create_by.props);
         // What is taken out of the create, or written over, may be anything.
         refuse_values_that_are_no_id(table, &rbac_res.data, &server_only_sent)?;
         let mut data = rbac_res.data;
         // Read off what the caller sent, before anything is added to it.
-        let picks = archived_picks::picks_of(table, &data, &props);
-        let unknown_choices = unknown_choices_sent(table, &data, &props);
+        let picks = archived_picks::picks_of(table, &data, &create_by.props);
+        let unknown_choices = unknown_choices_sent(table, &data, &create_by.props);
         // Node's ServerSetColumns: what OneUptime writes on the caller's create, once the
         // caller's own columns are checked - a column of the table only.
-        for (column, value) in &server_set_columns {
+        for (column, value) in &create_by.server_set_columns {
             if find_column(table, column).is_some() {
                 data.insert(column.clone(), value.clone());
             }
         }
-        let mut create_by = CreateBy {
-            data,
-            misc_data_props,
-            props,
-            fields_left_out: rbac_res.fields_left_out,
-            server_set_columns,
-            caller_holds_follow_up,
-            limits,
-            writes,
-        };
+        create_by.data = data;
+        create_by.fields_left_out = rbac_res.fields_left_out;
         normalize_bytea_base64_for_hooks(table, &mut create_by.data);
         // What the create asks for may stand already (Node's `create` overrides).
         if let Some(hooks) = hooks {
@@ -1104,6 +1093,7 @@ impl PgService {
             fields_left_out: checked.fields_left_out,
             server_set_columns: PgRow::new(),
             caller_holds_follow_up: false,
+            defer_state_change_feed: false,
             limits: Vec::new(),
             writes: Vec::new(),
         };

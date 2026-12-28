@@ -118,6 +118,7 @@ struct Call {
 struct Workspaces {
     calls: Vec<Call>,
     next: u32,
+    hang_post_message: bool,
 }
 
 type Shared = Arc<Mutex<Workspaces>>;
@@ -132,14 +133,22 @@ async fn answer(State(shared): State<Shared>, method: Method, uri: Uri, body: By
                 .collect(),
         )
     });
-    let mut state = shared.lock();
-    state.calls.push(Call {
-        method: method.to_string(),
-        path: path.clone(),
-        body: body.clone(),
-    });
-    state.next += 1;
-    let next = state.next;
+    let (next, hang) = {
+        let mut state = shared.lock();
+        state.calls.push(Call {
+            method: method.to_string(),
+            path: path.clone(),
+            body: body.clone(),
+        });
+        state.next += 1;
+        (
+            state.next,
+            state.hang_post_message && path == "/api/chat.postMessage",
+        )
+    };
+    if hang {
+        std::future::pending::<()>().await;
+    }
     let ok = |answer: Value| Json(answer).into_response();
     match (method.as_str(), path.as_str()) {
         ("POST", "/api/conversations.create") => {
@@ -3584,6 +3593,206 @@ async fn editing_a_resolved_incident_or_resolving_with_edit_does_not_queue_video
         count_video_call_jobs(world.pool.clone(), open_incident).await?,
         1,
         "moving to an ongoing state with a field edit should queue RecordVideoCalls once"
+    );
+
+    Ok(())
+}
+
+/// #21677: a state change created with `CreateBy::defer_state_change_feed = true` (as monitor
+/// evaluations do on resolve) never awaits Slack or Teams inside the create, even when Slack never
+/// answers `chat.postMessage`, and propagates deferral when an alert auto-resolves its linked
+/// incident.
+#[test]
+fn deferred_state_change_feed_resolves_without_waiting_on_hanging_slack() -> TestResult {
+    on_a_deep_stack(deferred_state_change_feed_resolves_with_hanging_slack)
+}
+
+async fn deferred_state_change_feed_resolves_with_hanging_slack() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    world
+        .rule_for("Alert", "Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+
+    // Enable auto-resolve of linked incidents when all linked alerts resolve.
+    world
+        .execute(format!(
+            r#"UPDATE "Project" SET "resolveIncidentWhenAllLinkedAlertsResolved" = TRUE
+               WHERE "_id" = '{}'"#,
+            world.project
+        ))
+        .await?;
+    let (alert_severity, _) = world.seed_other_kinds().await?;
+    let alert_resolved = Uuid::new_v4();
+    world
+        .execute(format!(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order",
+                   "isResolvedState")
+               VALUES ('{alert_resolved}', 1, '{}', 'Resolved', '#22c55e', 2, TRUE)"#,
+            world.project
+        ))
+        .await?;
+
+    let incident_1 = world
+        .create(
+            "Incident",
+            json!({
+                "projectId": world.project,
+                "title": "Checkout down",
+                "incidentSeverityId": world.severity,
+            }),
+            json!({}),
+        )
+        .await?;
+    let incident_2 = world
+        .create(
+            "Incident",
+            json!({
+                "projectId": world.project,
+                "title": "API latency",
+                "incidentSeverityId": world.severity,
+            }),
+            json!({}),
+        )
+        .await?;
+    let alert_1 = world
+        .create(
+            "Alert",
+            json!({
+                "projectId": world.project,
+                "title": "High p99 latency",
+                "alertSeverityId": alert_severity,
+            }),
+            json!({}),
+        )
+        .await?;
+    world
+        .execute(format!(
+            r#"INSERT INTO "IncidentAlert" ("_id", "version", "projectId", "incidentId", "alertId")
+               VALUES ('{}', 1, '{}', '{incident_2}', '{alert_1}')"#,
+            Uuid::new_v4(),
+            world.project
+        ))
+        .await?;
+
+    // Finish initial RecordCreatedFollowUp jobs so Created cards are already announced and
+    // subsequent state changes are not held behind Created.
+    world.run_follow_up(&incident_1).await?;
+    world.run_follow_up(&incident_2).await?;
+    world.run_follow_up(&alert_1).await?;
+
+    // Make Slack's chat.postMessage hang forever, and clear recorded calls.
+    {
+        let mut ws = world.workspaces.lock();
+        ws.calls.clear();
+        ws.hang_post_message = true;
+    }
+
+    // 1. Resolve incident_1 with typed `defer_state_change_feed = true`.
+    let (_, resolved_state) = world.states[2];
+    let inc_timeline_table =
+        find_table("IncidentStateTimeline").ok_or("IncidentStateTimeline table")?;
+    let mut create_inc = CreateBy::new(
+        json!({
+            "projectId": world.project,
+            "incidentId": incident_1,
+            "incidentStateId": resolved_state,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        InteractionProps::root(),
+    );
+    create_inc.defer_state_change_feed = true;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        world.service.create_with(inc_timeline_table, create_inc),
+    )
+    .await
+    .map_err(|_| "resolving incident hung waiting on Slack chat.postMessage")??;
+
+    // 2. Resolve alert_1 with typed `defer_state_change_feed = true` -> must auto-resolve
+    //    linked incident_2 WITHOUT waiting on Slack either!
+    let alert_timeline_table =
+        find_table("AlertStateTimeline").ok_or("AlertStateTimeline table")?;
+    let mut create_alert = CreateBy::new(
+        json!({
+            "projectId": world.project,
+            "alertId": alert_1,
+            "alertStateId": alert_resolved,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        InteractionProps::root(),
+    );
+    create_alert.defer_state_change_feed = true;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        world
+            .service
+            .create_with(alert_timeline_table, create_alert),
+    )
+    .await
+    .map_err(|_| {
+        "resolving alert (and linked incident) hung waiting on Slack chat.postMessage"
+    })??;
+
+    let post_calls_while_hanging = world
+        .workspaces
+        .lock()
+        .calls
+        .iter()
+        .filter(|c| c.path == "/api/chat.postMessage")
+        .count();
+    assert_eq!(
+        post_calls_while_hanging, 0,
+        "deferred state changes must not call Slack chat.postMessage inline"
+    );
+
+    // Confirm RecordStateChangeFollowUp jobs were queued for incident_1, alert_1, AND incident_2!
+    let queued_records: Vec<String> = sqlx::query_scalar(
+        r#"SELECT LOWER("payload"->'data'->>'recordId') FROM "ou_jobs"
+           WHERE "queue" = 'RecordCreatedFollowUp'
+             AND "payload"->>'jobName' = 'RecordStateChangeFollowUp'"#,
+    )
+    .fetch_all(&world.pool)
+    .await?;
+    for expected in [&incident_1, &alert_1, &incident_2] {
+        assert!(
+            queued_records.contains(&expected.to_ascii_lowercase()),
+            "expected RecordStateChangeFollowUp queued for {expected}, got {queued_records:?}"
+        );
+    }
+
+    // Now unblock Slack and run incident_1's deferred job: the resolved message goes out.
+    world.workspaces.lock().hang_post_message = false;
+    let payload: Value = sqlx::query_scalar(
+        r#"SELECT "payload" FROM "ou_jobs"
+           WHERE "queue" = 'RecordCreatedFollowUp'
+             AND "payload"->>'jobName' = 'RecordStateChangeFollowUp'
+             AND "payload"->'data'->>'recordId' ILIKE $1
+           LIMIT 1"#,
+    )
+    .bind(&incident_1)
+    .fetch_one(&world.pool)
+    .await?;
+    world
+        .run_job(
+            "RecordStateChangeFollowUp",
+            FollowUpHandlerKind::RecordStateChange,
+            payload,
+        )
+        .await?;
+    let post_calls_after = world.sent_soon("chat.postMessage", 1).await;
+    assert!(
+        !post_calls_after.is_empty(),
+        "expected RecordStateChangeFollowUp worker to post resolved message to Slack"
     );
 
     Ok(())
