@@ -17,9 +17,9 @@ pub(super) use crate::postmortem::{
     read_awareness_update, with_awareness_person, write_awareness_left, write_awareness_update,
     AwarenessOwnershipStore, PostmortemDocumentKnownState, PostmortemDocumentStore,
     PostmortemSettleResult, PostmortemWriteBack, ReleasedRoomAwareness,
-    MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN, POSTMORTEM_EDITING_SESSION_IDLE_MS,
-    POSTMORTEM_SESSION_CLOSE_GRACE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
-    POSTMORTEM_WRITE_BACK_QUIET_MS,
+    MAX_AWARENESS_CLIENTS_PER_UPDATE, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
+    POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_SESSION_CLOSE_GRACE_MS,
+    POSTMORTEM_WRITE_BACK_MAX_WAIT_MS, POSTMORTEM_WRITE_BACK_QUIET_MS,
 };
 pub(super) use crate::protocol::{
     EngineOpenPayload, EnginePacket, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,
@@ -1035,17 +1035,16 @@ impl RealtimeServer {
         released: Vec<ReleasedRoomAwareness>,
     ) {
         for item in released {
-            if item.clients.is_empty() {
-                continue;
+            for chunk in item.clients.chunks(MAX_AWARENESS_CLIENTS_PER_UPDATE) {
+                let update = BASE64_STANDARD.encode(write_awareness_left(chunk));
+                self.broadcast_postmortem_awareness(
+                    &item.tenant_id,
+                    &item.incident_id,
+                    update,
+                    Some(socket_id),
+                )
+                .await;
             }
-            let update = BASE64_STANDARD.encode(write_awareness_left(&item.clients));
-            self.broadcast_postmortem_awareness(
-                &item.tenant_id,
-                &item.incident_id,
-                update,
-                Some(socket_id),
-            )
-            .await;
         }
     }
 
@@ -1061,36 +1060,45 @@ impl RealtimeServer {
             if item.clients.is_empty() {
                 continue;
             }
-            let update = BASE64_STANDARD.encode(write_awareness_left(&item.clients));
-            let evt = PostmortemDocumentEvent {
-                kind: PostmortemDocumentEventKind::Awareness,
-                update,
-            };
             let room = postmortem_document_room_id(&item.tenant_id, &item.incident_id);
-            let payload = json!(&evt);
-            for other_sid in self.rooms.sockets_in_room(&room) {
-                if other_sid == socket_id {
-                    continue;
+            let recipients: Vec<String> = self
+                .rooms
+                .sockets_in_room(&room)
+                .into_iter()
+                .filter(|other_sid| {
+                    other_sid != socket_id && self.sessions.get_active_session(other_sid).is_some()
+                })
+                .collect();
+            let mut cluster_messages = Vec::new();
+            for chunk in item.clients.chunks(MAX_AWARENESS_CLIENTS_PER_UPDATE) {
+                let update = BASE64_STANDARD.encode(write_awareness_left(chunk));
+                let evt = PostmortemDocumentEvent {
+                    kind: PostmortemDocumentEventKind::Awareness,
+                    update,
+                };
+                let payload = json!(&evt);
+                for other_sid in &recipients {
+                    if let Some(sock) = self.get_socket(other_sid) {
+                        sock.emit_event(&room, payload.clone());
+                    }
                 }
-                if self.sessions.get_active_session(&other_sid).is_none() {
-                    continue;
-                }
-                if let Some(sock) = self.get_socket(&other_sid) {
-                    sock.emit_event(&room, payload.clone());
-                }
-            }
-            let bus = self.bus.clone();
-            let cluster_msg = ClusterMessage::PostmortemEvent {
-                origin: bus.node_id().to_string(),
-                tenant_id: item.tenant_id,
-                incident_id: item.incident_id,
-                event: evt,
-                exclude_socket_id: Some(socket_id.to_string()),
-            };
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    let _ = bus.publish_cluster(&cluster_msg).await;
+                cluster_messages.push(ClusterMessage::PostmortemEvent {
+                    origin: self.bus.node_id().to_string(),
+                    tenant_id: item.tenant_id.clone(),
+                    incident_id: item.incident_id.clone(),
+                    event: evt,
+                    exclude_socket_id: Some(socket_id.to_string()),
                 });
+            }
+            if !cluster_messages.is_empty() {
+                let bus = self.bus.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        for cluster_msg in cluster_messages {
+                            let _ = bus.publish_cluster(&cluster_msg).await;
+                        }
+                    });
+                }
             }
         }
     }
@@ -1665,5 +1673,161 @@ fn keep_readers_before(
 async fn publish_from_no_server(bus: &RealtimeBus, message: &ClusterMessage) {
     if let Err(error) = bus.publish_cluster(message).await {
         tracing::warn!(%error, "The pages open on a postmortem could not be told that it changed");
+    }
+}
+
+#[cfg(test)]
+mod release_chunk_tests {
+    use super::*;
+    use crate::access::{AuthProviderError, RealtimeAuthProvider};
+    use crate::bus::{ClusterMessage, RealtimeBus};
+    use async_trait::async_trait;
+    use ou_cache::{CacheError, PubSubBackend};
+    use tokio::sync::{broadcast, mpsc};
+
+    #[derive(Debug)]
+    struct NoopAuth;
+
+    #[async_trait]
+    impl RealtimeAuthProvider for NoopAuth {
+        async fn authenticate_join(
+            &self,
+            _creds: &HandshakeCredentials,
+            _tenant_id: &str,
+            _model_name: Option<&str>,
+        ) -> Result<HandshakeAuthResult, AuthProviderError> {
+            Ok(HandshakeAuthResult::NotAuthorized)
+        }
+
+        async fn load_reader(
+            &self,
+            _identity: &RealtimeReaderIdentity,
+            _project_id: &str,
+        ) -> Result<Option<RealtimeReader>, AuthProviderError> {
+            Ok(None)
+        }
+
+        async fn reads_every_record(&self, _reader: &RealtimeReader, _model_name: &str) -> bool {
+            false
+        }
+
+        async fn get_readable_ids(
+            &self,
+            _reader: &RealtimeReader,
+            _model_name: &str,
+            _model_ids: &[String],
+            _include_deleted: bool,
+        ) -> Result<Vec<String>, AuthProviderError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct CapturePubSub {
+        tx: broadcast::Sender<ClusterMessage>,
+    }
+
+    impl CapturePubSub {
+        fn new() -> Self {
+            let (tx, _) = broadcast::channel(32);
+            Self { tx }
+        }
+    }
+
+    #[async_trait]
+    impl PubSubBackend for CapturePubSub {
+        async fn publish(&self, _channel: &str, payload: String) -> Result<(), CacheError> {
+            if let Ok(msg) = serde_json::from_str::<ClusterMessage>(&payload) {
+                let _ = self.tx.send(msg);
+            }
+            Ok(())
+        }
+
+        async fn subscribe(&self, _channel: &str) -> Result<mpsc::Receiver<String>, CacheError> {
+            let (_tx, rx) = mpsc::channel(1);
+            Ok(rx)
+        }
+    }
+
+    #[tokio::test]
+    async fn released_awareness_broadcasts_chunk_large_client_lists() {
+        let pubsub = Arc::new(CapturePubSub::new());
+        let server = RealtimeServerBuilder::new(
+            Arc::new(NoopAuth),
+            Arc::new(InMemoryPostmortemDocumentStore::default()),
+            RealtimeBus::with_pubsub(pubsub.clone()),
+        )
+        .start()
+        .await;
+        assert!(server.is_ok());
+        let Ok(server) = server else {
+            return;
+        };
+        let mut rx = pubsub.tx.subscribe();
+
+        let total = MAX_AWARENESS_CLIENTS_PER_UPDATE * 2 + 3;
+        let clients: Vec<(u64, u64)> = (1..=total as u64).map(|id| (id, id)).collect();
+        let released = vec![ReleasedRoomAwareness {
+            tenant_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            incident_id: "22222222-2222-4222-8222-222222222222".to_string(),
+            clients: clients.clone(),
+        }];
+
+        // Async path chunks into 3 frames (16, 16, 3), each decodable by read_awareness_update.
+        server
+            .broadcast_released_awareness("sock-a", released.clone())
+            .await;
+        let mut decoded_async = Vec::new();
+        for expected_len in [
+            MAX_AWARENESS_CLIENTS_PER_UPDATE,
+            MAX_AWARENESS_CLIENTS_PER_UPDATE,
+            3,
+        ] {
+            let msg = rx.try_recv();
+            assert!(
+                matches!(msg, Ok(ClusterMessage::PostmortemEvent { .. })),
+                "expected PostmortemEvent, got {msg:?}"
+            );
+            if let Ok(ClusterMessage::PostmortemEvent { event, .. }) = msg {
+                let raw = BASE64_STANDARD.decode(&event.update);
+                assert!(raw.is_ok());
+                if let Ok(raw) = raw {
+                    let entries = read_awareness_update(&raw);
+                    assert!(entries.is_some());
+                    if let Some(entries) = entries {
+                        assert_eq!(entries.len(), expected_len);
+                        decoded_async.extend(entries.into_iter().map(|e| e.client_id));
+                    }
+                }
+            }
+        }
+        assert_eq!(decoded_async, (1..=total as u64).collect::<Vec<_>>());
+
+        // Sync path also chunks into 3 bounded frames.
+        server.broadcast_released_awareness_sync("sock-a", released);
+        let mut decoded_sync = Vec::new();
+        for expected_len in [
+            MAX_AWARENESS_CLIENTS_PER_UPDATE,
+            MAX_AWARENESS_CLIENTS_PER_UPDATE,
+            3,
+        ] {
+            let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+            assert!(
+                matches!(msg, Ok(Ok(ClusterMessage::PostmortemEvent { .. }))),
+                "expected PostmortemEvent, got {msg:?}"
+            );
+            if let Ok(Ok(ClusterMessage::PostmortemEvent { event, .. })) = msg {
+                let raw = BASE64_STANDARD.decode(&event.update);
+                assert!(raw.is_ok());
+                if let Ok(raw) = raw {
+                    let entries = read_awareness_update(&raw);
+                    assert!(entries.is_some());
+                    if let Some(entries) = entries {
+                        assert_eq!(entries.len(), expected_len);
+                        decoded_sync.extend(entries.into_iter().map(|e| e.client_id));
+                    }
+                }
+            }
+        }
+        assert_eq!(decoded_sync, (1..=total as u64).collect::<Vec<_>>());
     }
 }

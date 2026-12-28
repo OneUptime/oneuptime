@@ -16,13 +16,16 @@
 //! - without Valkey, and while it does not answer, a replica goes by what its own sockets speak
 //!   for: cursors go on moving, and the next refresh puts its claims in Valkey.
 
-use super::awareness::{AwarenessEntry, AwarenessOwnershipTracker, ReleasedRoomAwareness};
+use super::awareness::{
+    AwarenessEntry, AwarenessOwnershipTracker, ReleasedRoomAwareness,
+    MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM,
+};
 use crate::rooms::postmortem_document_room_id;
 use fred::interfaces::{ClientLike as _, LuaInterface as _};
 use fred::prelude::{Client, FromValue};
 use ou_cache::CacheBackend;
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// What every claim's key begins with (`POSTMORTEM_AWARENESS_CLAIM_KEY_PREFIX`).
@@ -113,22 +116,42 @@ struct LocalClaims {
     speakers: AwarenessOwnershipTracker,
     /// The claims Valkey is being asked about, with how many ask: a refresh leaves them alone.
     asked: HashMap<String, usize>,
+    /// Distinct new clients currently being claimed per `(socket_id, room_id)`, so concurrent
+    /// awareness frames from one socket cannot exceed [`MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM`].
+    claiming: HashMap<(String, String), HashMap<u64, usize>>,
 }
 
 /// The claims a page's update asks Valkey about, until it is answered or given up.
 struct AskedClaims<'a> {
     local: &'a Mutex<LocalClaims>,
     keys: Vec<String>,
+    socket_room: (String, String),
+    claimed_ids: Vec<u64>,
 }
 
 impl Drop for AskedClaims<'_> {
     fn drop(&mut self) {
-        let asked = &mut self.local.lock().asked;
+        let mut local = self.local.lock();
         for key in &self.keys {
-            if let Some(asking) = asked.get_mut(key) {
+            if let Some(asking) = local.asked.get_mut(key) {
                 *asking -= 1;
                 if *asking == 0 {
-                    asked.remove(key);
+                    local.asked.remove(key);
+                }
+            }
+        }
+        if !self.claimed_ids.is_empty() {
+            if let Some(in_flight) = local.claiming.get_mut(&self.socket_room) {
+                for client_id in &self.claimed_ids {
+                    if let Some(count) = in_flight.get_mut(client_id) {
+                        *count -= 1;
+                        if *count == 0 {
+                            in_flight.remove(client_id);
+                        }
+                    }
+                }
+                if in_flight.is_empty() {
+                    local.claiming.remove(&self.socket_room);
                 }
             }
         }
@@ -215,19 +238,47 @@ impl AwarenessOwnershipStore {
             return claim_here(entries);
         };
 
-        // A client another page of this replica speaks for is refused without asking Valkey.
+        // A client another page of this replica speaks for, or a new client beyond this socket's
+        // per-room cap, is refused locally without touching Valkey.
         let (candidates, asked) = {
             let mut local = self.local.lock();
-            let candidates: Vec<AwarenessEntry> = entries
-                .iter()
-                .filter(|entry| {
-                    local
-                        .speakers
-                        .speaker(room_id, entry.client_id)
-                        .is_none_or(|speaker| speaker == socket_id)
-                })
-                .cloned()
+            let socket_room = (socket_id.to_string(), room_id.to_string());
+            let mut projected: HashSet<u64> = local
+                .speakers
+                .owned_clients(socket_id, room_id)
+                .into_iter()
                 .collect();
+            if let Some(in_flight) = local.claiming.get(&socket_room) {
+                projected.extend(in_flight.keys().copied());
+            }
+            let mut candidates = Vec::with_capacity(entries.len());
+            let mut newly_claimed = Vec::new();
+            for entry in entries {
+                if local
+                    .speakers
+                    .speaker(room_id, entry.client_id)
+                    .is_some_and(|speaker| speaker != socket_id)
+                {
+                    continue;
+                }
+                if entry.state.is_none() {
+                    if local.speakers.speaker(room_id, entry.client_id) == Some(socket_id)
+                        && !local
+                            .claiming
+                            .get(&socket_room)
+                            .is_some_and(|in_flight| in_flight.contains_key(&entry.client_id))
+                    {
+                        projected.remove(&entry.client_id);
+                    }
+                    candidates.push(entry.clone());
+                } else if projected.contains(&entry.client_id) {
+                    candidates.push(entry.clone());
+                } else if projected.len() < MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM {
+                    projected.insert(entry.client_id);
+                    newly_claimed.push(entry.client_id);
+                    candidates.push(entry.clone());
+                }
+            }
             let keys: Vec<String> = candidates
                 .iter()
                 .map(|entry| self.claim_key(room_id, entry.client_id))
@@ -235,11 +286,19 @@ impl AwarenessOwnershipStore {
             for key in &keys {
                 *local.asked.entry(key.clone()).or_default() += 1;
             }
+            if !newly_claimed.is_empty() {
+                let in_flight = local.claiming.entry(socket_room.clone()).or_default();
+                for &client_id in &newly_claimed {
+                    *in_flight.entry(client_id).or_default() += 1;
+                }
+            }
             (
                 candidates,
                 AskedClaims {
                     local: &self.local,
                     keys,
+                    socket_room,
+                    claimed_ids: newly_claimed,
                 },
             )
         };
