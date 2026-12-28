@@ -138,7 +138,7 @@ impl ModelHooks for UserWebAuthnHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         if !update_by.props.is_root {
@@ -153,6 +153,7 @@ impl ModelHooks for UserWebAuthnHooks {
             if update_by.props.is_master_admin {
                 assert_reauthenticated(
                     self.cache.as_deref(),
+                    Some(ctx.service),
                     &update_by.props,
                     ReauthenticationPurpose::AdminChange,
                 )
@@ -187,6 +188,7 @@ impl ModelHooks for UserWebAuthnHooks {
         if any_verified {
             assert_reauthenticated(
                 self.cache.as_deref(),
+                Some(ctx.service),
                 &delete_by.props,
                 ReauthenticationPurpose::OwnSignIn,
             )

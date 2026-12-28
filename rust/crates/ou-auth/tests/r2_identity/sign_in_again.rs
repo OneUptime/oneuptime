@@ -5,7 +5,8 @@
 //! answer proves is kept with the session the sign-in makes.
 
 use crate::common::{
-    query_value, saml_provider, user, App, Idp, TestResult, HOST, PROJECT, SECRET, TEAM,
+    query_value, saml_provider, sends_email, user, App, Idp, TestResult, HOST, PROJECT, SECRET,
+    TEAM,
 };
 use crate::oidc_checks::{finish_on_page, start, Es256, Fallible, Provider, Started, TOKEN};
 use axum::body::Body;
@@ -512,6 +513,155 @@ async fn webauthn_registration_checks_valkey_reauthentication_and_fails_closed()
     Ok(())
 }
 
+/// Regression test for `#21691`: a passwordless account (`isPasswordGenerated: true`, no passkey)
+/// signed in via `SignInLink` or reauthenticated via `Google` (`signInAgain.reauthenticatedAt`)
+/// can register a passkey/security key on `/api/user-webauthn/generate-registration-options`
+/// without a Valkey confirmation entry, while an expired session (>10 min) or an account with its
+/// own password is still refused.
+async fn passwordless_sign_in_link_and_google_reauth_can_register_webauthn() -> TestResult {
+    let app = App::new()?;
+    sends_email(&app);
+    let mut magic_user = user("magic-only@example.com", "Generated-Random-Password-1!")?;
+    magic_user.is_password_generated = true;
+    let uid = magic_user.id.clone();
+    app.store.upsert_user(magic_user).await?;
+
+    let (st, _, send_ans) = app
+        .post(
+            "/api/identity/send-magic-link",
+            json!({ "data": { "email": "magic-only@example.com" } }),
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK, "{send_ans}");
+    let sent = app.outbox().await?;
+    let link = sent
+        .last()
+        .and_then(|mail| mail.link.as_deref())
+        .ok_or("missing magic link email")?;
+    let token = link
+        .rsplit('/')
+        .next()
+        .ok_or("missing magic link token segment")?
+        .to_string();
+
+    let (st, hdrs, ans) = app
+        .post(
+            "/api/identity/login-with-magic-link",
+            json!({ "data": { "magicLinkToken": token } }),
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK, "{ans}");
+    let cookies = hdrs
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|c| c.split(';').next())
+        .collect::<Vec<_>>()
+        .join("; ");
+
+    let ask_options_cookie = |cookies: &str| {
+        let app = &app;
+        let cookies = cookies.to_string();
+        async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/api/user-webauthn/generate-registration-options")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, cookies)
+                .body(Body::from(json!({ "isPasskey": true }).to_string()))?;
+            let (st, _, bytes) = app.send(req).await?;
+            let val: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Ok::<(StatusCode, Value), Box<dyn std::error::Error>>((st, val))
+        }
+    };
+    let ask_options_bearer = |bearer: &str| {
+        let app = &app;
+        let auth = format!("Bearer {bearer}");
+        async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/api/user-webauthn/generate-registration-options")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, auth)
+                .body(Body::from(json!({ "isPasskey": true }).to_string()))?;
+            let (st, _, bytes) = app.send(req).await?;
+            let val: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Ok::<(StatusCode, Value), Box<dyn std::error::Error>>((st, val))
+        }
+    };
+
+    // 1. Fresh SignInLink session for passwordless user -> 200 OK without Valkey entry.
+    let (st, body) = ask_options_cookie(&cookies).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body["options"]["challenge"].is_string());
+
+    // 2. Once the SignInLink session is older than 10 minutes -> 400 reauthentication_required.
+    let sessions = app.store.list_user_sessions(&uid).await?;
+    assert_eq!(sessions.len(), 1);
+    let session_id = sessions[0].id.clone();
+    let old = Utc::now() - Duration::minutes(11);
+    app.store.set_session_times(
+        &session_id,
+        ou_auth::store::SessionTimes {
+            signed_in_at: old,
+            last_active_at: Utc::now(),
+            refresh_token_expires_at: Utc::now() + Duration::days(30),
+        },
+    );
+    let (st, body) = ask_options_cookie(&cookies).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["refusalCode"], "reauthentication_required");
+
+    // 3. A Google session with fresh `signInAgain.reauthenticatedAt` -> 200 OK without Valkey.
+    let mut google_sign_in = ou_auth::request_origin::SessionSignIn::simple(
+        ou_auth::request_origin::SignInMethod::Google,
+    );
+    google_sign_in.sign_in_again = Some(ou_auth::request_origin::SessionSignInAgain::Confirmed {
+        reauthenticated_at: Utc::now(),
+    });
+    let google_sess = app
+        .store
+        .create_session_with_options(ou_auth::store::CreateSessionInput {
+            user_id: uid.clone(),
+            is_global_login: true,
+            user_agent: None,
+            ip_address: None,
+            device: ou_auth::request_origin::RequestDeviceInfo::default(),
+            sign_in: Some(google_sign_in),
+            origin: None,
+        })
+        .await?;
+    let google_jwt = ou_auth::crypto_tokens::JsonWebToken::sign_user_login_token(
+        &app.state.config.token_signing_key,
+        &ou_auth::crypto_tokens::UserSessionClaims {
+            user_id: uid.clone(),
+            email: "magic-only@example.com".to_string(),
+            name: "Ada".to_string(),
+            timezone: None,
+            is_master_admin: false,
+            is_global_login: true,
+            session_id: google_sess.id.clone(),
+            signed_in_at: None,
+            last_active_at: None,
+        },
+        900,
+        None,
+    )?;
+    let (st, body) = ask_options_bearer(&google_jwt).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body["options"]["challenge"].is_string());
+
+    // 4. Giving the account its own password (is_password_generated = false) ends signInAgain
+    //    bypass so Valkey confirmation is required again.
+    let mut updated = app.account("magic-only@example.com").await?;
+    updated.is_password_generated = false;
+    app.store.upsert_user(updated).await?;
+    let (st, body) = ask_options_bearer(&google_jwt).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["refusalCode"], "reauthentication_required");
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     google_and_microsoft_are_asked_to_sign_the_person_in_afresh,
     a_saml_provider_is_asked_to_force_a_fresh_sign_in,
@@ -519,4 +669,5 @@ ou_auth::twin_tests!(
     an_oidc_sign_in_again_keeps_why_it_confirmed_nothing,
     a_saml_sign_in_again_keeps_why_it_confirmed_nothing,
     webauthn_registration_checks_valkey_reauthentication_and_fails_closed,
+    passwordless_sign_in_link_and_google_reauth_can_register_webauthn,
 );

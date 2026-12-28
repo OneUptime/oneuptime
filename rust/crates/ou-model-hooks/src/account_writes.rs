@@ -141,10 +141,11 @@ impl AccountWriteHooks {
 
     async fn confirmed(
         &self,
+        ctx: HookContext<'_>,
         props: &InteractionProps,
         purpose: ReauthenticationPurpose,
     ) -> Result<(), DbError> {
-        assert_reauthenticated(self.cache.as_deref(), props, purpose).await
+        assert_reauthenticated(self.cache.as_deref(), Some(ctx.service), props, purpose).await
     }
 
     /// Two-factor authentication turned on or off (`UserService.onBeforeUpdate`), by whoever is
@@ -190,7 +191,7 @@ impl AccountWriteHooks {
             ));
         }
         if flag(own, "enableTwoFactorAuth") {
-            self.confirmed(props, ReauthenticationPurpose::OwnSignIn)
+            self.confirmed(ctx, props, ReauthenticationPurpose::OwnSignIn)
                 .await?;
         }
         Ok(())
@@ -204,6 +205,7 @@ impl AccountWriteHooks {
     /// that cannot happen. A master admin's is written straight away.
     async fn assert_sign_in_change_is_confirmed(
         &self,
+        ctx: HookContext<'_>,
         props: &InteractionProps,
         rows: &[PgRow],
         changes_password: bool,
@@ -238,7 +240,7 @@ impl AccountWriteHooks {
                 ));
             }
         }
-        self.confirmed(props, purpose).await
+        self.confirmed(ctx, props, purpose).await
     }
 
     /// Forgets the account's wrong second-step codes (`TwoFactorWrongCodes.forget`): whoever
@@ -327,6 +329,98 @@ fn changes_email(row: &PgRow, new_email: Option<&str>) -> bool {
             .trim()
             .eq_ignore_ascii_case(new)
     })
+}
+
+/// Supported reader language codes in Node's `READER_LANGUAGE_CODES` order.
+const READER_LANGUAGE_CODES: &[&str] = &[
+    "en", "de", "fr", "es", "it", "pt", "nl", "da", "no", "sv", "ru", "ja", "ko", "zh-CN", "zh-TW",
+    "hi", "fa", "ar",
+];
+
+fn unsupported_user_language_message() -> String {
+    format!(
+        "Language must be one of: {}. Leave it empty for English.",
+        READER_LANGUAGE_CODES.join(", ")
+    )
+}
+
+/// Normalizes a non-empty language tag into a supported server locale code, or `None` when
+/// unsupported (`Types/UserLanguage.ts:normalizeUserLanguageToStore`).
+fn normalize_user_language_code(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.to_ascii_lowercase().replace('_', "-");
+    if matches!(normalized.as_str(), "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant")
+        || normalized.starts_with("zh-tw-")
+        || normalized.starts_with("zh-hk-")
+        || normalized.starts_with("zh-mo-")
+        || normalized.starts_with("zh-hant-")
+    {
+        return Some("zh-TW");
+    }
+    if normalized == "zh" || normalized.starts_with("zh-") {
+        return Some("zh-CN");
+    }
+    if let Some(&exact) = READER_LANGUAGE_CODES
+        .iter()
+        .find(|&&code| code.eq_ignore_ascii_case(&normalized))
+    {
+        return Some(exact);
+    }
+    let base = normalized.split('-').next().unwrap_or_default();
+    if matches!(base, "no" | "nb" | "nn") {
+        return Some("no");
+    }
+    READER_LANGUAGE_CODES
+        .iter()
+        .copied()
+        .find(|&code| code.eq_ignore_ascii_case(base))
+}
+
+/// Normalizes `data["language"]` on account create/update (`UserService.normalizeLanguage`):
+/// empty/null becomes `null`, supported locale variants become their canonical code, and unknown
+/// values are refused with 400.
+fn normalize_language_in_write(data: &mut Map<String, Value>) -> Result<(), DbError> {
+    let Some(raw_val) = data.get("language") else {
+        return Ok(());
+    };
+    if raw_val.is_null() {
+        return Ok(());
+    }
+    let Some(raw_str) = text_of(Some(raw_val)) else {
+        return Err(DbError::BadData(unsupported_user_language_message()));
+    };
+    if raw_str.trim().is_empty() {
+        data.insert("language".to_string(), Value::Null);
+        return Ok(());
+    }
+    let Some(canonical) = normalize_user_language_code(raw_str) else {
+        return Err(DbError::BadData(unsupported_user_language_message()));
+    };
+    data.insert("language".to_string(), Value::String(canonical.to_string()));
+    Ok(())
+}
+
+/// Refuses an explicit empty password (`""` or `{ "_type": "HashedString", "value": "" }`) on
+/// non-root `User` writes (`Types/Password.ts`: `"Password is required."`).
+fn reject_empty_password_for(value: Option<&Value>, is_root: bool) -> Result<(), DbError> {
+    if is_root {
+        return Ok(());
+    }
+    let is_empty = match value {
+        Some(Value::String(s)) => s.is_empty(),
+        Some(Value::Object(map)) => map
+            .get("value")
+            .and_then(Value::as_str)
+            .is_some_and(str::is_empty),
+        _ => false,
+    };
+    if is_empty {
+        return Err(DbError::BadData("Password is required.".to_string()));
+    }
+    Ok(())
 }
 
 /// Whether a write gives an account a password: anything but none, or an empty one, which
@@ -541,17 +635,19 @@ fn account_select() -> Map<String, Value> {
 impl ModelHooks for AccountWriteHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let props = &create_by.props;
         if !props.is_root
             && props.is_master_admin
             && create_by.data.get("isMasterAdmin") == Some(&Value::Bool(true))
         {
-            self.confirmed(props, ReauthenticationPurpose::AdminChange)
+            self.confirmed(ctx, props, ReauthenticationPurpose::AdminChange)
                 .await?;
         }
+        normalize_language_in_write(&mut create_by.data)?;
+        reject_empty_password_for(create_by.data.get("password"), create_by.props.is_root)?;
         validate_new_password_for(create_by.data.get("password"), create_by.props.is_root)?;
         // Enterprise seat limit (`UserService.onBeforeCreate`, #16133): intentionally enforced
         // even for `is_root` writes because team invitations create invited users as root.
@@ -596,9 +692,11 @@ impl ModelHooks for AccountWriteHooks {
         };
         // Asked before anything below reads or writes.
         if !props.is_root && props.is_master_admin && update_by.data.contains_key("isMasterAdmin") {
-            self.confirmed(&props, ReauthenticationPurpose::AdminChange)
+            self.confirmed(ctx, &props, ReauthenticationPurpose::AdminChange)
                 .await?;
         }
+        normalize_language_in_write(&mut update_by.data)?;
+        reject_empty_password_for(update_by.data.get("password"), update_by.props.is_root)?;
         let changes_password = writes_password(&update_by.data);
         let new_email = written_email(&update_by.data);
         let switches_two_factor_auth = two_factor_auth.filter(|_| !props.is_root);
@@ -626,6 +724,7 @@ impl ModelHooks for AccountWriteHooks {
         }
         validate_new_password_for(update_by.data.get("password"), update_by.props.is_root)?;
         self.assert_sign_in_change_is_confirmed(
+            ctx,
             &props,
             &rows,
             changes_password,
@@ -779,7 +878,7 @@ impl ModelHooks for AccountWriteHooks {
             } else {
                 ReauthenticationPurpose::AdminChange
             };
-            self.confirmed(&props, purpose).await?;
+            self.confirmed(ctx, &props, purpose).await?;
         }
         Ok(OnDelete::new(delete_by))
     }
@@ -860,9 +959,14 @@ impl ConfirmedByMasterAdminHooks {
         Self { cache }
     }
 
-    async fn confirmed(&self, props: &InteractionProps) -> Result<(), DbError> {
+    async fn confirmed(
+        &self,
+        ctx: HookContext<'_>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
         assert_reauthenticated(
             self.cache.as_deref(),
+            Some(ctx.service),
             props,
             ReauthenticationPurpose::AdminChange,
         )
@@ -877,26 +981,26 @@ pub const CONFIRMED_BY_MASTER_ADMIN_TABLES: [&str; 2] = ["GlobalSSO", "GlobalOID
 impl ModelHooks for ConfirmedByMasterAdminHooks {
     async fn on_create_permitted(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
-        self.confirmed(&on_create.create_by.props).await
+        self.confirmed(ctx, &on_create.create_by.props).await
     }
 
     async fn on_update_permitted(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
-        self.confirmed(&update_by.props).await
+        self.confirmed(ctx, &update_by.props).await
     }
 
     async fn on_before_delete(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        self.confirmed(&delete_by.props).await?;
+        self.confirmed(ctx, &delete_by.props).await?;
         Ok(OnDelete::new(delete_by))
     }
 }
@@ -1037,5 +1141,136 @@ mod tests {
             "password".to_string(),
             json!(12345),
         )])));
+    }
+
+    #[tokio::test]
+    async fn account_hooks_normalize_validate_language_and_refuse_empty_password(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let service = PgService::new(exec, PgServiceConfig::default());
+        let user_table = find_pg_table("User").ok_or("User")?;
+        let ctx = HookContext {
+            service: &service,
+            table: user_table,
+        };
+        let hooks = AccountWriteHooks::new(None, AccessChangeRelay::default());
+        let uid = Uuid::new_v4().to_string();
+
+        // Supported codes & variants normalize on create and update; empty becomes null.
+        for (input, expected) in [
+            (json!("DE"), json!("de")),
+            (json!("de-AT"), json!("de")),
+            (json!("nb"), json!("no")),
+            (json!("zh-HK"), json!("zh-TW")),
+            (json!("zh"), json!("zh-CN")),
+            (json!(""), Value::Null),
+            (json!("   "), Value::Null),
+            (Value::Null, Value::Null),
+        ] {
+            let mut create_data = PgRow::new();
+            create_data.insert("language".to_string(), input.clone());
+            let on_create = hooks
+                .on_before_create(
+                    ctx,
+                    CreateBy::new(
+                        create_data,
+                        InteractionProps::for_user(&uid, None::<String>),
+                    ),
+                )
+                .await?;
+            assert_eq!(
+                on_create.create_by.data.get("language"),
+                Some(&expected),
+                "create {input}"
+            );
+
+            let mut update_data = PgRow::new();
+            update_data.insert("language".to_string(), input.clone());
+            let on_update = hooks
+                .on_before_update(
+                    ctx,
+                    UpdateBy::by_id(
+                        Uuid::parse_str(&uid)?,
+                        update_data,
+                        InteractionProps::for_user(&uid, None::<String>),
+                    ),
+                )
+                .await?;
+            assert_eq!(
+                on_update.update_by.data.get("language"),
+                Some(&expected),
+                "update {input}"
+            );
+        }
+
+        // Unsupported language values are refused with 400 on create and update.
+        for bad in [json!("English"), json!("xx"), json!(123)] {
+            let mut create_data = PgRow::new();
+            create_data.insert("language".to_string(), bad.clone());
+            let err = hooks
+                .on_before_create(
+                    ctx,
+                    CreateBy::new(
+                        create_data,
+                        InteractionProps::for_user(&uid, None::<String>),
+                    ),
+                )
+                .await
+                .err()
+                .ok_or("expected bad language refusal on create")?;
+            assert!(
+                matches!(err, DbError::BadData(ref msg) if msg.starts_with("Language must be one of:")),
+                "create {bad}: {err:?}"
+            );
+
+            let mut update_data = PgRow::new();
+            update_data.insert("language".to_string(), bad.clone());
+            let err = hooks
+                .on_before_update(
+                    ctx,
+                    UpdateBy::by_id(
+                        Uuid::parse_str(&uid)?,
+                        update_data,
+                        InteractionProps::for_user(&uid, None::<String>),
+                    ),
+                )
+                .await
+                .err()
+                .ok_or("expected bad language refusal on update")?;
+            assert!(
+                matches!(err, DbError::BadData(ref msg) if msg.starts_with("Language must be one of:")),
+                "update {bad}: {err:?}"
+            );
+        }
+
+        // Empty password (plain or typed HashedString) is refused with 400 "Password is required."
+        // for both ordinary users and master admins, on create and update.
+        let user_props = InteractionProps::for_user(&uid, None::<String>);
+        let admin_props = InteractionProps::master_admin(Some(&uid));
+        for caller in [&user_props, &admin_props] {
+            for empty_pw in [json!(""), json!({ "_type": "HashedString", "value": "" })] {
+                let mut create_data = PgRow::new();
+                create_data.insert("password".to_string(), empty_pw.clone());
+                let err = hooks
+                    .on_before_create(ctx, CreateBy::new(create_data, caller.clone()))
+                    .await
+                    .err()
+                    .ok_or("expected empty password refusal on create")?;
+                assert_eq!(err, DbError::BadData("Password is required.".to_string()));
+
+                let mut update_data = PgRow::new();
+                update_data.insert("password".to_string(), empty_pw.clone());
+                let err = hooks
+                    .on_before_update(
+                        ctx,
+                        UpdateBy::by_id(Uuid::parse_str(&uid)?, update_data, caller.clone()),
+                    )
+                    .await
+                    .err()
+                    .ok_or("expected empty password refusal on update")?;
+                assert_eq!(err, DbError::BadData("Password is required.".to_string()));
+            }
+        }
+        Ok(())
     }
 }

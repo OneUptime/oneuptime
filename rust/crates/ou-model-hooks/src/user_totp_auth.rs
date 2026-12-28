@@ -18,12 +18,12 @@ use crate::account_writes::assert_may_change_local_sign_in;
 use crate::deps::HookCache;
 use crate::js;
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use data_encoding::BASE32_NOPAD;
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks,
-    OnCreate, OnDelete, OnFind, OnUpdate, PgRow, UpdateBy, UserType,
+    OnCreate, OnDelete, OnFind, OnUpdate, PgRow, PgService, UpdateBy, UserType,
 };
 use ou_schema_ir::find_pg_table;
 use rand::RngCore;
@@ -123,17 +123,23 @@ impl UserTotpAuthHooks {
 
     async fn assert_reauthenticated(
         &self,
+        ctx: HookContext<'_>,
         props: &InteractionProps,
         purpose: ReauthenticationPurpose,
     ) -> Result<(), DbError> {
-        assert_reauthenticated(self.cache.as_deref(), props, purpose).await
+        assert_reauthenticated(self.cache.as_deref(), Some(ctx.service), props, purpose).await
     }
 }
 
 /// Checks that a non-root caller comes from an interactive session whose recent
-/// reauthentication confirmation is present and unexpired in `cache`.
+/// reauthentication confirmation is valid — either kept in `cache`
+/// (`reauthentication:confirmed:<sessionId>`) or, for an account without its own
+/// password and without a passkey (`methods.signInAgain`), confirmed by a recent
+/// sign-in again (`signInAgain.reauthenticatedAt`) or sign-in link (`createdAt`)
+/// on the live `UserSession` row (matching Node's `Reauthentication.getConfirmedUntil`).
 pub(crate) async fn assert_reauthenticated(
     cache: Option<&dyn HookCache>,
+    service: Option<&PgService>,
     props: &InteractionProps,
     purpose: ReauthenticationPurpose,
 ) -> Result<(), DbError> {
@@ -155,30 +161,201 @@ pub(crate) async fn assert_reauthenticated(
             purpose.not_from_a_session_message().to_string(),
         ));
     };
-    let Some(cache) = cache else {
-        return Err(DbError::ReauthenticationRequired {
-            message: purpose.required_message().to_string(),
-            purpose: purpose.as_str().to_string(),
-        });
-    };
-    let key = format!(
-        "{REAUTHENTICATION_CONFIRMED_KEY_PREFIX}{}",
-        session_id.to_ascii_lowercase()
-    );
-    let raw = cache.get(&key).await.map_err(|_| {
-        DbError::ServiceUnavailable(REAUTHENTICATION_UNAVAILABLE_MESSAGE.to_string())
-    })?;
     let now_ms = Utc::now().timestamp_millis();
-    if raw
-        .as_deref()
-        .is_some_and(|val| is_confirmation_valid(val, user_id, now_ms))
-    {
-        return Ok(());
+    let mut cache_unknown = false;
+    if let Some(cache) = cache {
+        let key = format!(
+            "{REAUTHENTICATION_CONFIRMED_KEY_PREFIX}{}",
+            session_id.to_ascii_lowercase()
+        );
+        match cache.get(&key).await {
+            Ok(raw) => {
+                if raw
+                    .as_deref()
+                    .is_some_and(|val| is_confirmation_valid(val, user_id, now_ms))
+                {
+                    return Ok(());
+                }
+            }
+            Err(_) => {
+                cache_unknown = true;
+            }
+        }
+    }
+
+    let sign_in_again = match service {
+        Some(service) => account_uses_sign_in_again(service, user_id).await?,
+        None => false,
+    };
+    if sign_in_again {
+        if let Some(service) = service {
+            if is_sign_in_again_confirmed(service, user_id, session_id, now_ms).await? {
+                return Ok(());
+            }
+        }
+    }
+
+    if cache_unknown && !sign_in_again {
+        return Err(DbError::ServiceUnavailable(
+            REAUTHENTICATION_UNAVAILABLE_MESSAGE.to_string(),
+        ));
     }
     Err(DbError::ReauthenticationRequired {
         message: purpose.required_message().to_string(),
         purpose: purpose.as_str().to_string(),
     })
+}
+
+/// Whether `user_id` has neither a user-chosen password nor a verified passkey, so it
+/// confirms "it's you" by signing in again (`Reauthentication.getMethods().signInAgain`).
+async fn account_uses_sign_in_again(service: &PgService, user_id: &str) -> Result<bool, DbError> {
+    let Ok(uid) = Uuid::parse_str(user_id.trim()) else {
+        return Ok(false);
+    };
+    let Some(user_table) = find_pg_table("User") else {
+        return Ok(false);
+    };
+    let user_select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("password".to_string(), Value::Bool(true)),
+        ("isPasswordGenerated".to_string(), Value::Bool(true)),
+    ]);
+    let Some(user) = service
+        .find_one_by_id(
+            user_table,
+            uid,
+            Some(&user_select),
+            &InteractionProps::root_no_hooks(),
+        )
+        .await?
+    else {
+        return Ok(false);
+    };
+    let is_password_generated = user.get("isPasswordGenerated") == Some(&Value::Bool(true));
+    let has_password_value = match user.get("password") {
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Object(map)) => map
+            .get("value")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        _ => false,
+    };
+    if has_password_value && !is_password_generated {
+        return Ok(false);
+    }
+
+    let Some(webauthn_table) = find_pg_table("UserWebAuthn") else {
+        return Ok(true);
+    };
+    let mut query = Map::new();
+    query.insert("userId".to_string(), Value::String(uid.to_string()));
+    query.insert("isVerified".to_string(), Value::Bool(true));
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("isPasskey".to_string(), Value::Bool(true)),
+    ]);
+    let keys = service
+        .find_by(
+            webauthn_table,
+            query,
+            Some(&select),
+            None,
+            0,
+            100,
+            &InteractionProps::root_no_hooks(),
+            false,
+        )
+        .await?;
+    // A key registered with `isPasskey: true` or `null` (legacy) counts as a passkey
+    // (`StoredWebAuthnCredential::may_be_passkey`).
+    let has_passkey = keys
+        .rows
+        .iter()
+        .any(|row| row.get("isPasskey") != Some(&Value::Bool(false)));
+    Ok(!has_passkey)
+}
+
+/// Checks whether the live `UserSession` row for `(session_id, user_id)` holds a valid
+/// Sign-In-Again confirmation within `REAUTHENTICATION_WINDOW_MS`: either
+/// `additionalInfo.signInAgain.reauthenticatedAt` (Google/Microsoft/SAML/OIDC) or, for
+/// a `SignInLink` session without a `signInAgain` refusal, the session's `createdAt`.
+async fn is_sign_in_again_confirmed(
+    service: &PgService,
+    user_id: &str,
+    session_id: &str,
+    now_ms: i64,
+) -> Result<bool, DbError> {
+    let (Ok(uid), Ok(sid)) = (
+        Uuid::parse_str(user_id.trim()),
+        Uuid::parse_str(session_id.trim()),
+    ) else {
+        return Ok(false);
+    };
+    let Some(session_table) = find_pg_table("UserSession") else {
+        return Ok(false);
+    };
+    let mut query = Map::new();
+    query.insert("_id".to_string(), Value::String(sid.to_string()));
+    query.insert("userId".to_string(), Value::String(uid.to_string()));
+    query.insert("isRevoked".to_string(), Value::Bool(false));
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("createdAt".to_string(), Value::Bool(true)),
+        ("additionalInfo".to_string(), Value::Bool(true)),
+    ]);
+    let found = service
+        .find_by(
+            session_table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &InteractionProps::root_no_hooks(),
+            false,
+        )
+        .await?;
+    let Some(row) = found.rows.first() else {
+        return Ok(false);
+    };
+    let created_at_ms = parse_session_timestamp_ms(row.get("createdAt"));
+    let confirmed_at_ms = sign_in_again_confirmed_at_ms(row.get("additionalInfo"), created_at_ms);
+    Ok(confirmed_at_ms.is_some_and(|at| at.saturating_add(REAUTHENTICATION_WINDOW_MS) > now_ms))
+}
+
+fn parse_session_timestamp_ms(value: Option<&Value>) -> Option<i64> {
+    let raw = match value? {
+        Value::String(s) => s.as_str(),
+        Value::Object(map) => map.get("value").and_then(Value::as_str)?,
+        _ => return None,
+    };
+    DateTime::parse_from_rfc3339(raw.trim())
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+fn sign_in_again_confirmed_at_ms(
+    additional_info: Option<&Value>,
+    created_at_ms: Option<i64>,
+) -> Option<i64> {
+    let info = additional_info?.as_object()?;
+    let method = info.get("signInMethod").and_then(Value::as_str)?;
+    if let Some(again) = info.get("signInAgain").and_then(Value::as_object) {
+        if let Some(reauth_ms) = parse_session_timestamp_ms(again.get("reauthenticatedAt")) {
+            return Some(reauth_ms);
+        }
+        if again
+            .get("refusal")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return None;
+        }
+    }
+    if method == "SignInLink" {
+        return created_at_ms;
+    }
+    None
 }
 
 /// Checks whether a cached reauthentication JSON payload (`{"userId","confirmedAt"}`)
@@ -422,7 +599,7 @@ impl ModelHooks for UserTotpAuthHooks {
             };
             // First, so nobody confirms that it's them for an app no sign-in of theirs asks for.
             assert_may_change_local_sign_in(ctx, &uid).await?;
-            self.assert_reauthenticated(&create_by.props, ReauthenticationPurpose::OwnSignIn)
+            self.assert_reauthenticated(ctx, &create_by.props, ReauthenticationPurpose::OwnSignIn)
                 .await?;
             create_by.data.remove("user");
             uid
@@ -571,7 +748,7 @@ impl ModelHooks for UserTotpAuthHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         if !update_by.props.is_root {
@@ -584,8 +761,12 @@ impl ModelHooks for UserTotpAuthHooks {
                 }
             }
             if update_by.props.is_master_admin {
-                self.assert_reauthenticated(&update_by.props, ReauthenticationPurpose::AdminChange)
-                    .await?;
+                self.assert_reauthenticated(
+                    ctx,
+                    &update_by.props,
+                    ReauthenticationPurpose::AdminChange,
+                )
+                .await?;
             }
         }
         Ok(OnUpdate::new(update_by))
@@ -629,7 +810,7 @@ impl ModelHooks for UserTotpAuthHooks {
             return Ok(OnDelete::new(delete_by));
         }
 
-        self.assert_reauthenticated(&delete_by.props, ReauthenticationPurpose::OwnSignIn)
+        self.assert_reauthenticated(ctx, &delete_by.props, ReauthenticationPurpose::OwnSignIn)
             .await?;
 
         Ok(OnDelete::new(delete_by))
@@ -681,10 +862,20 @@ mod tests {
     async fn assert_reauthenticated_enforces_session_cache_and_purpose() -> TestResult {
         let cache: Arc<dyn HookCache> = Arc::new(LocalCacheBackend::new(64));
         let hooks = UserTotpAuthHooks::new(Some(Arc::clone(&cache)));
+        let service = ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::InMemoryPgExecutor::new()),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let table = find_pg_table("UserTotpAuth").ok_or("UserTotpAuth")?;
+        let ctx = HookContext {
+            service: &service,
+            table,
+        };
 
         // Root always bypasses reauthentication.
         hooks
             .assert_reauthenticated(
+                ctx,
                 &InteractionProps::root(),
                 ReauthenticationPurpose::OwnSignIn,
             )
@@ -694,7 +885,7 @@ mod tests {
         let no_session = InteractionProps::for_user("user-1", None::<String>);
         assert_eq!(
             hooks
-                .assert_reauthenticated(&no_session, ReauthenticationPurpose::OwnSignIn)
+                .assert_reauthenticated(ctx, &no_session, ReauthenticationPurpose::OwnSignIn)
                 .await,
             Err(DbError::BadData(
                 ReauthenticationPurpose::OwnSignIn
@@ -704,7 +895,7 @@ mod tests {
         );
         assert_eq!(
             hooks
-                .assert_reauthenticated(&no_session, ReauthenticationPurpose::AdminChange)
+                .assert_reauthenticated(ctx, &no_session, ReauthenticationPurpose::AdminChange)
                 .await,
             Err(DbError::BadData(
                 ReauthenticationPurpose::AdminChange
@@ -718,7 +909,7 @@ mod tests {
         with_session.session_id = Some("Session-XYZ".to_string());
         assert_eq!(
             hooks
-                .assert_reauthenticated(&with_session, ReauthenticationPurpose::OwnSignIn)
+                .assert_reauthenticated(ctx, &with_session, ReauthenticationPurpose::OwnSignIn)
                 .await,
             Err(DbError::ReauthenticationRequired {
                 message: "Confirm it's you before you change how you sign in, then try again."
@@ -728,7 +919,7 @@ mod tests {
         );
         assert_eq!(
             hooks
-                .assert_reauthenticated(&with_session, ReauthenticationPurpose::AdminChange)
+                .assert_reauthenticated(ctx, &with_session, ReauthenticationPurpose::AdminChange)
                 .await,
             Err(DbError::ReauthenticationRequired {
                 message: "Confirm it's you before you make this change, then try again."
@@ -751,10 +942,10 @@ mod tests {
             )
             .await?;
         hooks
-            .assert_reauthenticated(&with_session, ReauthenticationPurpose::OwnSignIn)
+            .assert_reauthenticated(ctx, &with_session, ReauthenticationPurpose::OwnSignIn)
             .await?;
         hooks
-            .assert_reauthenticated(&with_session, ReauthenticationPurpose::AdminChange)
+            .assert_reauthenticated(ctx, &with_session, ReauthenticationPurpose::AdminChange)
             .await?;
 
         // Different user sharing the same session key is refused.
@@ -762,7 +953,7 @@ mod tests {
         other_user.session_id = Some("session-xyz".to_string());
         assert!(matches!(
             hooks
-                .assert_reauthenticated(&other_user, ReauthenticationPurpose::OwnSignIn)
+                .assert_reauthenticated(ctx, &other_user, ReauthenticationPurpose::OwnSignIn)
                 .await,
             Err(DbError::ReauthenticationRequired { purpose, .. }) if purpose == "OwnSignIn"
         ));
@@ -772,7 +963,7 @@ mod tests {
         assert!(format!("{no_cache_hooks:?}").contains("UserTotpAuthHooks"));
         assert!(matches!(
             no_cache_hooks
-                .assert_reauthenticated(&with_session, ReauthenticationPurpose::OwnSignIn)
+                .assert_reauthenticated(ctx, &with_session, ReauthenticationPurpose::OwnSignIn)
                 .await,
             Err(DbError::ReauthenticationRequired { purpose, .. }) if purpose == "OwnSignIn"
         ));
@@ -787,6 +978,161 @@ mod tests {
         assert!(!ReauthenticationPurpose::OwnSignIn
             .not_from_a_session_message()
             .is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn passwordless_sign_in_again_sessions_satisfy_assert_reauthenticated() -> TestResult {
+        let exec = Arc::new(ou_db_pg::InMemoryPgExecutor::new());
+        let service = ou_db_pg::PgService::new(exec, ou_db_pg::PgServiceConfig::default());
+        let user_table = find_pg_table("User").ok_or("User")?;
+        let session_table = find_pg_table("UserSession").ok_or("UserSession")?;
+        let webauthn_table = find_pg_table("UserWebAuthn").ok_or("UserWebAuthn")?;
+        let totp_table = find_pg_table("UserTotpAuth").ok_or("UserTotpAuth")?;
+        let ctx = HookContext {
+            service: &service,
+            table: totp_table,
+        };
+        let cache: Arc<dyn HookCache> = Arc::new(LocalCacheBackend::new(64));
+        let hooks = UserTotpAuthHooks::new(Some(cache));
+
+        let now = Utc::now();
+        let uid = Uuid::new_v4().to_string();
+        let mut user_row = PgRow::new();
+        user_row.insert("_id".to_string(), json!(uid));
+        user_row.insert("email".to_string(), json!("magic@example.com"));
+        user_row.insert("password".to_string(), json!("generated-hash"));
+        user_row.insert("isPasswordGenerated".to_string(), json!(true));
+        service
+            .create_with(
+                user_table,
+                CreateBy::new(user_row, InteractionProps::root()),
+            )
+            .await?;
+
+        // 1. Fresh SignInLink session -> accepted without any Valkey confirmation entry.
+        let link_sid = Uuid::new_v4().to_string();
+        let mut link_sess = PgRow::new();
+        link_sess.insert("_id".to_string(), json!(link_sid));
+        link_sess.insert("userId".to_string(), json!(uid));
+        link_sess.insert("isRevoked".to_string(), json!(false));
+        link_sess.insert("createdAt".to_string(), json!(now.to_rfc3339()));
+        link_sess.insert(
+            "additionalInfo".to_string(),
+            json!({ "signInMethod": "SignInLink" }),
+        );
+        service
+            .create_with(
+                session_table,
+                CreateBy::new(link_sess, InteractionProps::root()),
+            )
+            .await?;
+        let mut link_props = InteractionProps::for_user(&uid, None::<String>);
+        link_props.session_id = Some(link_sid.clone());
+        hooks
+            .assert_reauthenticated(ctx, &link_props, ReauthenticationPurpose::OwnSignIn)
+            .await?;
+
+        // 2. Expired SignInLink session (>10 min) -> refused.
+        let old_sid = Uuid::new_v4().to_string();
+        let mut old_sess = PgRow::new();
+        old_sess.insert("_id".to_string(), json!(old_sid));
+        old_sess.insert("userId".to_string(), json!(uid));
+        old_sess.insert("isRevoked".to_string(), json!(false));
+        old_sess.insert(
+            "createdAt".to_string(),
+            json!((now - chrono::Duration::minutes(11)).to_rfc3339()),
+        );
+        old_sess.insert(
+            "additionalInfo".to_string(),
+            json!({ "signInMethod": "SignInLink" }),
+        );
+        service
+            .create_with(
+                session_table,
+                CreateBy::new(old_sess, InteractionProps::root()),
+            )
+            .await?;
+        let mut old_props = InteractionProps::for_user(&uid, None::<String>);
+        old_props.session_id = Some(old_sid);
+        assert!(matches!(
+            hooks
+                .assert_reauthenticated(ctx, &old_props, ReauthenticationPurpose::OwnSignIn)
+                .await,
+            Err(DbError::ReauthenticationRequired { .. })
+        ));
+
+        // 3. Google session with fresh `signInAgain.reauthenticatedAt` -> accepted; refused
+        //    outcome -> refused.
+        let google_sid = Uuid::new_v4().to_string();
+        let mut google_sess = PgRow::new();
+        google_sess.insert("_id".to_string(), json!(google_sid));
+        google_sess.insert("userId".to_string(), json!(uid));
+        google_sess.insert("isRevoked".to_string(), json!(false));
+        google_sess.insert(
+            "createdAt".to_string(),
+            json!((now - chrono::Duration::hours(2)).to_rfc3339()),
+        );
+        google_sess.insert(
+            "additionalInfo".to_string(),
+            json!({
+                "signInMethod": "Google",
+                "signInAgain": { "reauthenticatedAt": now.to_rfc3339() }
+            }),
+        );
+        service
+            .create_with(
+                session_table,
+                CreateBy::new(google_sess, InteractionProps::root()),
+            )
+            .await?;
+        let mut google_props = InteractionProps::for_user(&uid, None::<String>);
+        google_props.session_id = Some(google_sid.clone());
+        hooks
+            .assert_reauthenticated(ctx, &google_props, ReauthenticationPurpose::AdminChange)
+            .await?;
+
+        // 4. Adding a security key (`isPasskey: false`) still allows sign-in-again, whereas
+        //    adding a verified passkey (`isPasskey: true`) switches confirmation to passkey.
+        let mut sec_key = PgRow::new();
+        sec_key.insert("_id".to_string(), json!(Uuid::new_v4().to_string()));
+        sec_key.insert("userId".to_string(), json!(uid));
+        sec_key.insert("isVerified".to_string(), json!(true));
+        sec_key.insert("isPasskey".to_string(), json!(false));
+        service
+            .create_with(
+                webauthn_table,
+                CreateBy::new(sec_key, InteractionProps::root()),
+            )
+            .await?;
+        hooks
+            .assert_reauthenticated(ctx, &link_props, ReauthenticationPurpose::OwnSignIn)
+            .await?;
+
+        let mut passkey = PgRow::new();
+        passkey.insert("_id".to_string(), json!(Uuid::new_v4().to_string()));
+        passkey.insert("userId".to_string(), json!(uid));
+        passkey.insert("isVerified".to_string(), json!(true));
+        passkey.insert("isPasskey".to_string(), json!(true));
+        service
+            .create_with(
+                webauthn_table,
+                CreateBy::new(passkey, InteractionProps::root()),
+            )
+            .await?;
+        assert!(matches!(
+            hooks
+                .assert_reauthenticated(ctx, &link_props, ReauthenticationPurpose::OwnSignIn)
+                .await,
+            Err(DbError::ReauthenticationRequired { .. })
+        ));
+        assert!(matches!(
+            hooks
+                .assert_reauthenticated(ctx, &google_props, ReauthenticationPurpose::OwnSignIn)
+                .await,
+            Err(DbError::ReauthenticationRequired { .. })
+        ));
 
         Ok(())
     }

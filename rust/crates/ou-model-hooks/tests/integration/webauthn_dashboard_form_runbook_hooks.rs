@@ -389,7 +389,10 @@ async fn user_web_authn_create_update_reauth_and_last_second_factor_guard() -> T
     h.service
         .create(
             gc_tbl,
-            row(json!({ "requireTwoFactorAuthForMasterAdmins": true })),
+            row(json!({
+                "_id": "00000000-0000-0000-0000-000000000000",
+                "requireTwoFactorAuthForMasterAdmins": true,
+            })),
             &InteractionProps::root(),
             vec![],
         )

@@ -1011,7 +1011,14 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
     assert_eq!(reauth_body["refusalCode"], "reauthentication_required");
     assert_eq!(reauth_body["reauthenticationPurpose"], "OwnSignIn");
 
-    app.store.mark_session_reauthenticated(&sess_id);
+    app.state
+        .challenges
+        .set(
+            &ou_auth::reauthentication::reauthentication_confirmed_key(&sess_id),
+            json!({ "userId": user_id, "confirmedAt": Utc::now().timestamp_millis() }).to_string(),
+            std::time::Duration::from_secs(600),
+        )
+        .await?;
 
     // Register a real ES256 discoverable passkey via /api/user-webauthn/*
     let (st, _, reg_opts) = app
@@ -3420,7 +3427,15 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(reauth_body["refusalCode"], "reauthentication_required");
     assert_eq!(reauth_body["reauthenticationPurpose"], "OwnSignIn");
-    app.store.mark_session_reauthenticated(&fresh_sess.id);
+    app.state
+        .challenges
+        .set(
+            &ou_auth::reauthentication::reauthentication_confirmed_key(&fresh_sess.id),
+            json!({ "userId": root_u.id, "confirmedAt": Utc::now().timestamp_millis() })
+                .to_string(),
+            std::time::Duration::from_secs(600),
+        )
+        .await?;
     // Invalid registration payload (400)
     let (st, _, _) = app
         .post_json(

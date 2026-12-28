@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::authenticator_codes::{use_authenticator_code, EnteredCode, USED_CODE_MESSAGE};
+use crate::request_origin::read_session_sign_in;
 
 pub(super) fn primary_method_of(data: &Value) -> SignInMethod {
     if read_magic_link_token(data).is_some() {
@@ -646,52 +647,84 @@ pub(super) async fn handle_mobile_passkey_exchange(
 // ============================================================================
 
 /// Verifies that `session` has confirmed identity within
-/// `REAUTHENTICATION_WINDOW_IN_MINUTES` either via a recent `SignInAgain`
-/// recorded on the session (`session.reauthenticated_at`) OR via the shared
-/// Valkey/cache confirmation key (`reauthentication:confirmed:<sessionId>`, #13891).
-/// Fails closed with `503 ServiceUnavailable` when the confirmation store cannot
-/// be reached.
+/// `REAUTHENTICATION_WINDOW_IN_MINUTES`: either via the shared Valkey/cache
+/// confirmation key (`reauthentication:confirmed:<sessionId>`, #13891) OR, for
+/// an account without a user-chosen password and without a verified passkey
+/// (`methods.signInAgain`), via a fresh `SignInAgain` recorded on the session
+/// (`signInAgain.reauthenticatedAt`) or a fresh `SignInLink` sign-in
+/// (`session.created_at`). Fails closed with `503 ServiceUnavailable` when the
+/// confirmation store cannot be reached for an account that confirms in place.
 pub(super) async fn assert_session_reauthenticated(
     state: &IdentityAppState,
     user: &UserRecord,
     session: &UserSessionRecord,
 ) -> Result<(), AuthError> {
     second_step::assert_may_change_local_sign_in(state.store.as_ref(), user).await?;
-    let now = Utc::now();
-    if let Some(reauth_at) = session.reauthenticated_at {
-        if now - reauth_at <= ChronoDuration::minutes(REAUTHENTICATION_WINDOW_IN_MINUTES) {
-            return Ok(());
-        }
-    }
-    match is_reauthentication_confirmed(
+    let now_ms = Utc::now().timestamp_millis();
+    let cache_unknown = match is_reauthentication_confirmed(
         state.challenges.as_ref(),
         &session.id,
         &user.id,
-        now.timestamp_millis(),
+        now_ms,
     )
     .await
     {
-        Ok(true) => Ok(()),
-        Ok(false) => {
-            let mut details = serde_json::Map::new();
-            details.insert(
-                "refusalCode".to_string(),
-                Value::String("reauthentication_required".to_string()),
-            );
-            details.insert(
-                "reauthenticationPurpose".to_string(),
-                Value::String("OwnSignIn".to_string()),
-            );
-            Err(AuthError::Refused {
-                message: "Confirm it's you before you change how you sign in, then try again."
-                    .to_string(),
-                details,
-            })
+        Ok(true) => return Ok(()),
+        Ok(false) => false,
+        Err(_) => true,
+    };
+
+    let has_password = !user.password_hash.is_empty() && !user.is_password_generated;
+    let has_passkey = if has_password {
+        false
+    } else {
+        state
+            .store
+            .list_webauthn_credentials(&user.id)
+            .await?
+            .iter()
+            .any(StoredWebAuthnCredential::may_be_passkey)
+    };
+    let sign_in_again = !has_password && !has_passkey;
+
+    if sign_in_again {
+        let sign_in = read_session_sign_in(session.additional_info.as_ref());
+        let confirmed_at = match sign_in.as_ref() {
+            Some(sign_in) => match &sign_in.sign_in_again {
+                Some(SessionSignInAgain::Confirmed { reauthenticated_at }) => {
+                    Some(*reauthenticated_at)
+                }
+                Some(SessionSignInAgain::Refused { .. }) => None,
+                None if sign_in.method == SignInMethod::SignInLink => Some(session.created_at),
+                None => None,
+            },
+            None => session.reauthenticated_at,
+        };
+        let window_ms = REAUTHENTICATION_WINDOW_IN_MINUTES * 60 * 1000;
+        if confirmed_at.is_some_and(|at| at.timestamp_millis().saturating_add(window_ms) > now_ms) {
+            return Ok(());
         }
-        Err(_) => Err(AuthError::ServiceUnavailable(
-            "We could not confirm it's you right now. Try again in a minute.".to_string(),
-        )),
     }
+
+    if cache_unknown && !sign_in_again {
+        return Err(AuthError::ServiceUnavailable(
+            "We could not confirm it's you right now. Try again in a minute.".to_string(),
+        ));
+    }
+
+    let mut details = serde_json::Map::new();
+    details.insert(
+        "refusalCode".to_string(),
+        Value::String("reauthentication_required".to_string()),
+    );
+    details.insert(
+        "reauthenticationPurpose".to_string(),
+        Value::String("OwnSignIn".to_string()),
+    );
+    Err(AuthError::Refused {
+        message: "Confirm it's you before you change how you sign in, then try again.".to_string(),
+        details,
+    })
 }
 
 pub(super) async fn handle_webauthn_gen_reg_options(
