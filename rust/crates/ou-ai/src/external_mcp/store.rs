@@ -515,8 +515,12 @@ impl ExternalMcpServerStore for PgExternalMcpServerStore {
         .bind(job.claim_deadline_at)
         .execute(&self.pool)
         .await
-        .map(|_| ())
-        .map_err(|error| format!("Could not enqueue the MCP proxy job on the Runner: {error}"))
+        .map_err(|error| format!("Could not enqueue the MCP proxy job on the Runner: {error}"))?;
+        let _ = sqlx::query("SELECT pg_notify('ou_runner_job_pending', $1)")
+            .bind(format!("runner:{}", job.runner_id))
+            .execute(&self.pool)
+            .await;
+        Ok(())
     }
 
     async fn read_runner_job(&self, id: Uuid) -> Result<Option<RunnerJobState>, String> {

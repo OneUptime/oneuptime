@@ -19,6 +19,7 @@ use ou_ai::code_fix::subject_run::is_ai_enabled;
 use ou_ai::code_task::readiness::{CodeFixReadiness, ExceptionTrace, Readiness};
 use ou_ai::store::pg::PgAiStore;
 use ou_config::EnvSource;
+use ou_db_pg::server_products::{product_off_message, OffProduct, ProductKey, ServerProducts};
 use ou_db_pg::{InteractionProps, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::DashboardUrl;
@@ -96,14 +97,41 @@ fn build_readiness(pool: &PgPool, service: &Arc<PgService>, env: &EnvSource) -> 
 /// # Errors
 ///
 /// When project AI status cannot be read from Postgres.
+/// Starts code-fix `AIRun`s for open telemetry exceptions linked to a security case,
+/// reusing the server's shared [`CodeTaskApiState`] when present so readiness and
+/// `ProductKey::Code` enforcement stay in one place.
 pub async fn fix_telemetry_exceptions(
     pool: &PgPool,
     service: &Arc<PgService>,
     env: &EnvSource,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     case_id: Uuid,
     exceptions: &[PlaybookExceptionToFix],
 ) -> Result<PlaybookAiFixOutcome, String> {
+    if let Some(code_tasks) = code_tasks {
+        if let Err(err) = code_tasks.assert_code_product_is_on().await {
+            return Ok(PlaybookAiFixOutcome {
+                is_succeeded: false,
+                summary: FeedMarkdown::as_markdown(&err.to_string()),
+                details: None,
+            });
+        }
+    } else {
+        let products = ServerProducts::from_env(Arc::clone(service), env, &mut Vec::new());
+        if let Some(reason) = products.off_reason_of_server_work(ProductKey::Code).await {
+            let msg = product_off_message(OffProduct {
+                product: ProductKey::Code,
+                reason,
+            });
+            return Ok(PlaybookAiFixOutcome {
+                is_succeeded: false,
+                summary: FeedMarkdown::as_markdown(&msg),
+                details: None,
+            });
+        }
+    }
+
     if !is_ai_enabled(pool, project_id)
         .await
         .map_err(|error| format!("Project AI status could not be read: {error}"))?
@@ -117,7 +145,9 @@ pub async fn fix_telemetry_exceptions(
         });
     }
 
-    let readiness = build_readiness(pool, service, env);
+    let fallback_readiness = code_tasks
+        .is_none()
+        .then(|| build_readiness(pool, service, env));
     let dashboard = DashboardUrl::from_env(env);
     let mut started: Vec<MarkdownText> = Vec::new();
     let mut not_fixed: Vec<(String, String)> = Vec::new();
@@ -129,10 +159,20 @@ pub async fn fix_telemetry_exceptions(
             last_seen_in_release: exception.last_seen_in_release.as_deref(),
             first_seen_in_release: exception.first_seen_in_release.as_deref(),
         };
-        let (check, repo_id) = match readiness
-            .exception_readiness_and_repository(project_id, trace)
-            .await
-        {
+        let resolved = match (code_tasks, fallback_readiness.as_ref()) {
+            (Some(tasks), _) => {
+                tasks
+                    .exception_readiness_and_repository(project_id, trace)
+                    .await
+            }
+            (None, Some(readiness)) => {
+                readiness
+                    .exception_readiness_and_repository(project_id, trace)
+                    .await
+            }
+            (None, None) => continue,
+        };
+        let (check, repo_id) = match resolved {
             Ok(pair) => pair,
             Err(error) => {
                 not_fixed.push((exception.label.clone(), error.to_string()));

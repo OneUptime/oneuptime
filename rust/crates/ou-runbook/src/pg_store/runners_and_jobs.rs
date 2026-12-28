@@ -668,7 +668,27 @@ impl PgRunbookStore {
         .bind(runs_on_global)
         .execute(&self.pool)
         .await?;
-        Ok(res.rows_affected() > 0)
+        let inserted = res.rows_affected() > 0;
+        if inserted && job.status == RunnerJobStatus::Pending {
+            self.notify_pending_job_pg(job).await;
+        }
+        Ok(inserted)
+    }
+
+    async fn notify_pending_job_pg(&self, job: &RunnerJob) {
+        let scope = if let Some(id) = job.kubernetes_ai_agent_id {
+            format!("k8s-agent:{id}")
+        } else if let Some(id) = job.resource_ai_agent_id {
+            format!("resource-agent:{id}")
+        } else if let Some(id) = job.runner_id {
+            format!("runner:{id}")
+        } else {
+            "global".to_string()
+        };
+        let _ = sqlx::query("SELECT pg_notify('ou_runner_job_pending', $1)")
+            .bind(scope)
+            .execute(&self.pool)
+            .await;
     }
 
     /// Transitions a `RunnerJob` to `TimedOut` ONLY if its current PostgreSQL status is in
@@ -798,6 +818,9 @@ impl PgRunbookStore {
         .bind(runs_on_global)
         .execute(&self.pool)
         .await?;
+        if job.status == RunnerJobStatus::Pending {
+            self.notify_pending_job_pg(job).await;
+        }
         Ok(())
     }
 

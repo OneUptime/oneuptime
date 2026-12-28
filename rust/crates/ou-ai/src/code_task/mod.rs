@@ -156,7 +156,7 @@ pub use routes::{
     CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
 };
 pub use writes::{
-    read_task_branch, read_task_message, AgentTaskStarted, PreparedTask,
+    read_task_branch, read_task_message, AgentTaskStarted, PreparedTask, StartTaskWithContext,
     CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BUSY_MESSAGE,
     CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
     CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE, CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE,
@@ -546,6 +546,40 @@ impl CodeTaskApiState {
         message: &str,
     ) -> Result<(Uuid, String), DbError> {
         writes::start_for(self, props, project_id, repository_id, message).await
+    }
+
+    /// Starts a task in Code with structured context items (records built through
+    /// `CodeTaskContextBuilder` under `props` plus optional notes) and subject/metadata links,
+    /// enforcing `ProductKey::Code` and (when requested) the shared `CodeTaskGate`.
+    /// Returns the queued task's UUID and the repository's stored display name.
+    pub async fn start_task_with_context(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        request: StartTaskWithContext<'_>,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::start_with_context(self, props, project_id, repository_id, request).await
+    }
+
+    /// Evaluates shared `CodeFixReadiness` (including `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`,
+    /// billing, and repository readers) for a telemetry exception.
+    pub async fn exception_readiness_and_repository(
+        &self,
+        project_id: Uuid,
+        trace: readiness::ExceptionTrace<'_>,
+    ) -> Result<(readiness::Readiness, Option<Uuid>), DbError> {
+        readiness::CodeFixReadiness::new(
+            Arc::clone(&self.db),
+            self.pool.clone(),
+            Arc::clone(&self.projects),
+            Arc::clone(&self.providers),
+            self.billing.clone(),
+            self.keeps_connection_tokens_off_global_runners,
+        )
+        .with_readers(self.readers.clone())
+        .exception_readiness_and_repository(project_id, trace)
+        .await
     }
 
     /// The task an agent asks for in the repository `repository_id` (MCP's `start_code_task`),

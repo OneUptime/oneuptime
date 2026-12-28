@@ -160,6 +160,25 @@ async fn start_runbook_covers_refusals_step_ordering_queueing_and_fail_run() -> 
         Err(StartRefusal::ProjectBlocked)
     );
 
+    // 5b. When Runbooks is switched off in GlobalConfig.serverProducts, start_runbook refuses
+    //     even when callers pass `products = None`.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "serverProducts")
+           VALUES ($1, 1, '{"off":["runbooks"]}'::jsonb)
+           ON CONFLICT ("_id") DO UPDATE SET "serverProducts" = '{"off":["runbooks"]}'::jsonb"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        start_runbook(&pool, None, req(ok_id), now).await?,
+        Err(StartRefusal::ProductSwitchedOff)
+    );
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverProducts" = NULL WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+
     // 6. The queue takes no job: transaction rolls back so no unqueued run or audit entry is written (#21717).
     sqlx::query(r#"ALTER TABLE "ou_jobs" RENAME TO "ou_jobs_away""#)
         .execute(&pool)

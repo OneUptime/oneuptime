@@ -14,6 +14,7 @@ impl RunbookExecutionEngine {
         queue: Arc<dyn RunbookQueueDispatcher>,
         worker_executor: Arc<dyn WorkerStepExecutor>,
     ) -> Self {
+        let (pending_job_tx, _) = tokio::sync::broadcast::channel(1024);
         Self {
             runbooks: RwLock::new(HashMap::new()),
             executions: RwLock::new(HashMap::new()),
@@ -23,11 +24,35 @@ impl RunbookExecutionEngine {
             records: RwLock::new(None),
             job_claimers: RwLock::new(HashMap::new()),
             pg_store: RwLock::new(None),
+            pending_job_tx,
             kill_switch: Arc::new(AiCommandKillSwitch::new()),
             ai_quotas: Arc::new(HourlyAiQuotaTracker::new()),
             queue,
             worker_executor,
         }
+    }
+
+    /// Broadcast sender shared with `RunnerJobWaiter` so both in-process job enqueues and
+    /// cross-replica Valkey pub/sub messages wake waiting long-pollers on one channel.
+    pub(crate) fn pending_job_sender(&self) -> tokio::sync::broadcast::Sender<String> {
+        self.pending_job_tx.clone()
+    }
+
+    /// Broadcasts the wake scope(s) for a newly pending job.
+    pub(super) fn notify_pending_job(&self, job: &RunnerJob) {
+        if job.status != RunnerJobStatus::Pending {
+            return;
+        }
+        let scope = if let Some(id) = job.kubernetes_ai_agent_id {
+            format!("k8s-agent:{id}")
+        } else if let Some(id) = job.resource_ai_agent_id {
+            format!("resource-agent:{id}")
+        } else if let Some(id) = job.runner_id {
+            format!("runner:{id}")
+        } else {
+            "global".to_string()
+        };
+        let _ = self.pending_job_tx.send(scope);
     }
 
     /// Creates a new engine backed by `InMemoryRunbookQueue` and `DefaultWorkerStepExecutor`.
@@ -173,6 +198,10 @@ impl RunbookExecutionEngine {
     /// hydrating from PostgreSQL).
     pub fn upsert_job(&self, job: RunnerJob, assigned_agent_id: Option<Uuid>) {
         let job_id = job.job_id;
+        let is_pending = job.status == RunnerJobStatus::Pending;
+        if is_pending {
+            self.notify_pending_job(&job);
+        }
         self.jobs.write().insert(job_id, job);
         if let Some(agent_id) = assigned_agent_id {
             self.job_claimers.write().insert(job_id, agent_id);
@@ -427,6 +456,7 @@ impl RunbookExecutionEngine {
             result: None,
         };
         self.jobs.write().insert(job.job_id, job.clone());
+        self.notify_pending_job(&job);
         Ok(job)
     }
 

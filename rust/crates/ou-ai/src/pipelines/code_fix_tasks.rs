@@ -34,6 +34,7 @@ use axum::Json;
 use chrono::Utc;
 use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::task_type::CodeFixTaskType;
+use ou_db_pg::server_products::{off_reason_in, ProductKey};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -287,6 +288,19 @@ pub(super) fn code_fix_claimer(
     }
 }
 
+async fn is_code_product_off(state: &AiState) -> bool {
+    if let Some(products) = state.server_products.as_ref() {
+        return products
+            .off_reason_of_server_work(ProductKey::Code)
+            .await
+            .is_some();
+    }
+    if let Some(pool) = state.pipeline_store.pg_pool() {
+        return off_reason_in(pool, ProductKey::Code).await.is_some();
+    }
+    false
+}
+
 pub(super) async fn code_fix_get_pending_count(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -295,6 +309,15 @@ pub(super) async fn code_fix_get_pending_count(
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
+    if is_code_product_off(&state).await {
+        return Ok(Json(json!({
+            "count": {
+                "_type": "PositiveNumber",
+                "value": 0,
+            },
+            "message": "0 pending code-fix task(s)",
+        })));
+    }
     // The runs this worker may take, by the same rule as the claim: a project's Runner
     // autoscales on its own queue, never on another tenant's or another Runner's.
     let claimer = code_fix_claimer(
@@ -325,6 +348,12 @@ pub(super) async fn code_fix_get_pending(
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
+    if is_code_product_off(&state).await {
+        return Ok(Json(json!({
+            "task": Value::Null,
+            "message": "No pending tasks available"
+        })));
+    }
     // Within the worker's project, each repository's Runner setting decides who takes its
     // runs; a Runner that names no recipes is handed only those every Runner has.
     let claimer = code_fix_claimer(

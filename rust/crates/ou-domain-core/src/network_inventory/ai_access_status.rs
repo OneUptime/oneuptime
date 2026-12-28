@@ -15,10 +15,7 @@ use ou_model_hooks::resource_ai_access::settings::{Place, SettingsSource};
 use ou_model_hooks::resource_ai_access::{cluster_steps, readiness};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::time::Duration as StdDuration;
 use uuid::Uuid;
-
-const RUNNER_ENQ_SEQ_TTL: StdDuration = StdDuration::from_secs(3600);
 
 /// Project-wide AI preconditions shared by Kubernetes cluster and infrastructure resource status.
 #[derive(Debug, Clone)]
@@ -93,25 +90,14 @@ pub(super) async fn invalidate_resource_agent_auth_cache(state: &CoreDomainState
     }
 }
 
-/// Bumps `runner:enq-seq:<scope>` and clears `runner:idle:<scope>` so an agent waiting on
-/// claim-next-job wakes promptly when a test job is enqueued.
+/// Publishes a pending-job hint (`runner:enq-seq:<scope>`, clears `runner:idle:<scope>`, and
+/// publishes on `runner-job:pending`) via the shared `ou-model-hooks` helper so an agent waiting
+/// on `claim-next-job` wakes promptly.
 pub(super) async fn notify_runner_job_pending(state: &CoreDomainState, scope: &str) {
-    let Some(cache) = state.cache.as_deref() else {
+    let Some(cache) = state.hook_cache.as_deref() else {
         return;
     };
-    let trimmed = scope.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let seq_key = format!("runner:enq-seq:{trimmed}");
-    let idle_key = format!("runner:idle:{trimmed}");
-    let token = Uuid::new_v4().to_string();
-    if let Err(err) = cache.set(&seq_key, token, RUNNER_ENQ_SEQ_TTL).await {
-        tracing::warn!(scope = trimmed, error = %err, "failed to bump runner enqueue sequence");
-    }
-    if let Err(err) = cache.delete(&idle_key).await {
-        tracing::warn!(scope = trimmed, error = %err, "failed to clear runner idle marker");
-    }
+    ou_model_hooks::runner::notify_runner_job_pending(cache, scope).await;
 }
 
 /// Loads project-wide AI enablement, LLM provider, AI credit balance, and automatic flags. What

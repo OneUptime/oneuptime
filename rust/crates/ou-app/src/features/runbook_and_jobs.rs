@@ -830,6 +830,14 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
     pg_runbook
         .server_state()
         .set_server_products(server_products);
+    // Wake waiting Runners and dedicated AI agents from `runner-job:pending` Pub/Sub hints
+    // and PostgreSQL `ou_runner_job_pending` notifications instead of polling every 100 ms.
+    pg_runbook
+        .server_state()
+        .attach_job_pubsub(context.datastores.pubsub_backend());
+    pg_runbook
+        .server_state()
+        .attach_job_pg_listener(context.datastores.postgres.clone());
     // The different wrong Runner keys each client sends, counted in Valkey with every other
     // route that takes a Runner's or an AI agent's key.
     pg_runbook

@@ -73,6 +73,7 @@ use ou_db_pg::{
     AuditEvent, AuditUpdate, InteractionProps, PermissionRefreshRelay, PlanType,
     SignInSettingsClearedAudit,
 };
+use ou_model_hooks::deps::HookCache;
 use ou_notifications::paging_methods::PagingMethods;
 use ou_notifications::setup_findings::SetupFindings;
 #[cfg(any(test, feature = "testkit"))]
@@ -430,6 +431,9 @@ pub struct CoreDomainState {
     /// Atomic cache handle paired with [`Self::cache`], in which the probes' status
     /// (`#14074`) is, in the hashes the probe ingest and Node write there.
     pub atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Full cache + pub/sub handle used to publish shared hook wake-up hints
+    /// (such as `runner-job:pending`).
+    pub hook_cache: Option<Arc<dyn HookCache>>,
     /// Optional ClickHouse client for log sessions & Meraki appliance traffic (`#14156`, `#14157`).
     pub clickhouse: Option<Arc<ClickHouseClient>>,
     /// GitHub App OAuth & API credentials (`GITHUB_APP_*`).
@@ -621,6 +625,7 @@ impl CoreDomainState {
             subscription_plans: default_plans,
             cache: Some(Arc::clone(&local_cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&local_cache) as Arc<dyn AtomicCacheBackend>),
+            hook_cache: Some(Arc::clone(&local_cache) as Arc<dyn HookCache>),
             clickhouse: None,
             github_app: GitHubAppConfig {
                 app_id: Some("10001".to_string()),
@@ -741,6 +746,7 @@ impl CoreDomainState {
             subscription_plans,
             cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
+            hook_cache: None,
             clickhouse,
             github_app,
             code_webhooks: None,

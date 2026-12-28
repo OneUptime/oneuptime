@@ -1014,6 +1014,103 @@ pub(crate) async fn enqueue_data_security_subject_fix(
     Ok((run_id, full_name))
 }
 
+/// Inputs for [`CodeTaskApiState::start_task_with_context`], used by callers such as postmortem
+/// action items that attach a record snapshot and notes to a Code task.
+#[derive(Debug, Clone)]
+pub struct StartTaskWithContext<'a> {
+    /// Prompt text for the Code agent.
+    pub message: &'a str,
+    /// Optional explicit task title (defaults to [`title_from_message`]).
+    pub title: Option<&'a str>,
+    /// Records snapshotted via `CodeTaskContextBuilder` under the caller's permissions.
+    pub records: &'a [(&'static str, Uuid)],
+    /// Plain-text notes appended to the request's `context` array.
+    pub notes: &'a [&'a str],
+    /// Optional `triggeredByIncidentId` link (also carried in `carriedIncidentIds`).
+    pub incident_id: Option<Uuid>,
+    /// When true, enforces the shared `CodeTaskGate` (`assert_can_start`).
+    pub enforce_gate: bool,
+    /// Extra metadata merged into `AIRun.taskContext` alongside `request`.
+    pub extra_task_context: Map<String, Value>,
+}
+
+/// Starts a task in Code with structured `ContextBuilder` snapshots + notes, enforcing
+/// `ProductKey::Code` and (when requested) the shared `CodeTaskGate`.
+pub(crate) async fn start_with_context(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    repository_id: Uuid,
+    request: StartTaskWithContext<'_>,
+) -> Result<(Uuid, String), DbError> {
+    state
+        .server_products
+        .assert_product_is_on(ProductKey::Code)
+        .await?;
+    let repository = state
+        .access(props, project_id)
+        .get_readable_repository(repository_id)
+        .await?;
+    if request.enforce_gate {
+        assert_can_start(state, props, project_id, &repository).await?;
+    }
+    let message = read_message(Some(&Value::String(request.message.to_string())))?;
+    let mut inputs: Vec<ContextInput> = request
+        .records
+        .iter()
+        .map(|(kind, id)| ContextInput::Record { kind, id: *id })
+        .collect();
+    for note in request.notes {
+        let trimmed = note.trim();
+        if !trimmed.is_empty() {
+            inputs.push(ContextInput::Note {
+                text: trimmed.to_string(),
+            });
+        }
+    }
+    let context = if inputs.is_empty() {
+        Vec::new()
+    } else {
+        ContextBuilder {
+            db: &state.db,
+            props,
+            project_id,
+            telemetry: state.telemetry.as_deref(),
+            source_maps: Some(state.pool()),
+        }
+        .build(&inputs)
+        .await?
+    };
+    let derived_title = title_from_message(&message);
+    let title = request
+        .title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&derived_title);
+    let links = TurnLinks {
+        incident_id: request.incident_id,
+        carried_incident_ids: request
+            .incident_id
+            .map(|id| vec![id.to_string()])
+            .unwrap_or_default(),
+        task_context: request.extra_task_context,
+        ..TurnLinks::default()
+    };
+    let runs = TaskRuns { state, project_id };
+    let task_id = runs
+        .create(NewTurn {
+            user_id: user_of(props),
+            repository_id: repository.id,
+            task_id: None,
+            request: json!({ "message": message, "context": context }),
+            title: Some(title),
+            ai_insight_id: None,
+            links,
+        })
+        .await?;
+    Ok((task_id, repository.name.unwrap_or_default()))
+}
+
 /// A task an agent asks to start over MCP (`start_code_task`), its repository read as the
 /// agent may read it and held to what asking in Code is held to, and the incident and alert it
 /// names read as the agent may read them: ready to start once the agent's own checks pass

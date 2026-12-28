@@ -437,6 +437,7 @@ pub(super) async fn start_action_item_code_task(
             is_billing_enabled: state.is_billing_enabled(),
             enforce_gate: true,
             cache: state.cache_backend(),
+            caller_props: Some(props.clone()),
         })
         .await?;
 

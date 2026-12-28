@@ -425,6 +425,17 @@ impl NewJob<'_> {
         .execute(&mut *transaction)
         .await
         .map_err(insert)?;
+        let wake_scope = if on_a_cluster && !self.is_for_a_runner {
+            format!("k8s-agent:{}", self.agent)
+        } else if self.is_for_a_runner {
+            format!("runner:{}", self.agent)
+        } else {
+            format!("resource-agent:{}", self.agent)
+        };
+        let _ = sqlx::query("SELECT pg_notify('ou_runner_job_pending', $1)")
+            .bind(wake_scope)
+            .execute(&mut *transaction)
+            .await;
         transaction.commit().await.map_err(insert)?;
         Ok(EnqueuedAgentJob {
             job_id,

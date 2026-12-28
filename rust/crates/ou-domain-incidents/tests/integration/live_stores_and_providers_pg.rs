@@ -1427,6 +1427,28 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     assert!(ctx["request"]["message"]
         .as_str()
         .is_some_and(|m| m.contains("Add connection pool timeout")));
+    // #21725: The attached Incident context item must carry the full CodeTaskContextBuilder
+    // label, recordId, and snapshot (not a bare `{ type: "Incident", id }`).
+    let req_ctx = ctx["request"]["context"]
+        .as_array()
+        .ok_or("expected request.context array")?;
+    let inc_item = req_ctx
+        .iter()
+        .find(|item| item["type"] == "Incident")
+        .ok_or("expected Incident item in request.context")?;
+    assert_eq!(inc_item["recordId"], INC_1);
+    assert!(
+        inc_item["label"]
+            .as_str()
+            .is_some_and(|label| !label.is_empty()),
+        "expected non-empty Incident label, got {inc_item}"
+    );
+    assert!(
+        inc_item["snapshot"]
+            .as_str()
+            .is_some_and(|snap| snap.contains("API Outage") && snap.contains("Elevated 500s")),
+        "expected Incident snapshot containing title and description, got {inc_item}"
+    );
 
     let linked_task: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "codeTaskId" FROM "IncidentPostmortemActionItem" WHERE "_id" = $1"#,
@@ -1459,6 +1481,34 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         )
         .await;
     assert!(matches!(dup, Err(DomainError::Conflict(_))), "{dup:?}");
+
+    // #21723: When Code is switched off in GlobalConfig.serverProducts, starting a code task
+    // is refused with Forbidden (403).
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "serverProducts")
+           VALUES ($1, 1, '{"off":["code"]}'::jsonb)
+           ON CONFLICT ("_id") DO UPDATE SET "serverProducts" = '{"off":["code"]}'::jsonb"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let code_off = provider
+        .start_code_task(
+            PROJ,
+            &item_id.to_string(),
+            "PullRequest",
+            &repo_id.to_string(),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(code_off, Err(DomainError::Forbidden(ref m)) if m.contains("Code is switched off")),
+        "expected Forbidden when Code is switched off, got {code_off:?}"
+    );
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverProducts" = NULL WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
 
     // The one task started told of the item it is linked to, and of its feed entry.
     assert_eq!(
