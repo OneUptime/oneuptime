@@ -16,7 +16,8 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
-use ou_billing::BillingProvider;
+use ou_billing::{BillingProvider, PaymentMethod, SubscriptionPlans};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_ee::billing::{
     build_pg_billing_router, sign_stripe_webhook_payload, PgBillingApiState, PgBillingStore,
     StripeBillingProvider, StripeWebhookEvent,
@@ -25,6 +26,7 @@ use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use stripe::{list, refusal, reply, MockStripe};
+use tokio::sync::Notify;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -824,6 +826,221 @@ async fn pg_billing_http_router_routes_and_error_paths() -> TestResult {
         .await?
         .0,
         StatusCode::INTERNAL_SERVER_ERROR
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn seats_reconciliation_guards_empty_plans_marketplace_cas_atomic_pm_and_settled_webhook(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = PgBillingStore::new(pool.clone());
+    let semaphore = Semaphore::in_process();
+    let mock = MockStripe::default();
+    let base = mock.serve().await?;
+    let stripe_provider = StripeBillingProvider::new("sk_test_seats_guard", Some(base.clone()))?
+        .with_retry_scale_ms(1);
+    let now = Utc::now();
+
+    // 1. reconcile_drifted_seats with empty plans + Some(provider) returns Ok(0) without touching
+    //    Stripe; with provider = None it falls back to update_team_members_if_null().
+    let p_drifted = insert_project(
+        &pool,
+        "Drifted",
+        Some("cus_drift"),
+        Some("sub_drift"),
+        None,
+        Some("price_growth_m"),
+        Some("active"),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        store
+            .reconcile_drifted_seats(
+                Some(&stripe_provider),
+                &SubscriptionPlans::default(),
+                &semaphore
+            )
+            .await?,
+        0
+    );
+    assert!(mock.take_calls().is_empty());
+    assert_eq!(
+        store
+            .reconcile_drifted_seats(None, &SubscriptionPlans::default(), &semaphore)
+            .await?,
+        1
+    );
+
+    // 2. sync_project_seats skips Stripe for cloud-marketplace projects and empty sub/plan IDs.
+    let p_mkt = insert_project(
+        &pool,
+        "MarketSeats",
+        Some("cus_mkt"),
+        Some("sub_mkt"),
+        None,
+        Some("price_growth_m"),
+        Some("active"),
+        None,
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "Project" SET "billingMarketplace" = 'aws' WHERE _id = $1"#)
+        .bind(p_mkt)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        store
+            .sync_project_seats(p_mkt, Some(&stripe_provider))
+            .await?,
+        1
+    );
+    assert!(mock.take_calls().is_empty());
+
+    let p_empty = insert_project(
+        &pool,
+        "EmptySub",
+        Some("cus_empty"),
+        Some(""),
+        None,
+        Some("price_growth_m"),
+        Some("active"),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        store
+            .sync_project_seats(p_empty, Some(&stripe_provider))
+            .await?,
+        1
+    );
+    assert!(mock.take_calls().is_empty());
+
+    // 3. sync_project_seats CAS: if subscription/plan changes mid-Stripe call, stale seat count
+    //    must not overwrite the new subscription's seats.
+    let p_cas = insert_project(
+        &pool,
+        "CasSeats",
+        Some("cus_cas"),
+        Some("sub_cas_old"),
+        None,
+        Some("price_growth_m"),
+        Some("active"),
+        None,
+    )
+    .await?;
+    mock.on(
+        "GET /subscriptions/sub_cas_old",
+        vec![reply(
+            200,
+            json!({
+                "id": "sub_cas_old",
+                "status": "active",
+                "items": { "data": [{ "id": "si_cas_old", "price": { "id": "price_growth_m" }, "quantity": 3 }] }
+            }),
+        )],
+    );
+    mock.on(
+        "POST /subscriptions/sub_cas_old",
+        vec![
+            reply(200, json!({ "id": "sub_cas_old" })),
+            reply(200, json!({ "id": "sub_cas_old" })),
+        ],
+    );
+    mock.answers_together("POST /subscriptions/sub_cas_old", 2);
+    let hit_post = Arc::new(Notify::new());
+    let hit_post_notify = Arc::clone(&hit_post);
+    mock.listen(move |call| {
+        if call.route() == "POST /subscriptions/sub_cas_old" {
+            hit_post_notify.notify_one();
+        }
+    });
+    let pool_cas = pool.clone();
+    let release_url = format!("{base}/subscriptions/sub_cas_old");
+    let concurrent_plan_switch = tokio::spawn(async move {
+        hit_post.notified().await;
+        let _ = sqlx::query(
+            r#"UPDATE "Project"
+               SET "paymentProviderSubscriptionId" = 'sub_cas_new',
+                   "paymentProviderSubscriptionSeats" = 9
+               WHERE _id = $1"#,
+        )
+        .bind(p_cas)
+        .execute(&pool_cas)
+        .await;
+        let _ = reqwest::Client::new().post(&release_url).send().await;
+    });
+    assert_eq!(
+        store
+            .sync_project_seats(p_cas, Some(&stripe_provider))
+            .await?,
+        1
+    );
+    concurrent_plan_switch.await?;
+    let seats_after_cas: Option<i32> = sqlx::query_scalar(
+        r#"SELECT "paymentProviderSubscriptionSeats" FROM "Project" WHERE _id = $1"#,
+    )
+    .bind(p_cas)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(seats_after_cas, Some(9));
+    mock.take_calls();
+
+    // 4. Concurrent replace_payment_methods serializes atomically without leaving duplicate rows.
+    let methods_a = vec![PaymentMethod {
+        id: "pm_a1".to_string(),
+        payment_method_type: "card".to_string(),
+        last4_digits: "1111".to_string(),
+        is_default: true,
+    }];
+    let methods_b = vec![PaymentMethod {
+        id: "pm_b1".to_string(),
+        payment_method_type: "card".to_string(),
+        last4_digits: "2222".to_string(),
+        is_default: true,
+    }];
+    let (res_a, res_b) = tokio::join!(
+        store.replace_payment_methods(p_drifted, "cus_drift", &methods_a),
+        store.replace_payment_methods(p_drifted, "cus_drift", &methods_b)
+    );
+    res_a?;
+    res_b?;
+    let active_pms: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "paymentProviderPaymentMethodId" FROM "BillingPaymentMethod"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "paymentProviderPaymentMethodId""#,
+    )
+    .bind(p_drifted)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        active_pms.len(),
+        1,
+        "expected exactly one active PM: {active_pms:?}"
+    );
+    assert!(active_pms[0] == "pm_a1" || active_pms[0] == "pm_b1");
+
+    // 5. Settled customer.subscription.updated matching stored status skips live Stripe GET.
+    let sync_res = store
+        .sync_from_webhook_event(
+            &StripeWebhookEvent {
+                id: "evt_settled_noop".to_string(),
+                event_type: "customer.subscription.updated".to_string(),
+                data: json!({
+                    "object": { "id": "sub_drift", "status": "active", "customer": "cus_drift" }
+                }),
+            },
+            &stripe_provider,
+            now,
+        )
+        .await?;
+    assert_eq!(sync_res.subscriptions_found, 1);
+    assert_eq!(sync_res.statuses_written, 0);
+    assert!(
+        mock.take_calls().is_empty(),
+        "settled webhook matching stored status must not call Stripe"
     );
     Ok(())
 }

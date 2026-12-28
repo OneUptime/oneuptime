@@ -12,12 +12,13 @@ use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 use ou_billing::{
     BillingProvider, BillingService, BillingSettings, ProductType, SubscriptionPlans,
 };
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::billing::StripeBillingProvider;
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
 use ou_ee::pg_billing::{
-    PgBillingStore, PgPayAsYouGoService, PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
+    PaygVerdict, PgBillingStore, PgPayAsYouGoService, PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
 };
 use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::pg_license::PgLicenseStore;
@@ -512,6 +513,7 @@ async fn the_start_is_stamped_once_and_an_agreement_has_none() -> TestResult {
 
     // A free plan with a card has no invoice agreement: its subscription is not asked for.
     let free = insert_project(&pool, "cus_free", Some(now - Duration::days(1))).await?;
+    mock.customer_holds("cus_free", &["pm_free_card"]);
     sqlx::query(r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_free_m' WHERE _id = $1"#)
         .bind(free)
         .execute(&pool)
@@ -538,5 +540,99 @@ async fn the_start_is_stamped_once_and_an_agreement_has_none() -> TestResult {
             Err(PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string())
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unauthorized_free_project_refuses_telemetry_start_and_stale_negative_pm_heals_after_one_hour(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mock = MockStripe::default();
+    let stripe = stripe_on(&mock).await?;
+    let store = Arc::new(PgBillingStore::new(pool.clone()));
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let payg = PgPayAsYouGoService::new(
+        store,
+        Some(Arc::clone(&cache)),
+        SubscriptionPlans::from_env(PLANS),
+    );
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 14, 12, 0, 0)
+        .single()
+        .ok_or("a time")?;
+
+    // Free-plan project with a Stripe customer ID but no payment method must not stamp Stripe.
+    let free_no_card = insert_project(&pool, "cus_free_nocard", None).await?;
+    sqlx::query(r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_free_m' WHERE _id = $1"#)
+        .bind(free_no_card)
+        .execute(&pool)
+        .await?;
+    mock.take_calls();
+    assert_eq!(
+        payg.telemetry_billing_start(free_no_card, stripe.as_ref(), now)
+            .await,
+        Err(PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string())
+    );
+    let stamped_calls: Vec<String> = mock
+        .take_calls()
+        .into_iter()
+        .filter(|c| c.route() == "POST /customers/cus_free_nocard")
+        .map(|c| c.route())
+        .collect();
+    assert!(stamped_calls.is_empty(), "{stamped_calls:?}");
+    let stored_start: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "meteredBillingStartsAt" FROM "Project" WHERE _id = $1"#)
+            .bind(free_no_card)
+            .fetch_one(&pool)
+            .await?;
+    assert!(stored_start.is_none());
+
+    // Negative payment-method cache is trusted for at most 1 hour, not 24 hours; once Stripe
+    // reports a card after >1h, the flip updates Postgres and invalidates cached denials.
+    let two_hours_ago = now - Duration::hours(2);
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderHasPaymentMethod" = false,
+               "paymentProviderPaymentMethodReadAt" = $2
+           WHERE _id = $1"#,
+    )
+    .bind(free_no_card)
+    .bind(two_hours_ago)
+    .execute(&pool)
+    .await?;
+    // Seed a stale cached denial at the current generation before the card is added.
+    let gen_key = format!("billing-admission-{free_no_card}-generation");
+    let gen_before: u64 = cache
+        .get(&gen_key)
+        .await?
+        .as_deref()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let verdict_key = format!("billing-admission-{free_no_card}");
+    cache
+        .set(
+            &verdict_key,
+            format!("none|{gen_before}"),
+            std::time::Duration::from_secs(300),
+        )
+        .await?;
+    mock.customer_holds("cus_free_nocard", &["pm_added_later"]);
+
+    // Bypass cache (`use_cache = false`, as user-facing check does) or expire past 1h (`use_cache = true`
+    // after deleting the Valkey key): verify both 1h expiry AND invalidation on flip.
+    cache.delete(&verdict_key).await?;
+    let verdict = payg
+        .evaluate_verdict(free_no_card, true, Some(stripe.as_ref()), true, now)
+        .await?;
+    assert_eq!(verdict, PaygVerdict::PaymentMethod);
+
+    // Generation must have bumped because paymentProviderHasPaymentMethod flipped false -> true.
+    let gen_after: u64 = cache
+        .get(&gen_key)
+        .await?
+        .as_deref()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    assert_eq!(gen_after, gen_before + 1);
     Ok(())
 }

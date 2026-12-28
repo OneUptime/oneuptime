@@ -20,6 +20,10 @@ use uuid::Uuid;
 // Pay-As-You-Go Service (Shared Valkey `billing-admission` Verdicts + CAS)
 // ============================================================================
 
+/// Maximum age in seconds to trust a cached negative payment-method reading so a missed
+/// `payment_method.attached` webhook heals within one hour.
+const KEPT_NO_PAYMENT_METHOD_MAX_AGE_SECS: i64 = 3_600;
+
 /// Pay-as-you-go authorization verdict stored in Valkey `billing-admission-{projectId}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaygVerdict {
@@ -366,8 +370,12 @@ impl PgPayAsYouGoService {
 
         if trust_kept_payment_method {
             if let (Some(has_pm), Some(read_at)) = (kept_has_pm, kept_read_at) {
-                if now.signed_duration_since(read_at).num_seconds()
-                    <= KEPT_PAYMENT_METHOD_MAX_AGE_SECS
+                let max_age = if has_pm {
+                    KEPT_PAYMENT_METHOD_MAX_AGE_SECS
+                } else {
+                    KEPT_NO_PAYMENT_METHOD_MAX_AGE_SECS
+                };
+                if now.signed_duration_since(read_at).num_seconds() <= max_age
                     && (has_pm || allow_stale_denial)
                 {
                     return Ok(if has_pm {
@@ -385,12 +393,16 @@ impl PgPayAsYouGoService {
                 .await
                 .map_err(billing_err_str)?;
             let kept = self.keep_payment_method(project_id, has_pm, now).await;
+            let flipped = matches!(kept, Ok(true)) && kept_has_pm != Some(has_pm);
             or_logged(
                 kept,
                 format_args!(
                     "Whether project {project_id} has a payment method could not be written"
                 ),
             );
+            if flipped {
+                self.invalidate(project_id).await;
+            }
             return Ok(if has_pm {
                 PaygVerdict::PaymentMethod
             } else {
@@ -470,6 +482,9 @@ impl PgPayAsYouGoService {
         let verdict = self
             .evaluate_verdict(project_id, true, Some(provider), true, now)
             .await?;
+        if !verdict.is_allowed() {
+            return Err(PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string());
+        }
         if matches!(verdict, PaygVerdict::Reseller) {
             return Ok(None);
         }

@@ -482,20 +482,27 @@ impl PgBillingStore {
         Ok(id)
     }
 
-    /// Replaces all stored `"BillingPaymentMethod"` rows for `project_id` with `methods`.
+    /// Replaces all stored `"BillingPaymentMethod"` rows for `project_id` with `methods`
+    /// atomically inside a per-project serialized transaction.
     pub async fn replace_payment_methods(
         &self,
         project_id: Uuid,
         customer_id: &str,
         methods: &[PaymentMethod],
     ) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(r#"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"#)
+            .bind(format!("billing-pm-replace:{project_id}"))
+            .execute(&mut *tx)
+            .await?;
+
         sqlx::query(
             r#"UPDATE "BillingPaymentMethod"
                SET "deletedAt" = NOW(), "updatedAt" = NOW()
                WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
         for method in methods {
@@ -513,9 +520,10 @@ impl PgBillingStore {
             .bind(customer_id)
             .bind(&method.last4_digits)
             .bind(method.is_default)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1444,7 +1452,23 @@ impl PgBillingStore {
                 let Some(sub_id) = obj["id"].as_str().filter(|s| !s.is_empty()) else {
                     return Ok(SubscriptionSyncResult::default());
                 };
-                self.find_project_subscriptions_by_sub_id(sub_id).await?
+                let subs = self.find_project_subscriptions_by_sub_id(sub_id).await?;
+                if let Some(event_status) = obj["status"]
+                    .as_str()
+                    .filter(|status| SETTLED_SUBSCRIPTION_STATUSES.contains(status))
+                {
+                    if !subs.is_empty()
+                        && subs
+                            .iter()
+                            .all(|s| s.stored_status.as_deref() == Some(event_status))
+                    {
+                        return Ok(SubscriptionSyncResult {
+                            subscriptions_found: subs.len() as u64,
+                            ..SubscriptionSyncResult::default()
+                        });
+                    }
+                }
+                subs
             }
             "invoice.paid" | "invoice.payment_failed" => {
                 let Some(cid) = obj["customer"].as_str().filter(|s| !s.is_empty()) else {
