@@ -762,8 +762,7 @@ pub(super) async fn sample_database(
             )
         })?;
 
-    let list_limit = MAX_LISTED_TABLES.min(options.limits.max_tables.max(1) * TABLE_LISTING_FACTOR);
-    let listed = match session.list_tables(list_limit).await {
+    let listed = match session.list_tables(MAX_LISTED_TABLES).await {
         Ok(tables) => tables,
         Err(err) => {
             session.close().await;
@@ -786,22 +785,22 @@ pub(super) async fn sample_database(
         .collect();
     // Non-empty tables first, preserving catalog order within each group.
     chosen.sort_by_key(|t| i32::from(t.estimated_rows == 0));
-    let left_out = chosen.split_off(options.limits.max_tables.min(chosen.len()));
     let mut is_unread = vec![true; chosen.len()];
+    let left_out_count = chosen.len().saturating_sub(options.limits.max_tables);
 
-    if !left_out.is_empty() {
+    if left_out_count > 0 {
         is_complete = false;
         push_warning(
             &mut warnings,
             format!(
-                "{} tables were not sampled: the scan reads at most {} tables.",
-                left_out.len(),
+                "{left_out_count} tables were not sampled: the scan reads at most {} tables.",
                 options.limits.max_tables,
             ),
         );
     }
 
     let mut consecutive_failures = 0usize;
+    let mut tables_tried = 0usize;
     let total_chosen = chosen.len();
     let table_names: Vec<String> = chosen
         .iter()
@@ -814,6 +813,9 @@ pub(super) async fn sample_database(
     );
 
     while let Some(turn) = turns.next_turn() {
+        if tables_tried >= options.limits.max_tables {
+            break;
+        }
         let (table, name) = (&chosen[turn], &table_names[turn]);
         let time_left_ms = (options.deadline - Utc::now()).num_milliseconds();
         if time_left_ms <= 0 {
@@ -848,6 +850,7 @@ pub(super) async fn sample_database(
             );
             break;
         }
+        tables_tried += 1;
 
         let sample_res = async {
             let columns: Vec<ColumnToSample> = session
@@ -972,7 +975,6 @@ pub(super) async fn sample_database(
         .iter()
         .zip(is_unread)
         .filter_map(|(table, is_unread)| is_unread.then_some(table))
-        .chain(&left_out)
         .collect();
     keep_unread_password_fields(
         &mut plaintext_password_fields,

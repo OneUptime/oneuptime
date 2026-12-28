@@ -20,7 +20,7 @@ use super::gcp::{
 };
 use super::ResponseOutcome;
 use crate::data_security::feed::{
-    write_issue_line, IssueLine, DATA_STORE_FEED, GRAY_500, GREEN_500,
+    write_issue_line, IssueLine, DATA_STORE_FEED, GRAY_500, GREEN_500, ORANGE_500,
 };
 use crate::data_security::jobs::{get_store_read_account_ids, queue_connection_read};
 use crate::data_security::kinds::{kind, name_in_cloud};
@@ -340,13 +340,32 @@ async fn read_target(
     })
 }
 
+/// Result of performing a response action against the cloud provider, preserving any partial
+/// changes made before a refusal so feeds, pending resolutions, and configuration refresh still run.
+struct PerformResult {
+    outcome: ResponseOutcome,
+    refusals: Vec<String>,
+    needs_refresh: bool,
+}
+
+impl PerformResult {
+    fn done(outcome: ResponseOutcome) -> Self {
+        let needs_refresh = outcome.changed;
+        Self {
+            outcome,
+            refusals: Vec::new(),
+            needs_refresh,
+        }
+    }
+}
+
 async fn perform(
     pool: &PgPool,
     clouds: &Clouds,
     project_id: Uuid,
     action: ResponseAction,
     target: &ResponseTarget,
-) -> Result<ResponseOutcome, DbError> {
+) -> Result<PerformResult, DbError> {
     let store = &target.store;
     let region = if store.region.trim().is_empty() {
         "us-east-1"
@@ -355,56 +374,63 @@ async fn perform(
     };
     let account = store.cloud_account_number.trim();
     match action {
-        ResponseAction::BlockPublicAccess => match store.kind.as_str() {
-            kind::AWS_S3_BUCKET => {
-                block_s3_bucket_public_access(
-                    clouds,
-                    &target.settings,
-                    store.name_in_cloud()?,
-                    region,
-                    account,
-                )
-                .await
-            }
-            kind::AZURE_STORAGE_ACCOUNT => {
-                block_azure_storage_public_access(
-                    clouds,
-                    &target.settings,
-                    &store.provider_resource_id,
-                )
-                .await
-            }
-            _ => {
-                block_gcs_bucket_public_access(clouds, &target.settings, store.name_in_cloud()?)
-                    .await
-            }
-        },
+        ResponseAction::BlockPublicAccess => {
+            let outcome = match store.kind.as_str() {
+                kind::AWS_S3_BUCKET => {
+                    block_s3_bucket_public_access(
+                        clouds,
+                        &target.settings,
+                        store.name_in_cloud()?,
+                        region,
+                        account,
+                    )
+                    .await?
+                }
+                kind::AZURE_STORAGE_ACCOUNT => {
+                    block_azure_storage_public_access(
+                        clouds,
+                        &target.settings,
+                        &store.provider_resource_id,
+                    )
+                    .await?
+                }
+                _ => {
+                    block_gcs_bucket_public_access(clouds, &target.settings, store.name_in_cloud()?)
+                        .await?
+                }
+            };
+            Ok(PerformResult::done(outcome))
+        }
         ResponseAction::RevokeSharing => revoke_sharing(pool, clouds, project_id, target).await,
         ResponseAction::TurnOnVersioning => {
             let bucket = store.name_in_cloud()?;
-            if store.kind == kind::GCP_STORAGE_BUCKET {
-                turn_on_gcs_bucket_versioning(clouds, &target.settings, bucket).await
+            let outcome = if store.kind == kind::GCP_STORAGE_BUCKET {
+                turn_on_gcs_bucket_versioning(clouds, &target.settings, bucket).await?
             } else {
                 turn_on_s3_bucket_versioning(clouds, &target.settings, bucket, region, account)
-                    .await
-            }
+                    .await?
+            };
+            Ok(PerformResult::done(outcome))
         }
-        ResponseAction::TurnOnSoftDelete => {
+        ResponseAction::TurnOnSoftDelete => Ok(PerformResult::done(
             turn_on_azure_blob_soft_delete(clouds, &target.settings, &store.provider_resource_id)
-                .await
-        }
+                .await?,
+        )),
         ResponseAction::TurnOffObjectAcls => {
             let bucket = store.name_in_cloud()?;
-            enforce_s3_bucket_ownership(clouds, &target.settings, bucket, region, account).await
+            Ok(PerformResult::done(
+                enforce_s3_bucket_ownership(clouds, &target.settings, bucket, region, account)
+                    .await?,
+            ))
         }
-        ResponseAction::TurnOnUniformAccess => {
-            turn_on_gcs_uniform_access(clouds, &target.settings, store.name_in_cloud()?).await
-        }
-        ResponseAction::RequireSecureTransfer => {
+        ResponseAction::TurnOnUniformAccess => Ok(PerformResult::done(
+            turn_on_gcs_uniform_access(clouds, &target.settings, store.name_in_cloud()?).await?,
+        )),
+        ResponseAction::RequireSecureTransfer => Ok(PerformResult::done(
             require_azure_secure_transfer(clouds, &target.settings, &store.provider_resource_id)
-                .await
-        }
-        ResponseAction::TurnOnPointInTimeRecovery => {
+                .await?,
+        )),
+        ResponseAction::TurnOnPointInTimeRecovery => Ok(PerformResult::done(
             turn_on_dynamodb_point_in_time_recovery(
                 clouds,
                 &target.settings,
@@ -412,8 +438,8 @@ async fn perform(
                 region,
                 (!account.is_empty()).then_some(account),
             )
-            .await
-        }
+            .await?,
+        )),
     }
 }
 
@@ -422,7 +448,7 @@ async fn revoke_sharing(
     clouds: &Clouds,
     project_id: Uuid,
     target: &ResponseTarget,
-) -> Result<ResponseOutcome, DbError> {
+) -> Result<PerformResult, DbError> {
     let store = &target.store;
     let connected = connected_accounts(pool, project_id, "aws").await?;
     let snapshots: Vec<(String, bool)> = if store.kind == kind::AWS_RDS_SNAPSHOT {
@@ -452,14 +478,14 @@ async fn revoke_sharing(
         let is_unread = ["snapshotPublic", "snapshotSharedWith"]
             .iter()
             .any(|fact| store.posture.get(fact).is_some_and(Value::is_null));
-        return Ok(ResponseOutcome {
+        return Ok(PerformResult::done(ResponseOutcome {
             changed: false,
             summary: if is_unread {
                 format!("OneUptime could not read which snapshots of {name} are shared when it last read its configuration; nothing changed.")
             } else {
                 format!("No manual snapshot of {name} was shared when its configuration was last read; nothing changed.")
             },
-        });
+        }));
     }
 
     let region = if store.region.trim().is_empty() {
@@ -471,9 +497,11 @@ async fn revoke_sharing(
         .then_some(store.cloud_account_number.trim());
 
     let mut changed = false;
+    let mut needs_refresh = false;
     let mut summaries: Vec<String> = Vec::new();
+    let mut refusals: Vec<String> = Vec::new();
     for (snapshot_id, is_cluster) in snapshots {
-        let outcome = revoke_rds_snapshot_sharing(
+        match revoke_rds_snapshot_sharing(
             clouds,
             &target.settings,
             region,
@@ -482,14 +510,31 @@ async fn revoke_sharing(
             &connected,
             account,
         )
-        .await?;
-        changed = changed || outcome.changed;
-        summaries.push(outcome.summary);
+        .await
+        {
+            Ok(outcome) => {
+                if outcome.summary.contains("was not found in AWS") {
+                    needs_refresh = true;
+                }
+                changed = changed || outcome.changed;
+                summaries.push(outcome.summary);
+            }
+            Err(err) => {
+                refusals.push(err.to_string());
+            }
+        }
     }
 
-    Ok(ResponseOutcome {
-        changed,
-        summary: summaries.join(" "),
+    if !refusals.is_empty() {
+        summaries.extend(refusals.iter().cloned());
+    }
+    Ok(PerformResult {
+        outcome: ResponseOutcome {
+            changed,
+            summary: summaries.join(" "),
+        },
+        refusals,
+        needs_refresh: needs_refresh || changed,
     })
 }
 
@@ -599,7 +644,7 @@ pub async fn run(input: RunResponseInput<'_>) -> Result<ResponseOutcome, DbError
     )
     .await?;
 
-    let outcome = perform(
+    let performed = perform(
         input.pool,
         input.clouds,
         input.project_id,
@@ -608,37 +653,49 @@ pub async fn run(input: RunResponseInput<'_>) -> Result<ResponseOutcome, DbError
     )
     .await?;
 
-    let color = if outcome.changed { GREEN_500 } else { GRAY_500 };
+    let outcome = performed.outcome;
+    let has_refusals = !performed.refusals.is_empty();
+    let should_record = !has_refusals || outcome.changed || performed.needs_refresh;
 
-    create_feed_item(
-        input.service,
-        DATA_STORE_FEED,
-        FeedItem {
-            record_id: input.data_store_id.to_string(),
-            project_id: input.project_id.to_string(),
-            event_type: "ResponseActionTaken".to_string(),
-            feed_info_in_markdown: store_feed_markdown(input.action, &outcome).to_string(),
-            display_color: Some(color.to_string()),
-            user_id: input.user_id.map(str::to_string),
-            ..FeedItem::default()
-        },
-    )
-    .await;
+    if should_record {
+        let color = if has_refusals {
+            ORANGE_500
+        } else if outcome.changed {
+            GREEN_500
+        } else {
+            GRAY_500
+        };
 
-    if let Some(issue_id) = input.data_security_issue_id {
-        let issue_md = issue_feed_markdown(input.action, &outcome).to_string();
-        write_issue_line(
+        create_feed_item(
             input.service,
-            input.project_id,
-            issue_id,
-            IssueLine {
-                event_type: "ResponseActionTaken",
-                color,
-                markdown: &issue_md,
+            DATA_STORE_FEED,
+            FeedItem {
+                record_id: input.data_store_id.to_string(),
+                project_id: input.project_id.to_string(),
+                event_type: "ResponseActionTaken".to_string(),
+                feed_info_in_markdown: store_feed_markdown(input.action, &outcome).to_string(),
+                display_color: Some(color.to_string()),
+                user_id: input.user_id.map(str::to_string),
+                ..FeedItem::default()
             },
-            input.user_id,
         )
         .await;
+
+        if let Some(issue_id) = input.data_security_issue_id {
+            let issue_md = issue_feed_markdown(input.action, &outcome).to_string();
+            write_issue_line(
+                input.service,
+                input.project_id,
+                issue_id,
+                IssueLine {
+                    event_type: "ResponseActionTaken",
+                    color,
+                    markdown: &issue_md,
+                },
+                input.user_id,
+            )
+            .await;
+        }
     }
 
     if outcome.changed {
@@ -652,7 +709,9 @@ pub async fn run(input: RunResponseInput<'_>) -> Result<ResponseOutcome, DbError
             input.now,
         )
         .await;
+    }
 
+    if outcome.changed || performed.needs_refresh {
         let scoped_accounts = get_store_read_account_ids(&[(
             Some(target.store.provider.as_str()),
             Some(target.store.cloud_account_number.as_str()),
@@ -664,6 +723,10 @@ pub async fn run(input: RunResponseInput<'_>) -> Result<ResponseOutcome, DbError
             scoped_accounts.as_deref(),
         )
         .await;
+    }
+
+    if has_refusals {
+        return Err(DbError::BadData(performed.refusals.join(" ")));
     }
 
     Ok(outcome)

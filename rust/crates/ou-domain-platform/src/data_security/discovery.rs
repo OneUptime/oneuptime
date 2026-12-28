@@ -20,10 +20,10 @@ use super::feed::{write_store_event, StoreEvent};
 use super::integrations::dashboard_of;
 use super::jobs::queue_evaluation;
 use super::kinds::{
-    cloud_store_key, database_server_store_key, environment, infer_environment, kind,
-    kind_for_cloud_resource_type, kind_info, kind_of_database_engine, source, telemetry_store_key,
-    traced_database_store_key, DATA_STORE_KINDS, DECLARED_KINDS, SWEEP_STORE_SOURCES,
-    TELEMETRY_KINDS,
+    canonical_gcp_bucket_resource_id, cloud_store_key, database_server_store_key, environment,
+    infer_environment, kind, kind_for_cloud_resource_type, kind_info, kind_of_database_engine,
+    source, telemetry_store_key, traced_database_store_key, DATA_STORE_KINDS, DECLARED_KINDS,
+    SWEEP_STORE_SOURCES, TELEMETRY_KINDS,
 };
 use super::posture::{access_uses_of, Fact, Posture, ACCESS};
 use super::reconciler::Reconciler;
@@ -667,6 +667,324 @@ async fn from_cloud_inventory(
     }
 }
 
+/// Prefix of legacy Google Cloud Storage bucket store keys built from Cloud Monitoring's
+/// `//storage.googleapis.com/projects/_/buckets/<name>` resource IDs before canonicalization.
+const LEGACY_GCP_BUCKET_KEY_PATTERN: &str =
+    "cloud:gcp:Google Cloud Storage Bucket://storage.googleapis.com/projects/%/buckets/%";
+
+/// Canonicalizes a cloud store's `providerResourceId` when its provider uses more than one
+/// resource name for the same store (such as GCS buckets in inventory vs Cloud Asset Inventory).
+fn canonical_provider_resource_id(provider: &str, of_kind: &str, raw_id: &str) -> String {
+    if provider == "gcp" && of_kind == kind::GCP_STORAGE_BUCKET {
+        if let Some(canon) = canonical_gcp_bucket_resource_id(raw_id) {
+            return canon;
+        }
+    }
+    raw_id.to_string()
+}
+
+/// Joins any existing duplicate Google Cloud Storage bucket rows in `project_id` created when
+/// Cloud Inventory (`//storage.googleapis.com/projects/_/buckets/NAME`) and Cloud Asset reads
+/// (`//storage.googleapis.com/NAME`) produced two distinct `storeKey` values for one bucket.
+/// Keeps the row with posture/configuration read data, moves findings, issues, access, owners,
+/// labels, scans, and feed entries onto it, and removes the duplicate row.
+pub async fn merge_legacy_gcp_bucket_stores(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<usize, sqlx::Error> {
+    struct BucketRow {
+        id: Uuid,
+        store_key: String,
+        provider_resource_id: Option<String>,
+        configuration_read_at: Option<DateTime<Utc>>,
+        posture: Option<Value>,
+        is_archived: bool,
+        deleted_at: Option<DateTime<Utc>>,
+    }
+
+    impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for BucketRow {
+        fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+            use sqlx::Row as _;
+            Ok(Self {
+                id: row.try_get("_id")?,
+                store_key: row.try_get("storeKey")?,
+                provider_resource_id: row.try_get("providerResourceId")?,
+                configuration_read_at: row.try_get("configurationReadAt")?,
+                posture: row.try_get("posture")?,
+                is_archived: row.try_get("isArchived")?,
+                deleted_at: row.try_get("deletedAt")?,
+            })
+        }
+    }
+
+    let legacy_rows: Vec<BucketRow> = sqlx::query_as(
+        r#"SELECT "_id", "storeKey", "providerResourceId", "configurationReadAt",
+                  "posture", "isArchived", "deletedAt"
+           FROM "DataStore"
+           WHERE "projectId" = $1
+             AND "kind" = $2
+             AND "deletedAt" IS NULL
+             AND "storeKey" LIKE $3
+           ORDER BY "_id" ASC"#,
+    )
+    .bind(project_id)
+    .bind(kind::GCP_STORAGE_BUCKET)
+    .bind(LEGACY_GCP_BUCKET_KEY_PATTERN)
+    .fetch_all(pool)
+    .await?;
+
+    if legacy_rows.is_empty() {
+        return Ok(0);
+    }
+
+    let key_prefix = format!("cloud:gcp:{}:", kind::GCP_STORAGE_BUCKET);
+    let mut merged = 0usize;
+    for legacy in legacy_rows {
+        let raw_id = legacy
+            .store_key
+            .strip_prefix(&key_prefix)
+            .or(legacy.provider_resource_id.as_deref())
+            .unwrap_or_default();
+        let Some(canon_provider_id) = canonical_gcp_bucket_resource_id(raw_id) else {
+            continue;
+        };
+        let canon_key = cloud_store_key("gcp", kind::GCP_STORAGE_BUCKET, &canon_provider_id);
+        if canon_key == legacy.store_key {
+            continue;
+        }
+
+        let mut tx = pool.begin().await?;
+        let existing_canon: Option<BucketRow> = sqlx::query_as(
+            r#"SELECT "_id", "storeKey", "providerResourceId", "configurationReadAt",
+                      "posture", "isArchived", "deletedAt"
+               FROM "DataStore"
+               WHERE "projectId" = $1 AND "storeKey" = $2
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(&canon_key)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        match existing_canon {
+            None => {
+                sqlx::query(
+                    r#"UPDATE "DataStore"
+                       SET "storeKey" = $2,
+                           "providerResourceId" = $3,
+                           "updatedAt" = now()
+                       WHERE "_id" = $1"#,
+                )
+                .bind(legacy.id)
+                .bind(&canon_key)
+                .bind(&canon_provider_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            Some(tombstone) if tombstone.deleted_at.is_some() => {
+                sqlx::query(r#"DELETE FROM "DataStore" WHERE "_id" = $1"#)
+                    .bind(tombstone.id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    r#"UPDATE "DataStore"
+                       SET "storeKey" = $2,
+                           "providerResourceId" = $3,
+                           "updatedAt" = now()
+                       WHERE "_id" = $1"#,
+                )
+                .bind(legacy.id)
+                .bind(&canon_key)
+                .bind(&canon_provider_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            Some(canon) => {
+                let legacy_rank = (
+                    legacy.configuration_read_at.is_some(),
+                    legacy.posture.as_ref().is_some_and(|p| !p.is_null()),
+                    !legacy.is_archived,
+                );
+                let canon_rank = (
+                    canon.configuration_read_at.is_some(),
+                    canon.posture.as_ref().is_some_and(|p| !p.is_null()),
+                    !canon.is_archived,
+                );
+                let (keeper_id, donor_id) = if legacy_rank > canon_rank {
+                    (legacy.id, canon.id)
+                } else {
+                    (canon.id, legacy.id)
+                };
+
+                sqlx::query(
+                    r#"UPDATE "DataStore" AS k
+                       SET "cloudResourceId" = COALESCE(k."cloudResourceId", d."cloudResourceId"),
+                           "cloudConnectionId" = COALESCE(k."cloudConnectionId", d."cloudConnectionId"),
+                           "cloudAccountId" = COALESCE(k."cloudAccountId", d."cloudAccountId"),
+                           "region" = COALESCE(NULLIF(k."region", ''), d."region"),
+                           "cloudAccountNumber" = COALESCE(NULLIF(k."cloudAccountNumber", ''), d."cloudAccountNumber"),
+                           "firstSeenAt" = LEAST(COALESCE(k."firstSeenAt", d."firstSeenAt"), COALESCE(d."firstSeenAt", k."firstSeenAt")),
+                           "lastSeenAt" = GREATEST(COALESCE(k."lastSeenAt", d."lastSeenAt"), COALESCE(d."lastSeenAt", k."lastSeenAt")),
+                           "sensitivityOverride" = COALESCE(k."sensitivityOverride", d."sensitivityOverride"),
+                           "isPublicByDesign" = k."isPublicByDesign" OR d."isPublicByDesign",
+                           "purpose" = COALESCE(NULLIF(k."purpose", ''), d."purpose"),
+                           "retention" = COALESCE(NULLIF(k."retention", ''), d."retention"),
+                           "contentScannedAt" = COALESCE(k."contentScannedAt", d."contentScannedAt"),
+                           "contentScanStatus" = CASE WHEN k."contentScannedAt" IS NULL THEN COALESCE(k."contentScanStatus", d."contentScanStatus") ELSE k."contentScanStatus" END,
+                           "contentScanState" = CASE WHEN k."contentScannedAt" IS NULL THEN COALESCE(k."contentScanState", d."contentScanState") ELSE k."contentScanState" END,
+                           "updatedAt" = now()
+                       FROM "DataStore" AS d
+                       WHERE k."_id" = $1 AND d."_id" = $2"#,
+                )
+                .bind(keeper_id)
+                .bind(donor_id)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    r#"UPDATE "DataStoreFinding"
+                       SET "dataStoreId" = $1, "updatedAt" = now()
+                       WHERE "dataStoreId" = $2
+                         AND "findingKey" NOT IN (
+                             SELECT "findingKey" FROM "DataStoreFinding" WHERE "dataStoreId" = $1
+                         )"#,
+                )
+                .bind(keeper_id)
+                .bind(donor_id)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    r#"UPDATE "DataSecurityIssue" AS i
+                       SET "dataStoreId" = $1,
+                           "issueKey" = $1::text || '|' || i."checkId",
+                           "updatedAt" = now()
+                       WHERE i."dataStoreId" = $2
+                         AND i."deletedAt" IS NULL
+                         AND NOT EXISTS (
+                             SELECT 1 FROM "DataSecurityIssue" AS existing
+                             WHERE existing."dataStoreId" = $1
+                               AND existing."checkId" = i."checkId"
+                         )
+                         AND NOT EXISTS (
+                             SELECT 1 FROM "DataSecurityIssue" AS existing_key
+                             WHERE existing_key."projectId" = $3
+                               AND existing_key."issueKey" = ($1::text || '|' || i."checkId")
+                         )"#,
+                )
+                .bind(keeper_id)
+                .bind(donor_id)
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    r#"UPDATE "DataStoreAccess"
+                       SET "dataStoreId" = $1, "updatedAt" = now()
+                       WHERE "dataStoreId" = $2
+                         AND "accessKey" NOT IN (
+                             SELECT "accessKey" FROM "DataStoreAccess" WHERE "dataStoreId" = $1
+                         )"#,
+                )
+                .bind(keeper_id)
+                .bind(donor_id)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    r#"UPDATE "DataStoreOwnerTeam"
+                       SET "dataStoreId" = $1, "updatedAt" = now()
+                       WHERE "dataStoreId" = $2
+                         AND "teamId" NOT IN (
+                             SELECT "teamId" FROM "DataStoreOwnerTeam" WHERE "dataStoreId" = $1
+                         )"#,
+                )
+                .bind(keeper_id)
+                .bind(donor_id)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    r#"UPDATE "DataStoreOwnerUser"
+                       SET "dataStoreId" = $1, "updatedAt" = now()
+                       WHERE "dataStoreId" = $2
+                         AND "userId" NOT IN (
+                             SELECT "userId" FROM "DataStoreOwnerUser" WHERE "dataStoreId" = $1
+                         )"#,
+                )
+                .bind(keeper_id)
+                .bind(donor_id)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    r#"UPDATE "DataStoreLabel"
+                       SET "dataStoreId" = $1
+                       WHERE "dataStoreId" = $2
+                         AND "labelId" NOT IN (
+                             SELECT "labelId" FROM "DataStoreLabel" WHERE "dataStoreId" = $1
+                         )"#,
+                )
+                .bind(keeper_id)
+                .bind(donor_id)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    r#"UPDATE "DataSecurityScan"
+                       SET "dataStoreId" = $1, "updatedAt" = now()
+                       WHERE "dataStoreId" = $2"#,
+                )
+                .bind(keeper_id)
+                .bind(donor_id)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    r#"UPDATE "DataStoreFeed"
+                       SET "dataStoreId" = $1, "updatedAt" = now()
+                       WHERE "dataStoreId" = $2"#,
+                )
+                .bind(keeper_id)
+                .bind(donor_id)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(r#"DELETE FROM "DataStore" WHERE "_id" = $1"#)
+                    .bind(donor_id)
+                    .execute(&mut *tx)
+                    .await?;
+
+                sqlx::query(
+                    r#"UPDATE "DataStore"
+                       SET "storeKey" = $2,
+                           "providerResourceId" = $3,
+                           "findingCount" = (
+                               SELECT COUNT(*)::int FROM "DataStoreFinding"
+                               WHERE "dataStoreId" = $1 AND "deletedAt" IS NULL
+                           ),
+                           "openIssueCount" = (
+                               SELECT COUNT(*)::int FROM "DataSecurityIssue"
+                               WHERE "dataStoreId" = $1 AND "status" = 'Open' AND "deletedAt" IS NULL
+                           ),
+                           "updatedAt" = now()
+                       WHERE "_id" = $1"#,
+                )
+                .bind(keeper_id)
+                .bind(&canon_key)
+                .bind(&canon_provider_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+
+        tx.commit().await?;
+        merged += 1;
+    }
+
+    Ok(merged)
+}
+
 /// `storeOfResource`: the store a data-store resource of the cloud inventory is.
 fn store_of_resource(
     resource: &ResourceRow,
@@ -675,9 +993,10 @@ fn store_of_resource(
 ) -> Option<DiscoveredStore> {
     let some = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
     let of_kind = kind_for_cloud_resource_type(resource.resource_type.as_deref()?)?;
-    let id =
+    let raw_id =
         some(&resource.provider_resource_id).or_else(|| some(&resource.resource_identifier))?;
     let provider = some(&resource.provider)?;
+    let id = canonical_provider_resource_id(&provider, of_kind, &raw_id);
     let account = resource.account.clone().unwrap_or_default();
     let name = some(&resource.name).unwrap_or_else(|| id.clone());
     let tags = resource
@@ -848,6 +1167,9 @@ pub async fn discover_project(
         project_id,
         now,
     };
+    let merged_gcp = merge_legacy_gcp_bucket_stores(pool, project_id)
+        .await
+        .map_err(failed)?;
     let mut discovered = from_cloud_inventory(pool, project_id, now)
         .await
         .map_err(failed)?;
@@ -872,7 +1194,7 @@ pub async fn discover_project(
     }
     let not_seen_since = now - STORE_SEEN_REFRESH;
     let mut created = 0;
-    let mut is_evaluation_due = false;
+    let mut is_evaluation_due = merged_gcp > 0;
     // Stores found exactly as their rows say, not marked seen in the last hour.
     let mut seen: Vec<Uuid> = Vec::new();
     for store in &discovered {
@@ -974,8 +1296,10 @@ fn store_of_read(
     for principal_type in &read.unread_access.uses_of {
         note_read_in_part(&mut posture, &access_uses_of(principal_type));
     }
+    let canonical_id =
+        canonical_provider_resource_id(provider, read.kind, &read.provider_resource_id);
     let mut columns = object(json!({
-        "providerResourceId": cut(&read.provider_resource_id, 500),
+        "providerResourceId": cut(&canonical_id, 500),
         "cloudAccountNumber": cut(&read.account_number, 100),
         "cloudConnectionId": connection_id.to_string(),
         "posture": posture,
@@ -1048,6 +1372,11 @@ pub async fn record_cloud_reads(
         project_id,
         now,
     };
+    if provider == "gcp" {
+        let _ = merge_legacy_gcp_bucket_stores(pool, project_id)
+            .await
+            .map_err(failed)?;
+    }
     let accounts = account_ids(pool, project_id).await.map_err(failed)?;
     // One reading of each store: one a read lists twice is recorded as last listed.
     let found: BTreeMap<String, (DiscoveredStore, &CloudStoreRead)> = reads

@@ -247,6 +247,17 @@ pub async fn block_s3_bucket_public_access(
     })
 }
 
+/// Returns true when AWS reports the RDS manual/cluster snapshot no longer exists.
+fn is_snapshot_not_found(error: &CloudError) -> bool {
+    matches!(
+        error_code(&error.body).as_str(),
+        "DBSnapshotNotFound"
+            | "DBSnapshotNotFoundFault"
+            | "DBClusterSnapshotNotFound"
+            | "DBClusterSnapshotNotFoundFault"
+    )
+}
+
 /// Revokes public (`all`) and non-connected account sharing on a manual RDS/cluster snapshot
 /// (`revokeRdsSnapshotSharing`).
 pub async fn revoke_rds_snapshot_sharing(
@@ -300,7 +311,7 @@ pub async fn revoke_rds_snapshot_sharing(
         .map_err(|e| DbError::BadData(e.message))?;
     let what = format!("snapshot {identifier}");
 
-    let describe_xml = send_aws_query(
+    let describe_xml = match send_aws_query(
         clouds,
         call.keys(),
         "rds",
@@ -315,7 +326,16 @@ pub async fn revoke_rds_snapshot_sharing(
         true,
     )
     .await
-    .map_err(|err| explain_refusal(err, call.subject(), describe_iam, &what))?;
+    {
+        Ok(xml) => xml,
+        Err(err) if is_snapshot_not_found(&err) => {
+            return Ok(ResponseOutcome {
+                changed: false,
+                summary: format!("Snapshot {identifier} was not found in AWS; nothing to revoke."),
+            });
+        }
+        Err(err) => return Err(explain_refusal(err, call.subject(), describe_iam, &what)),
+    };
 
     let restore: Vec<String> = read_tags(&describe_xml, attribute_tag)
         .into_iter()
@@ -379,7 +399,7 @@ pub async fn revoke_rds_snapshot_sharing(
         .map(|(k, v)| (k.as_str(), v.clone()))
         .collect();
 
-    send_aws_query(
+    if let Err(err) = send_aws_query(
         clouds,
         call.keys(),
         "rds",
@@ -390,7 +410,15 @@ pub async fn revoke_rds_snapshot_sharing(
         true,
     )
     .await
-    .map_err(|err| explain_refusal(err, call.subject(), modify_iam, &what))?;
+    {
+        if is_snapshot_not_found(&err) {
+            return Ok(ResponseOutcome {
+                changed: false,
+                summary: format!("Snapshot {identifier} was not found in AWS; nothing to revoke."),
+            });
+        }
+        return Err(explain_refusal(err, call.subject(), modify_iam, &what));
+    }
 
     let mut removed: Vec<String> = Vec::new();
     if to_remove.iter().any(|v| v == "all") {

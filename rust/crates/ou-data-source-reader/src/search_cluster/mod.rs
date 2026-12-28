@@ -335,26 +335,32 @@ fn select_eligible_search_groups(
     warnings: &mut Vec<String>,
     is_complete: &mut bool,
 ) -> (Vec<IndexGroup>, Vec<IndexGroup>) {
-    let mut chosen: Vec<IndexGroup> = groups
+    let mut open: Vec<IndexGroup> = Vec::new();
+    let mut closed: Vec<IndexGroup> = Vec::new();
+    for group in groups
         .into_iter()
         .filter(|g| !is_search_group_excluded(g, exclusion_lines))
-        .collect();
-    chosen.sort_by_key(|group| (!group.is_open, group.documents == 0));
-    let eligible_count = chosen.iter().filter(|group| group.is_open).count();
-    let left_out = chosen.split_off(eligible_count.min(max_tables));
+    {
+        if group.is_open {
+            open.push(group);
+        } else {
+            closed.push(group);
+        }
+    }
+    open.sort_by_key(|group| group.documents == 0);
 
-    if eligible_count > chosen.len() {
+    if open.len() > max_tables {
         *is_complete = false;
         push_warning(
             warnings,
             format!(
                 "{} indices were not sampled: the scan reads at most {} indices.",
-                eligible_count - chosen.len(),
+                open.len() - max_tables,
                 max_tables,
             ),
         );
     }
-    (chosen, left_out)
+    (open, closed)
 }
 
 async fn read_search_group_mapping(
@@ -681,9 +687,13 @@ pub async fn sample_search_cluster(
         sensitive_records: BTreeMap::new(),
     };
     let mut consecutive_failures = 0usize;
+    let mut indices_tried = 0usize;
     let mut is_cut = false;
 
     while let Some(turn) = turns.next_turn() {
+        if indices_tried >= config.limits.max_tables {
+            break;
+        }
         let group = &chosen[turn];
         let stopped = limit_reached(
             &config.limits,
@@ -703,6 +713,7 @@ pub async fn sample_search_cluster(
             push_warning(&mut warnings, why);
             break;
         }
+        indices_tried += 1;
         if group.documents == 0 {
             consecutive_failures = 0;
             is_unread[turn] = false;
@@ -1060,6 +1071,82 @@ mod tests {
         let wide_res = sample_search_cluster(&http, &wide_config).await?;
         assert_eq!(wide_res.rows_read, 2_000);
         wide_server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn search_indices_beyond_max_tables_rotate_across_scans() -> TestResult {
+        let names = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+        let indices = Value::Array(
+            names
+                .iter()
+                .map(|name| {
+                    json!({
+                        "index": name,
+                        "status": "open",
+                        "docs.count": "10",
+                        "creation.date": "1732700000000"
+                    })
+                })
+                .collect(),
+        );
+        let mapping = Value::Object(
+            names
+                .iter()
+                .map(|name| {
+                    (
+                        (*name).to_string(),
+                        json!({ "mappings": { "properties": { "email": { "type": "keyword" } } } }),
+                    )
+                })
+                .collect(),
+        );
+        let (url, server) = spawn_mock_cluster(indices, mapping, 5, 0).await?;
+        let conn = read_search_connection(&url)?;
+        let http = ou_http_kit::trusting_process_roots(Client::builder())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let scanner = Scanner::new(ScannerOptions::default());
+
+        let mut places = ScanPlaces::default();
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        for _ in 0..3 {
+            let config = SearchScanConfig {
+                kind: "Elasticsearch",
+                connection: &conn,
+                secrets: &[],
+                read_from: "Network",
+                exclusions: &[],
+                scanner: &scanner,
+                shadow_detectors: &[],
+                fingerprint_key: "test-key",
+                limits: SearchScanLimits {
+                    max_rows_per_table: 5,
+                    max_tables: 2,
+                    max_bytes_total: 1_000_000,
+                    deadline: Utc::now() + ChronoDuration::seconds(60),
+                },
+                places: places.clone(),
+                known_password_fields: &[],
+                model: None,
+            };
+            let res = sample_search_cluster(&http, &config).await?;
+            assert!(!res.is_complete);
+            assert!(res
+                .warnings
+                .iter()
+                .any(|w| w.contains("4 indices were not sampled")));
+            assert_eq!(
+                res.next_places.part,
+                Some(ou_data_classifier::ner_model::ScanPart { passed: 2, all: 6 })
+            );
+            seen.push(res.read_log);
+            places = res.next_places;
+        }
+        assert_eq!(seen[0], vec!["alpha", "bravo"]);
+        assert_eq!(seen[1], vec!["charlie", "delta"]);
+        assert_eq!(seen[2], vec!["echo", "foxtrot"]);
+        server.abort();
         Ok(())
     }
 
