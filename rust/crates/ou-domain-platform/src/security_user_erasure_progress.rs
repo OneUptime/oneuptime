@@ -26,6 +26,7 @@
 use crate::caller::RequestHeaders;
 use crate::caller_guard::{first_refusal, CallerGuard, Check};
 use crate::custom_domain_readiness::no_cache_json;
+use crate::security_user_erasure::{DETECTION_TURN_SETTLE_MS, RETRY_BACKOFF_MS};
 use crate::state::PlatformDomainState;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -41,16 +42,6 @@ use uuid::Uuid;
 /// The most open requests one answer covers (`SECURITY_USER_ERASURE_PROGRESS_LIMIT`): a project
 /// has a few at a time.
 pub(crate) const PROGRESS_LIMIT: i64 = 100;
-
-/// How much longer each failed run waits than the one before it (`RETRY_BACKOFF_MS`): 10, 20,
-/// 30... minutes.
-pub(crate) const RETRY_BACKOFF_MS: i64 = 10 * 60 * 1000;
-
-/// How long after no event names the person the final read of the findings starts
-/// (`DETECTION_TURN_SETTLE_MS`): a detection turn's time (`SECURITY_PROJECT_WORK_JOB_TIMEOUT_IN_MS`,
-/// twelve minutes) and the grace to finish what is in flight (`JOB_DEADLINE_GRACE_MS`, thirty
-/// seconds).
-pub(crate) const DETECTION_TURN_SETTLE_MS: i64 = 12 * 60 * 1000 + 30 * 1000;
 
 /// The latest time a JavaScript date holds (8.64e15 ms): a finding's time past it is none.
 const LATEST_DATE_MS: u128 = 8_640_000_000_000_000;

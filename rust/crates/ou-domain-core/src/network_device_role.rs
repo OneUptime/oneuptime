@@ -51,6 +51,8 @@ pub(crate) struct DeviceRoleSignals<'a> {
     pub(crate) vendor: Option<&'a str>,
     /// Its model.
     pub(crate) model: Option<&'a str>,
+    /// What a neighbour says of its platform.
+    pub(crate) platform: Option<&'a str>,
     /// The name it has in OneUptime.
     pub(crate) name: Option<&'a str>,
     /// The name it gives itself.
@@ -294,7 +296,7 @@ static GENERICS: LazyLock<Vec<Rule>> = LazyLock::new(|| compiled(GENERIC_RULES))
 static OPERATING_SYSTEMS: LazyLock<Vec<Rule>> = LazyLock::new(|| compiled(OPERATING_SYSTEM_RULES));
 
 /// In lower case, each run of white space one space (`normalize`).
-fn normalized(text: &str) -> String {
+pub(crate) fn normalized(text: &str) -> String {
     text.to_lowercase()
         .split(js::is_space)
         .filter(|word| !word.is_empty())
@@ -302,7 +304,20 @@ fn normalized(text: &str) -> String {
         .join(" ")
 }
 
+fn normalized_parts(texts: &[Option<&str>]) -> String {
+    let joined = texts
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    normalized(&joined)
+}
+
 fn first_match(rules: &[Rule], text: &str, maker: &str) -> Option<&'static str> {
+    if text.is_empty() {
+        return None;
+    }
     rules
         .iter()
         .filter(|rule| rule.maker.as_ref().is_none_or(|named| named.is_in(maker)))
@@ -349,11 +364,14 @@ fn role_of_name(name: &str) -> Option<&'static str> {
 
 /// The role of a device, or none when nothing tells it (`classifyDeviceRole`).
 pub(crate) fn classify_device_role(signals: &DeviceRoleSignals<'_>) -> Option<&'static str> {
-    let model = normalized(signals.model.unwrap_or_default());
+    let model = normalized_parts(&[signals.model, signals.platform]);
     let sys_descr = normalized(signals.sys_descr.unwrap_or_default());
-    let maker = [signals.vendor, signals.model, signals.sys_descr]
-        .map(|text| normalized(text.unwrap_or_default()))
-        .join(" ");
+    let maker = normalized_parts(&[
+        signals.vendor,
+        signals.model,
+        signals.platform,
+        signals.sys_descr,
+    ]);
     let object_id = js::trim(signals.sys_object_id.unwrap_or_default()).trim_start_matches('.');
     first_match(&PRODUCTS, &model, &maker)
         .or_else(|| first_match(&PRODUCTS, &sys_descr, &maker))

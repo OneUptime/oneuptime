@@ -21,6 +21,11 @@
 use super::common::{id_of, object, select, table, text_of, SecurityDataHookDeps};
 use super::security_blocklist_jobs::queue_reconcile;
 use crate::security_cloud_waf::service::{check_access, CloudWafContext};
+use crate::security_cloud_waf::types::{
+    parse_aws_waf_arn, parse_azure_waf_policy_id as parse_azure_policy,
+    parse_cloud_armor_policy_id as parse_cloud_armor_policy, AzureWafPolicyKind,
+    CloudArmorPolicyRef,
+};
 use async_trait::async_trait;
 use ou_config::EnvSource;
 use ou_db_pg::{
@@ -28,7 +33,7 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use ou_domain_core::cloud_savings::clouds::Clouds;
-use ou_security::log_parsers::js::{js_len, js_prefix, js_trim};
+use ou_security::log_parsers::js::{js_prefix, js_trim};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -179,68 +184,10 @@ pub fn can_read_client_address(
         .is_some_and(|address| client_addresses(kind, cloud_armor_policy_type).contains(&address))
 }
 
-/// Whether every character of `text` is one of JavaScript's `\w` (ASCII letters, digits, `_`) or
-/// of `more`.
-fn is_word(text: &str, more: &[char]) -> bool {
-    text.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || more.contains(&c))
-}
-
-/// `/^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$/`: an AWS Region.
-fn is_aws_region(region: &str) -> bool {
-    let parts: Vec<&str> = region.split('-').collect();
-    let lower = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase());
-    match parts.as_slice() {
-        [first, middle @ .., last] if !middle.is_empty() => {
-            first.len() == 2
-                && lower(first)
-                && middle.iter().all(lower)
-                && (1..=2).contains(&last.len())
-                && last.bytes().all(|b| b.is_ascii_digit())
-        }
-        _ => false,
-    }
-}
-
-/// `/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`: an AWS WAF id.
-fn is_aws_waf_id(id: &str) -> bool {
-    let parts: Vec<&str> = id.split('-').collect();
-    parts.len() == 5
-        && parts.iter().zip([8, 4, 4, 4, 12]).all(|(part, length)| {
-            part.len() == length
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-}
-
-/// `parseAwsWafArn`, the type of resource it names when it names one:
-/// `arn:<partition>:wafv2:<region>:<account>:<regional|global>/<type>/<name>/<id>`.
+/// `parseAwsWafArn`, the type of resource it names when it names one, delegating to
+/// [`crate::security_cloud_waf::types::aws::parse_aws_waf_arn`].
 fn aws_waf_arn_resource_type(value: Option<&str>) -> Option<String> {
-    let value = value?;
-    if js_len(value) > 2048 {
-        return None;
-    }
-    let parts: Vec<&str> = js_trim(value).split(':').collect();
-    let [arn, partition, service, region, account, resource] = parts.as_slice() else {
-        return None;
-    };
-    let path: Vec<&str> = resource.split('/').collect();
-    let [scope, resource_type, name, id] = path.as_slice() else {
-        return None;
-    };
-    let is_arn = *arn == "arn"
-        && *service == "wafv2"
-        && partition.starts_with("aws")
-        && is_aws_region(region)
-        && account.len() == 12
-        && account.bytes().all(|b| b.is_ascii_digit())
-        && (*scope == "regional" || *scope == "global")
-        && !resource_type.is_empty()
-        && (1..=128).contains(&name.len())
-        && is_word(name, &['-'])
-        && is_aws_waf_id(id);
-    is_arn.then(|| (*resource_type).to_string())
+    parse_aws_waf_arn(value?).map(|parsed| parsed.resource_type)
 }
 
 /// `buildAwsWafWebAclArn`: a web ACL's ARN, from what the inventory keeps of it (its Name, Id
@@ -299,132 +246,25 @@ fn azure_waf_policy_kind(resource_type: Option<&str>) -> Option<WafKind> {
     }
 }
 
-/// `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i`.
-fn is_guid(text: &str) -> bool {
-    is_aws_waf_id(&text.to_ascii_lowercase())
-}
-
-/// `parseAzureWafPolicyId`: `/subscriptions/<id>/resourceGroups/<group>/providers/
-/// Microsoft.Network/<type>/<name>`, its segments in any case, as Resource Graph lowers them.
+/// `parseAzureWafPolicyId`, delegating to
+/// [`crate::security_cloud_waf::types::azure::parse_azure_waf_policy_id`].
 fn parse_azure_waf_policy_id(value: Option<&str>) -> Option<AzurePolicy> {
-    let segments: Vec<&str> = js_trim(value?)
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .collect();
-    let [subscriptions, subscription, groups, group, providers, network, kind, name] =
-        segments.as_slice()
-    else {
-        return None;
+    let parsed = parse_azure_policy(value?)?;
+    let kind = match parsed.kind {
+        AzureWafPolicyKind::ApplicationGateway => WafKind::AzureApplicationGateway,
+        AzureWafPolicyKind::FrontDoor => WafKind::AzureFrontDoor,
     };
-    let kind_of = |policy_type: &str| {
-        policy_type
-            .split('/')
-            .nth(1)
-            .is_some_and(|word| word.eq_ignore_ascii_case(kind))
-    };
-    let (kind, policy_type) = if kind_of(AZURE_APPLICATION_GATEWAY_WAF_POLICY_TYPE) {
-        (
-            WafKind::AzureApplicationGateway,
-            AZURE_APPLICATION_GATEWAY_WAF_POLICY_TYPE,
-        )
-    } else if kind_of(AZURE_FRONT_DOOR_WAF_POLICY_TYPE) {
-        (WafKind::AzureFrontDoor, AZURE_FRONT_DOOR_WAF_POLICY_TYPE)
-    } else {
-        return None;
-    };
-    let is_policy = subscriptions.to_lowercase() == "subscriptions"
-        && groups.to_lowercase() == "resourcegroups"
-        && providers.to_lowercase() == "providers"
-        && network.to_lowercase() == "microsoft.network"
-        && is_guid(subscription)
-        && (1..=90).contains(&group.len())
-        && is_word(group, &['.', '(', ')', '-'])
-        && (1..=128).contains(&name.len())
-        && is_word(name, &['.', '-']);
-    is_policy.then(|| AzurePolicy {
-        id: format!(
-            "/subscriptions/{}/resourceGroups/{group}/providers/{policy_type}/{name}",
-            subscription.to_lowercase()
-        ),
-        name: (*name).to_string(),
+    Some(AzurePolicy {
+        id: parsed.id,
+        name: parsed.name,
         kind,
     })
 }
 
-/// A Cloud Armor security policy, as its name names it (`CloudArmorPolicyRef`).
-struct CloudArmorPolicy {
-    id: String,
-    region: Option<String>,
-    name: String,
-}
-
-/// `/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/`: a Google Cloud project's id.
-fn is_gcp_project(project: &str) -> bool {
-    let bytes = project.as_bytes();
-    (6..=30).contains(&bytes.len())
-        && bytes.first().is_some_and(u8::is_ascii_lowercase)
-        && bytes
-            .last()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-}
-
-/// `/^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$/`: a Compute resource's name.
-fn is_gcp_resource_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    (1..=63).contains(&bytes.len())
-        && bytes.first().is_some_and(u8::is_ascii_lowercase)
-        && bytes
-            .last()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-}
-
-/// `/^[a-z]+(?:-[a-z0-9]+)+$/`: a Google Cloud region.
-fn is_gcp_region(region: &str) -> bool {
-    let parts: Vec<&str> = region.split('-').collect();
-    parts.len() >= 2
-        && parts[0].bytes().all(|b| b.is_ascii_lowercase())
-        && !parts[0].is_empty()
-        && parts[1..].iter().all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
-}
-
-/// `parseCloudArmorPolicyId`: a policy's name, from the relative name a row keeps
-/// (`projects/p/global/securityPolicies/n`, `.../regions/r/securityPolicies/n`), its selfLink, or
-/// Cloud Asset's full name.
-fn parse_cloud_armor_policy_id(value: Option<&str>) -> Option<CloudArmorPolicy> {
-    let text = js_trim(value?);
-    let start = text.find("projects/")?;
-    let segments: Vec<&str> = text[start..]
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .collect();
-    let (project, region, name) = match segments.as_slice() {
-        ["projects", project, "global", "securityPolicies", name] => (*project, None, *name),
-        ["projects", project, "regions", region, "securityPolicies", name] => {
-            (*project, Some(*region), *name)
-        }
-        _ => return None,
-    };
-    let is_policy =
-        is_gcp_project(project) && is_gcp_resource_name(name) && region.is_none_or(is_gcp_region);
-    is_policy.then(|| CloudArmorPolicy {
-        id: match region {
-            Some(region) => format!("projects/{project}/regions/{region}/securityPolicies/{name}"),
-            None => format!("projects/{project}/global/securityPolicies/{name}"),
-        },
-        region: region.map(str::to_string),
-        name: name.to_string(),
-    })
+/// `parseCloudArmorPolicyId`, delegating to
+/// [`crate::security_cloud_waf::types::cloud_armor::parse_cloud_armor_policy_id`].
+fn parse_cloud_armor_policy_id(value: Option<&str>) -> Option<CloudArmorPolicyRef> {
+    parse_cloud_armor_policy(value?)
 }
 
 /// `getSecurityBlockCloudWafKind`: a row's kind, from its cloud and the id it keeps; none for one
