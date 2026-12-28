@@ -28,6 +28,18 @@ const TOOK_TOO_LONG: &str = "The query took longer than 30 seconds. Shorten the 
 pub(in crate::promql_loki) struct SampleCount(AtomicUsize);
 
 impl SampleCount {
+    /// Checks whether adding `more` samples would exceed [`MAX_SAMPLES`] without mutating the count.
+    pub(in crate::promql_loki) fn check_additional(
+        &self,
+        more: usize,
+    ) -> Result<(), PromEvalError> {
+        let before = self.0.load(Ordering::Relaxed);
+        if before.saturating_add(more) > MAX_SAMPLES {
+            return Err(PromEvalError::Execution(TOO_MANY_SAMPLES.to_string()));
+        }
+        Ok(())
+    }
+
     /// Counts `more` samples, refused once they are too many for one query.
     pub(in crate::promql_loki) fn add(&self, more: usize) -> Result<(), PromEvalError> {
         let before = self.0.fetch_add(more, Ordering::Relaxed);

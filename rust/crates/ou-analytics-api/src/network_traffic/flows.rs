@@ -522,11 +522,16 @@ impl Flows<'_> {
         &self,
         network_device_id: &str,
     ) -> Result<Option<String>, ClickHouseError> {
+        if self.devices.denies_all() {
+            return Ok(None);
+        }
         let mut statement = self.select_from("flowStartAt");
         statement.push_sql(" WHERE projectId = ");
         statement.push_param(ChParamType::String, self.project_id);
         statement.push_sql(" AND networkDeviceId = ");
         statement.push_text_param(network_device_id, ParamOptions::plain());
+        self.devices
+            .append_to_statement(&mut statement, "networkDeviceId");
         // The sort key ends in flowStartAt, so reading it backwards stops at the first row.
         statement.push_sql(" ORDER BY flowStartAt DESC LIMIT 1");
         let rows = self.run(statement).await?;
@@ -616,5 +621,82 @@ pub(super) fn refused(error: ClickHouseError, when_it_times_out: &str) -> Analyt
     match error {
         ClickHouseError::Timeout(_) => AnalyticsApiError::Timeout(when_it_times_out.to_string()),
         other => other.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_ch::ClickHouseConfig;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn last_flow_at_respects_device_scope_and_short_circuits_when_denied(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let last_sql = Arc::new(parking_lot::Mutex::new(String::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let hits_srv = Arc::clone(&hits);
+        let sql_srv = Arc::clone(&last_sql);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                *sql_srv.lock() = req;
+                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+        let now = Utc::now();
+        let page = PageRequest {
+            start: now - TimeDelta::hours(1),
+            end: now,
+            network_device_id: Some("dev-b".to_string()),
+            network_site_id: None,
+            filters: Filters::default(),
+        };
+
+        // 1. When devices.denies_all() is true, last_flow_at returns None without querying ClickHouse.
+        let denied = TelemetryServiceFilter {
+            service_ids: Some(Vec::new()),
+            excluded_service_ids: None,
+        };
+        let flows = Flows {
+            client: &client,
+            project_id: "proj-1",
+            devices: &denied,
+            page: &page,
+        };
+        assert_eq!(flows.last_flow_at("dev-b").await?, None);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // 2. When devices restricts to dev-a, last_flow_at appends the device filter to SQL.
+        let scoped = TelemetryServiceFilter {
+            service_ids: Some(vec!["dev-a".to_string()]),
+            excluded_service_ids: None,
+        };
+        let flows_scoped = Flows {
+            client: &client,
+            project_id: "proj-1",
+            devices: &scoped,
+            page: &page,
+        };
+        assert_eq!(flows_scoped.last_flow_at("dev-b").await?, None);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let sql = last_sql.lock().clone();
+        assert!(
+            sql.contains("networkDeviceId") && sql.contains("dev-a"),
+            "last_flow_at must apply device scope filter: {sql}"
+        );
+        server.abort();
+        Ok(())
     }
 }

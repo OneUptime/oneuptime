@@ -20,7 +20,15 @@ use super::pipeline::{
     RichLogStage,
 };
 
+use std::collections::HashMap;
+
 pub(super) const LOGQL_RANGE_SERIES_PREFIX: &str = "__logql_range_";
+
+/// Maximum distinct range aggregations in a single LogQL metric query.
+pub(super) const MAX_LOGQL_RANGE_AGGS: usize = 32;
+
+/// Maximum total range aggregation references (including duplicates) in one LogQL metric query.
+pub(super) const MAX_LOGQL_RANGE_REFS: usize = 128;
 
 /// Loki's refusal of a selector that no value of a label narrows down.
 const NO_VALUE_ASKED_FOR: &str =
@@ -175,6 +183,8 @@ pub(super) fn parse_logql_within(
     let mut parser = LogQLParser {
         p: PromParser::new(input, QueryLanguage::LogQl, patterns),
         ranges: Vec::new(),
+        range_keys: HashMap::new(),
+        range_refs: 0,
     };
     parser.parse()
 }
@@ -182,6 +192,8 @@ pub(super) fn parse_logql_within(
 struct LogQLParser<'a> {
     p: PromParser<'a>,
     ranges: Vec<LogQLRangeAgg>,
+    range_keys: HashMap<String, String>,
+    range_refs: usize,
 }
 
 impl LogQLParser<'_> {
@@ -755,6 +767,13 @@ impl LogQLParser<'_> {
     }
 
     fn parse_range_aggregation(&mut self, op: LogMetricFn) -> Result<RichPromExpr, String> {
+        self.range_refs += 1;
+        if self.range_refs > MAX_LOGQL_RANGE_REFS {
+            return Err(format!(
+                "LogQL metric query contains more than {MAX_LOGQL_RANGE_REFS} range aggregation references. Simplify the expression."
+            ));
+        }
+        let start_rest = self.p.rest();
         if !self.p.consume_str("(") {
             return Err(format!("expected '(' after LogQL function {op:?}"));
         }
@@ -808,17 +827,31 @@ impl LogQLParser<'_> {
         }
 
         let grouping = self.p.try_parse_grouping()?;
-        let series_name = format!("{LOGQL_RANGE_SERIES_PREFIX}{}", self.ranges.len());
-        self.ranges.push(LogQLRangeAgg {
-            series_name: series_name.clone(),
-            op,
-            selector,
-            unwrap,
-            range_ms,
-            offset_ms,
-            parameter,
-            grouping,
-        });
+        let consumed = start_rest.len().saturating_sub(self.p.rest().len());
+        let raw_slice = start_rest.get(..consumed).unwrap_or(start_rest).trim();
+        let dedup_key = format!("{op:?}|{raw_slice}");
+        let series_name = if let Some(existing) = self.range_keys.get(&dedup_key) {
+            existing.clone()
+        } else {
+            if self.ranges.len() >= MAX_LOGQL_RANGE_AGGS {
+                return Err(format!(
+                    "LogQL metric query contains more than {MAX_LOGQL_RANGE_AGGS} range aggregations. Simplify the expression."
+                ));
+            }
+            let name = format!("{LOGQL_RANGE_SERIES_PREFIX}{}", self.ranges.len());
+            self.range_keys.insert(dedup_key, name.clone());
+            self.ranges.push(LogQLRangeAgg {
+                series_name: name.clone(),
+                op,
+                selector,
+                unwrap,
+                range_ms,
+                offset_ms,
+                parameter,
+                grouping,
+            });
+            name
+        };
 
         Ok(RichPromExpr::VectorSelector(RichVectorSelector {
             selector: VectorSelector {

@@ -2414,5 +2414,84 @@ fn bound_watchlist_compiles_exact_patterns_ranges_feeds_arrays_maps_and_negation
         );
     }
 
+    // 7. BoundWatchlist is rejected on non-SecurityEventItemV1 tables (top-level & map)
+    let exc = find_ch_table("ExceptionItemV3").ok_or("ExceptionItemV3 missing")?;
+    let exc_gen = StatementGenerator::new(exc, "oneuptime");
+    for bad in [
+        as_map(json!({
+            "projectId": "p1",
+            "fingerprint": {
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "negated": false,
+                "exactValues": ["fp-1"],
+                "patterns": [],
+                "ranges": []
+            }
+        }))?,
+        as_map(json!({
+            "projectId": "p1",
+            "attributes": {
+                "client.ip": {
+                    "_type": BOUND_WATCHLIST_OP_TYPE,
+                    "negated": false,
+                    "exactValues": ["203.0.113.10"],
+                    "patterns": [],
+                    "ranges": []
+                }
+            }
+        }))?,
+    ] {
+        let err = exc_gen
+            .to_where_statement(&bad, None)
+            .err()
+            .ok_or("expected non-security BoundWatchlist refusal")?;
+        assert_eq!(
+            err.to_string(),
+            "ClickHouse bad query: A watchlist is matched only in a search of security events."
+        );
+    }
+
+    // 8. Cross-project threatIntelFeed.projectId is rejected even on SecurityEventItemV1
+    for cross in [
+        as_map(json!({
+            "projectId": "p1",
+            "principalIp": {
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "negated": false,
+                "exactValues": [],
+                "patterns": [],
+                "ranges": [],
+                "threatIntelFeed": {
+                    "projectId": "victim-project",
+                    "feedId": "victim-feed",
+                    "indicatorTypes": ["ipv4-addr"]
+                }
+            }
+        }))?,
+        as_map(json!({
+            "principalIp": {
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "negated": false,
+                "exactValues": [],
+                "patterns": [],
+                "ranges": [],
+                "threatIntelFeed": {
+                    "projectId": "victim-project",
+                    "feedId": "victim-feed",
+                    "indicatorTypes": ["ipv4-addr"]
+                }
+            }
+        }))?,
+    ] {
+        let err = gen
+            .to_where_statement(&cross, None)
+            .err()
+            .ok_or("expected cross-project threatIntelFeed refusal")?;
+        assert!(
+            err.to_string().contains("belong to the queried project"),
+            "{err}"
+        );
+    }
+
     Ok(())
 }

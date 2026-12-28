@@ -30,6 +30,11 @@ pub(in crate::promql_loki) const DEFAULT_PROMQL_LOOKBACK_MS: i64 = 5 * 60_000;
 const DEFAULT_SUBQUERY_STEP_MS: i64 = 60_000;
 /// How much text the labels a query makes may have together, in MB.
 const MADE_LABELS_MB: usize = 64;
+/// Fixed per-series heap structural overhead charged when distinct series are accumulated
+/// in `count_values` or across subquery steps (BTreeMap/HashMap nodes + label map clone).
+pub(in crate::promql_loki) const SERIES_STRUCTURAL_OVERHEAD_BYTES: usize = 768;
+/// Maximum distinct series accumulated across a subquery's steps.
+pub(super) const MAX_SUBQUERY_SERIES: usize = 50_000;
 
 /// How many samples an expression has at most while it is worked out: of a selector with many
 /// series, few steps are worked out at once.
@@ -179,6 +184,52 @@ impl JoinedSeries {
                 .any(|pair| pair[0].ts_ms == pair[1].ts_ms)
             {
                 return Err(SameLabels(more.labels));
+            }
+        }
+        Ok(())
+    }
+
+    /// Like [`Self::add`], additionally capping distinct series and charging per-series
+    /// structural + label heap bytes against `room` before inserting each new series.
+    pub(super) fn add_bounded(
+        &mut self,
+        series: Vec<EvalSeries>,
+        max_series: usize,
+        room: &TextRoom,
+    ) -> Result<(), PromEvalError> {
+        for mut more in series {
+            let Some(first) = more.samples.first() else {
+                continue;
+            };
+            let Some(place) = self.places.get(&more.labels) else {
+                if self.all.len() >= max_series {
+                    return Err(PromEvalError::Execution(format!(
+                        "maximum of series ({max_series}) reached in subquery. Shorten the \
+                         subquery range, use a larger step, or aggregate fewer series."
+                    )));
+                }
+                let label_bytes: usize = more
+                    .labels
+                    .iter()
+                    .map(|(k, v)| k.len().saturating_add(v.len()))
+                    .sum();
+                room.take(SERIES_STRUCTURAL_OVERHEAD_BYTES.saturating_add(label_bytes))?;
+                self.places.insert(more.labels.clone(), self.all.len());
+                self.all.push(more);
+                continue;
+            };
+            let samples = &mut self.all[*place].samples;
+            let is_later = samples.last().is_none_or(|last| last.ts_ms < first.ts_ms);
+            samples.append(&mut more.samples);
+            if is_later {
+                continue;
+            }
+            samples.sort_by_key(|sample| sample.ts_ms);
+            if samples
+                .windows(2)
+                .any(|pair| pair[0].ts_ms == pair[1].ts_ms)
+            {
+                return Err(SameLabels(more.labels).into());
             }
         }
         Ok(())

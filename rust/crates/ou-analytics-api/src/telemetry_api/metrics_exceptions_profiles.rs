@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::profiles_api::time_of_profile;
+use crate::scope::{authorize_and_scope_query_with_columns, extract_query_columns, CheckedColumns};
 use ou_base_api::WithText;
+use ou_db_ch::QUERY_OR_GROUPS_KEY;
 use ou_telemetry::profile_stacks::ProfileWindow;
 use ou_wire::order_as_written;
 
@@ -457,6 +459,134 @@ fn extract_sort_columns(
     out
 }
 
+/// Synthetic query keys that `ou-db-ch` interprets directly rather than as table columns.
+const SYNTHETIC_PREVIEW_QUERY_KEYS: &[&str] = &[
+    "entityScope",
+    "resourceEntityScopes",
+    "exceptionScope",
+    "securityEventScope",
+    "securityEventArrival",
+];
+
+fn contains_multi_search_operator(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(contains_multi_search_operator),
+        Value::Object(obj) => {
+            obj.get("_type").and_then(Value::as_str) == Some("MultiSearch")
+                || obj.values().any(contains_multi_search_operator)
+        }
+        _ => false,
+    }
+}
+
+/// Validates caller-supplied `query`, `select`, and `sort` on
+/// `POST /telemetry/exceptions/monitor-preview/list` against `ExceptionItemV3` RBAC,
+/// denied columns, disallowed operators (`$or`, `__BoundWatchlist`, `MultiSearch`),
+/// synthetic scope keys, and unknown columns.
+fn validate_exception_preview_request(
+    caller: &CallerContext,
+    table: &ChTableDescriptor,
+    caller_query: &mut Map<String, Value>,
+    raw_select: Option<&Value>,
+    raw_sort: Option<&Value>,
+) -> Result<(), AnalyticsApiError> {
+    if caller_query
+        .get("fingerprint")
+        .is_some_and(|v| !v.is_null())
+    {
+        return Err(AnalyticsApiError::BadData(
+            "The list of an Exceptions monitor's matching exceptions takes no fingerprint filter."
+                .into(),
+        ));
+    }
+    if caller_query.contains_key(QUERY_OR_GROUPS_KEY) {
+        return Err(AnalyticsApiError::BadData(format!(
+            "Invalid query. Cannot query on {} - {QUERY_OR_GROUPS_KEY}. Column does not exist.",
+            table.singular_name
+        )));
+    }
+    for (key, value) in caller_query.iter() {
+        if value.is_null() {
+            continue;
+        }
+        if SYNTHETIC_PREVIEW_QUERY_KEYS.contains(&key.as_str()) {
+            return Err(AnalyticsApiError::BadData(format!(
+                "Invalid query. Cannot query on {} - {key}. Column does not exist.",
+                table.singular_name
+            )));
+        }
+        if contains_multi_search_operator(value) {
+            return Err(AnalyticsApiError::BadData(
+                "Invalid query operator in request.".to_string(),
+            ));
+        }
+        if table.find_column(key).is_none() {
+            return Err(AnalyticsApiError::BadData(format!(
+                "Invalid query. Cannot query on {} - {key}. Column does not exist.",
+                table.singular_name
+            )));
+        }
+    }
+
+    let query_cols = extract_query_columns(caller_query);
+    let select_cols: Vec<String> = raw_select
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .filter(|(_, v)| v.as_bool() == Some(true))
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let sort_cols: Vec<String> = raw_sort
+        .and_then(Value::as_object)
+        .map(|obj| obj.keys().cloned().collect())
+        .unwrap_or_default();
+
+    authorize_and_scope_query_with_columns(
+        caller,
+        table,
+        OperationKind::Read,
+        caller_query,
+        CheckedColumns {
+            query: &query_cols,
+            select: &select_cols,
+            sort: &sort_cols,
+        },
+    )?;
+    Ok(())
+}
+
+/// Intersects any caller-supplied `query.time` predicate with the preview window `[start, end]`
+/// so a preview query can never scan outside `MAX_PREVIEW_WINDOW_SECS`.
+fn clamp_preview_time_filter(
+    query: &mut Map<String, Value>,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) {
+    let window = json!({
+        "_type": "InBetween",
+        "startValue": start.to_rfc3339_opts(SecondsFormat::Millis, true),
+        "endValue": end.to_rfc3339_opts(SecondsFormat::Millis, true),
+    });
+    match query.remove("time") {
+        None | Some(Value::Null) => {
+            query.insert("time".into(), window);
+        }
+        Some(Value::Array(mut items)) => {
+            items.push(window);
+            query.insert("time".into(), Value::Array(items));
+        }
+        Some(existing) if existing.as_object().and_then(|o| o.get("_type")).is_some() => {
+            query.insert("time".into(), Value::Array(vec![existing, window]));
+        }
+        Some(scalar) => {
+            let eq = json!({ "_type": "EqualTo", "value": scalar });
+            query.insert("time".into(), Value::Array(vec![eq, window]));
+        }
+    }
+}
+
 /// Merges the monitor's filter fields into `query`. Returns `false` when an include/exclude
 /// combination leaves nothing that can match (so ClickHouse is not sent an empty `Includes`,
 /// which drops the predicate instead of matching nothing).
@@ -469,16 +599,7 @@ fn merge_exception_monitor_into_query(
 ) -> bool {
     query.insert("projectId".into(), json!(req.project_id));
     query.insert("duplicateOf".into(), json!(""));
-    if !query.contains_key("time") {
-        query.insert(
-            "time".into(),
-            json!({
-                "_type": "InBetween",
-                "startValue": start.to_rfc3339_opts(SecondsFormat::Millis, true),
-                "endValue": end.to_rfc3339_opts(SecondsFormat::Millis, true),
-            }),
-        );
-    }
+    clamp_preview_time_filter(query, start, end);
     // Enforce RBAC + monitor service scope on `primaryEntityId`.
     if let Some(allowed) = &req.service_filter.service_ids {
         if allowed.is_empty() {
@@ -674,23 +795,21 @@ pub(super) async fn exceptions_monitor_preview_list(
     WithText(Json(b), text): WithText<Json<Value>>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_EXCEPTION, 1).await?;
-    let caller_query = req
+    let mut query = req
         .body
         .get("query")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
 
-    // Reject caller-supplied `query.fingerprint` (`TelemetryRulePreviewService.ts:192`, #12661).
-    if caller_query
-        .get("fingerprint")
-        .is_some_and(|v| !v.is_null())
-    {
-        return Err(AnalyticsApiError::BadData(
-            "The list of an Exceptions monitor's matching exceptions takes no fingerprint filter."
-                .into(),
-        ));
-    }
+    let table = schema_table("ExceptionItemV3")?;
+    validate_exception_preview_request(
+        &req.caller,
+        table,
+        &mut query,
+        req.body.get("select"),
+        req.body.get("sort"),
+    )?;
 
     let monitor_obj = req
         .body
@@ -711,8 +830,6 @@ pub(super) async fn exceptions_monitor_preview_list(
         return Ok(empty_preview_list_response(skip, limit));
     }
 
-    let table = schema_table("ExceptionItemV3")?;
-    let mut query = caller_query;
     if !merge_exception_monitor_into_query(&mut query, monitor_obj, &req, start, end) {
         return Ok(empty_preview_list_response(skip, limit));
     }
@@ -978,6 +1095,7 @@ mod tests {
     fn sample_req(service_filter: TelemetryServiceFilter) -> ScopedSignalRequest {
         let now = Utc::now();
         ScopedSignalRequest {
+            caller: CallerContext::default(),
             project_id: "11111111-1111-4111-8111-111111111111".to_string(),
             scope: crate::scope::TelemetryReadScope {
                 readable_ids: None,

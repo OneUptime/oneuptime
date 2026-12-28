@@ -14,6 +14,13 @@ use super::pipeline::{
 use super::source::{LogRows, LogSource, LOG_COLUMNS};
 use super::windows::{SeriesTally, Tally, Windows};
 use ou_config::TextRoom;
+use std::time::Duration;
+
+/// Overall wall-clock deadline shared across all range reads of one LogQL metric query.
+const LOGQL_METRIC_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+const LOGQL_METRIC_TIMEOUT_MESSAGE: &str = "Reading the logs took longer than 30 seconds. \
+    Shorten the time range, add label matchers, or simplify the expression.";
 
 /// The most counts one range aggregation reads: one for each set of labels and time.
 const MAX_COUNTS: usize = 200_000;
@@ -38,7 +45,31 @@ fn is_counted_at_source(range: &LogQLRangeAgg) -> bool {
     })
 }
 
-fn collect_needed_labels(expr: &RichPromExpr, out: &mut BTreeMap<String, Vec<String>>) {
+fn merge_needed_labels(
+    out: &mut BTreeMap<String, Option<Vec<String>>>,
+    name: &str,
+    cols: Option<&[String]>,
+) {
+    match (out.get_mut(name), cols) {
+        (Some(None), _) => {}
+        (Some(existing), None) => *existing = None,
+        (Some(Some(existing)), Some(add)) => {
+            for col in add {
+                if !existing.contains(col) {
+                    existing.push(col.clone());
+                }
+            }
+        }
+        (None, Some(add)) => {
+            out.insert(name.to_string(), Some(add.to_vec()));
+        }
+        (None, None) => {
+            out.insert(name.to_string(), None);
+        }
+    }
+}
+
+fn collect_needed_labels(expr: &RichPromExpr, out: &mut BTreeMap<String, Option<Vec<String>>>) {
     match expr {
         RichPromExpr::Aggregation {
             grouping: Some(Grouping::By(cols)),
@@ -48,10 +79,11 @@ fn collect_needed_labels(expr: &RichPromExpr, out: &mut BTreeMap<String, Vec<Str
         } => {
             if let RichPromExpr::VectorSelector(vs) = inner.as_ref() {
                 if let Some(ref name) = vs.selector.metric_name {
-                    out.insert(name.clone(), cols.clone());
+                    merge_needed_labels(out, name, Some(cols));
                 }
+            } else {
+                collect_needed_labels(inner, out);
             }
-            collect_needed_labels(inner, out);
         }
         RichPromExpr::Aggregation {
             grouping: None,
@@ -61,10 +93,16 @@ fn collect_needed_labels(expr: &RichPromExpr, out: &mut BTreeMap<String, Vec<Str
         } => {
             if let RichPromExpr::VectorSelector(vs) = inner.as_ref() {
                 if let Some(ref name) = vs.selector.metric_name {
-                    out.insert(name.clone(), Vec::new());
+                    merge_needed_labels(out, name, Some(&[]));
                 }
+            } else {
+                collect_needed_labels(inner, out);
             }
-            collect_needed_labels(inner, out);
+        }
+        RichPromExpr::VectorSelector(vs) => {
+            if let Some(ref name) = vs.selector.metric_name {
+                merge_needed_labels(out, name, None);
+            }
         }
         RichPromExpr::Aggregation { expr: inner, .. } | RichPromExpr::UnaryNeg(inner) => {
             collect_needed_labels(inner, out);
@@ -77,6 +115,9 @@ fn collect_needed_labels(expr: &RichPromExpr, out: &mut BTreeMap<String, Vec<Str
             for a in args {
                 collect_needed_labels(a, out);
             }
+        }
+        RichPromExpr::Subquery { expr: inner, .. } => {
+            collect_needed_labels(inner, out);
         }
         _ => {}
     }
@@ -453,15 +494,22 @@ pub(super) async fn answer_logql_metric(
     collect_needed_labels(&query.expr, &mut needed);
     // For what all of them make of their logs, and for the labels they keep.
     let room = Arc::new(room_for_lines());
+    let deadline = tokio::time::Instant::now() + LOGQL_METRIC_READ_TIMEOUT;
     let mut logs = Vec::with_capacity(query.ranges.len());
     for range in &query.ranges {
         let room = Arc::clone(&room);
-        logs.push(if is_counted_at_source(range) {
-            let labels = needed.remove(&range.series_name);
-            count_at_source(source, range, &times_ms, labels, room).await?
-        } else {
-            read_logs(source, range, &times_ms, room).await?
-        });
+        let read = async {
+            if is_counted_at_source(range) {
+                let labels = needed.remove(&range.series_name).flatten();
+                count_at_source(source, range, &times_ms, labels, room).await
+            } else {
+                read_logs(source, range, &times_ms, room).await
+            }
+        };
+        let batch = tokio::time::timeout_at(deadline, read)
+            .await
+            .map_err(|_| PromEvalError::Timeout(LOGQL_METRIC_TIMEOUT_MESSAGE.to_string()))??;
+        logs.push(batch);
     }
 
     work_out(move |time| {

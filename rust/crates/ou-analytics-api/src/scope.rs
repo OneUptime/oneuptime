@@ -1424,10 +1424,11 @@ pub fn check_table_billing_permissions(
     }
     let required_plan = required_table_billing_plan(table, op);
     let Some(current_plan) = current_plan else {
-        if let Some(required) = required_plan {
-            if has_tenant_id && !PlanType::Free.satisfies(required) {
-                return Err(ScopeError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()));
-            }
+        if has_tenant_id
+            && (!table.allow_access_if_subscription_is_unpaid
+                || required_plan.is_some_and(|required| !PlanType::Free.satisfies(required)))
+        {
+            return Err(ScopeError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()));
         }
         return Ok(());
     };
@@ -1824,7 +1825,7 @@ fn authorize_and_scope_multi_tenant_read(
     // Flat multi-tenant caller (e.g. constructed directly without `ReadScopes`).
     let held = held_permissions_for_caller(caller, None);
     check_table_level_permissions(&held, table, OperationKind::Read)?;
-    if caller.project_plans.is_empty() {
+    let surviving_projects: Vec<String> = if caller.project_plans.is_empty() {
         check_table_billing_permissions(
             caller.is_billing_enabled,
             false,
@@ -1834,13 +1835,42 @@ fn authorize_and_scope_multi_tenant_read(
             table,
             OperationKind::Read,
         )?;
-    }
+        caller.allowed_project_ids.clone()
+    } else {
+        let mut last_refusal = caller.multi_tenant_refusal.clone();
+        let mut kept = Vec::new();
+        for project_id in &caller.allowed_project_ids {
+            let (plan, unpaid) = caller.project_plans.get(project_id).copied().unwrap_or((
+                caller.effective_current_plan(),
+                caller.effective_is_subscription_unpaid(),
+            ));
+            if let Err(err) = check_table_billing_permissions(
+                caller.is_billing_enabled,
+                false,
+                true,
+                plan,
+                unpaid,
+                table,
+                OperationKind::Read,
+            ) {
+                last_refusal = Some(err.to_string());
+                continue;
+            }
+            kept.push(project_id.clone());
+        }
+        if kept.is_empty() && !caller.allowed_project_ids.is_empty() {
+            return Err(ScopeError::NotAuthorized(last_refusal.unwrap_or_else(
+                || format!("Does not have permission to read {}", table.singular_name),
+            )));
+        }
+        kept
+    };
 
     let mut effective_denied = denied_columns_for_table(&held, table, OperationKind::Read);
     effective_denied.extend(caller.denied_columns.iter().cloned());
     check_columns_against_denied(table, OperationKind::Read, checked, &effective_denied)?;
 
-    if caller.allowed_project_ids.is_empty() {
+    if surviving_projects.is_empty() {
         query.insert(
             "projectId".to_string(),
             serde_json::json!({ "_type": "Includes", "value": [NO_RESOURCE_ID] }),
@@ -1848,7 +1878,7 @@ fn authorize_and_scope_multi_tenant_read(
     } else {
         query.insert(
             "projectId".to_string(),
-            serde_json::json!({ "_type": "Includes", "value": caller.allowed_project_ids }),
+            serde_json::json!({ "_type": "Includes", "value": surviving_projects }),
         );
     }
 

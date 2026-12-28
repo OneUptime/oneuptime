@@ -468,4 +468,54 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn logql_metric_ranges_are_capped_and_deduplicated_and_logfmt_bare_keys_are_charged(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Identical range aggregations are deduplicated to one ClickHouse read.
+        let dup_query = r#"sum by (env) (count_over_time({app="web"}[5m])) + sum by (level) (count_over_time({app="web"}[5m]))"#;
+        let LogQLAst::Metric(parsed) = parse_logql_ast(dup_query)? else {
+            return Err("expected Metric".into());
+        };
+        assert_eq!(parsed.ranges.len(), 1);
+
+        // 2. More than 32 distinct range aggregations are refused at parse time.
+        let distinct_33 = (0..33)
+            .map(|i| format!(r#"count_over_time({{app="svc{i}"}}[5m])"#))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let err = parse_logql_ast(&distinct_33)
+            .err()
+            .ok_or("expected >32 distinct range aggregations refusal")?;
+        assert!(err.contains("more than 32 range aggregations"), "{err}");
+
+        // 3. Balanced binary tree exceeding 128 total range references is refused at parse time.
+        let mut tree = r#"count_over_time({app="web"}[5m])"#.to_string();
+        for _ in 0..8 {
+            tree = format!("({tree} + {tree})");
+        }
+        let err = parse_logql_ast(&tree)
+            .err()
+            .ok_or("expected >128 range references refusal")?;
+        assert!(err.contains("more than 128 range aggregation"), "{err}");
+
+        // 4. `| logfmt` on lines full of bare tokens (no `=`) still charges label memory.
+        let LogQLAst::Logs(sel) = parse_logql_ast(r#"{app="web"} | logfmt"#)? else {
+            return Err("expected Logs".into());
+        };
+        let bare_line = (0..4_000)
+            .map(|i| format!("k{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let room = TextRoom::of_megabytes(1);
+        let first = run_rich_pipeline(&sel.stages, bare_line.clone(), BTreeMap::new(), &room);
+        assert!(first.is_ok(), "{first:?}");
+        // Second line exceeds 1 MB because each distinct bare key charges LABEL_BYTES.
+        let second = run_rich_pipeline(&sel.stages, bare_line, BTreeMap::new(), &room);
+        assert!(
+            second.is_err(),
+            "bare-key logfmt tokens must charge shared memory room"
+        );
+        Ok(())
+    }
 }

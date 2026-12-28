@@ -129,6 +129,7 @@ const DUPLICATE_ANSWER: &str = r#"{"items": [{"ref": "C1", "verdict": "duplicate
 struct Harness {
     _db: ou_testkit::TestPgDatabase,
     _clickhouse: Option<ou_testkit::TestClickHouseDatabase>,
+    ch: ClickHouseClient,
     pool: PgPool,
     app: Router,
     model: Arc<Model>,
@@ -633,7 +634,7 @@ async fn harness_reading(
         ),
     };
     let analytics =
-        Arc::new(AnalyticsApiState::new(clickhouse, callers).with_pg_pool(pool.clone()));
+        Arc::new(AnalyticsApiState::new(clickhouse.clone(), callers).with_pg_pool(pool.clone()));
     let products = ServerProducts::new(Arc::clone(&service), "", telemetry_ingestion_stopped);
     let fixes = ExceptionFixes::new(
         Arc::clone(&service),
@@ -646,6 +647,7 @@ async fn harness_reading(
     Ok(Some(Harness {
         _db: db,
         _clickhouse: clickhouse_db,
+        ch: clickhouse,
         pool,
         app: build_telemetry_exception_ai_router(state),
         model,
@@ -1107,8 +1109,9 @@ async fn the_explanation_is_written_from_the_exception_its_trace_its_logs_and_it
         assert!(!prompt.contains(unexpected), "{unexpected} in {prompt}");
     }
 
-    // The call is the project's, logged under the feature's name, and the explanation is
-    // kept on the exception for the next person.
+    // The call is the project's, logged under the feature's name. Because trace, log, and deploy
+    // evidence contributed to the explanation, it is not persisted to the shared row readable
+    // by narrower ReadTelemetryException viewers.
     assert_eq!(
         h.logged_features().await?,
         vec![Some(EXCEPTION_EXPLANATION_FEATURE.to_string())]
@@ -1120,9 +1123,10 @@ async fn the_explanation_is_written_from_the_exception_its_trace_its_logs_and_it
     .bind(TARGET)
     .fetch_one(&h.pool)
     .await?;
-    let kept: Value = serde_json::from_str(kept.as_deref().ok_or("nothing kept")?)?;
-    assert_eq!(&kept, explanation);
-    assert!(kept_at.is_some());
+    assert!(
+        kept.is_none() && kept_at.is_none(),
+        "cross-signal explanation must not persist into shared TelemetryException.aiExplanation"
+    );
 
     // Asked again as the Dashboard streams it: each step, then the result with the steps.
     let (status, _, body) = h
@@ -1172,7 +1176,10 @@ async fn the_explanation_names_who_owns_the_files_by_the_repositories_its_reader
         h.resolver
             .set_user_tenant_permissions(OWNER, PROJECT, access, Vec::new());
     };
-    let member = UserPermission::allow("ProjectMember");
+    let editor = [
+        UserPermission::allow("ProjectMember"),
+        UserPermission::allow("EditTelemetryException"),
+    ];
     let owners = json!({
         "repositoryFullName": "acme/services",
         "codeOwnersPath": "CODEOWNERS",
@@ -1186,9 +1193,13 @@ async fn the_explanation_names_who_owns_the_files_by_the_repositories_its_reader
         }],
     });
     for (permissions, named) in [
-        (vec![member.clone()], Some(&owners)),
+        (editor.to_vec(), Some(&owners)),
         (
-            vec![member, UserPermission::block("ReadCodeRepository")],
+            vec![
+                editor[0].clone(),
+                editor[1].clone(),
+                UserPermission::block("ReadCodeRepository"),
+            ],
             None,
         ),
     ] {
@@ -1196,14 +1207,15 @@ async fn the_explanation_names_who_owns_the_files_by_the_repositories_its_reader
         let (status, answer) = h.json(Method::POST, &path).await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(answer["explanation"].get("codeOwners"), named, "{answer}");
-        // Kept with it, for a workflow or a script.
-        let kept: Value = sqlx::query_scalar(
+        // Cross-signal / CODEOWNERS explanations are returned to the caller but never persisted
+        // into the shared TelemetryException.aiExplanation column readable by narrower viewers.
+        let kept: Option<Value> = sqlx::query_scalar(
             r#"SELECT "aiExplanation" FROM "TelemetryException" WHERE "_id" = $1::uuid"#,
         )
         .bind(TARGET)
         .fetch_one(&h.pool)
         .await?;
-        assert_eq!(kept, answer["explanation"]);
+        assert_eq!(kept, None);
 
         // The model is told the teams and the people, and no address.
         let sent = h.model.sent();
@@ -1868,6 +1880,135 @@ async fn an_exception_with_no_trace_skips_reading_its_trace_and_logs() -> TestRe
             {"id": "read_logs", "status": "skipped", "detail": {"hasTrace": false}},
             {"id": "write_explanation", "status": "done"},
         ])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ai_explanation_requires_edit_permission_scopes_trace_to_service_and_isolates_digest_cache(
+) -> TestResult {
+    let Some(h) = telemetry_harness(&[
+        EXPLANATION_ANSWER,
+        EXPLANATION_ANSWER,
+        DIGEST_ANSWER,
+        DIGEST_ANSWER,
+    ])
+    .await?
+    else {
+        return Ok(());
+    };
+    let path = format!("/telemetry-exception/ai-explanation/{TARGET}");
+    let set_perms = |permissions: Vec<UserPermission>| {
+        h.resolver.set_user_tenant_permissions(
+            OWNER,
+            PROJECT,
+            UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+    };
+
+    // 1. Read-only roles (Viewer, ProjectMember without EditTelemetryException, ReadTelemetryException)
+    //    are refused 403 before spending LLM calls or mutating the row.
+    for perms in [
+        vec![UserPermission::allow("Viewer")],
+        vec![UserPermission::allow("ProjectMember")],
+        vec![UserPermission::allow("ReadTelemetryException")],
+    ] {
+        set_perms(perms);
+        let (status, answer) = h.json(Method::POST, &path).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    }
+    assert!(h.model.sent().is_empty());
+
+    // 2. Spans and logs from ANOTHER service sharing the same traceId are excluded from the prompt.
+    set_perms(vec![UserPermission::allow("ProjectOwner")]);
+    let now = Utc::now().format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+    let created = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let other_span = json!({
+        "_id": "span-other-svc",
+        "createdAt": created,
+        "projectId": PROJECT,
+        "primaryEntityId": SVC_PAYMENTS,
+        "primaryEntityType": "Service",
+        "traceId": "trace-latest",
+        "spanId": "span-foreign-svc",
+        "name": "SECRET_PAYMENTS_SPAN_OP",
+        "kind": "SPAN_KIND_INTERNAL",
+        "statusCode": 1,
+        "startTime": now,
+        "durationUnixNano": 1_000_000,
+        "attributes": {},
+        "attributeKeys": [],
+        "retentionDate": "2099-01-01 00:00:00",
+    });
+    h.ch.insert_json_each_row_bytes("SpanItemV3", format!("{other_span}\n").as_bytes())
+        .await?;
+    let other_log = json!({
+        "_id": "log-other-svc",
+        "createdAt": created,
+        "projectId": PROJECT,
+        "primaryEntityId": SVC_PAYMENTS,
+        "primaryEntityType": "Service",
+        "traceId": "trace-latest",
+        "time": now,
+        "timeUnixNano": Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0) as u64,
+        "severityText": "ERROR",
+        "severityNumber": 17,
+        "body": "SECRET_PAYMENTS_TRACE_LOG",
+        "attributes": {},
+        "attributeKeys": [],
+        "retentionDate": "2099-01-01 00:00:00",
+    });
+    h.ch.insert_json_each_row_bytes("LogItemV3", format!("{other_log}\n").as_bytes())
+        .await?;
+
+    let (status, answer) = h.json(Method::POST, &path).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let prompt = &h.model.sent()[0].messages[1].content;
+    assert!(!prompt.contains("SECRET_PAYMENTS_SPAN_OP"), "{prompt}");
+    assert!(!prompt.contains("SECRET_PAYMENTS_TRACE_LOG"), "{prompt}");
+
+    // 3. When an editor only has exception-scoped access (no spans, logs, deploys, or CODEOWNERS),
+    //    the explanation IS safely persisted to TelemetryException.aiExplanation.
+    set_perms(vec![
+        UserPermission::allow("ReadTelemetryException"),
+        UserPermission::allow("EditTelemetryException"),
+    ]);
+    let (status, exc_only) = h.json(Method::POST, &path).await?;
+    assert_eq!(status, StatusCode::OK, "{exc_only}");
+    let kept: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "aiExplanation" FROM "TelemetryException" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(TARGET)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(kept, Some(exc_only["explanation"].clone()));
+
+    // 4. ai-digest cache key isolates callers who can read service names from those who cannot.
+    set_perms(vec![UserPermission::allow("ProjectOwner")]);
+    let (status, with_svc) = h
+        .json(Method::POST, "/telemetry-exception/ai-digest")
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{with_svc}");
+    assert_eq!(h.model.sent().len(), 3);
+
+    set_perms(vec![UserPermission::allow("ReadTelemetryException")]);
+    let (status, without_svc) = h
+        .json(Method::POST, "/telemetry-exception/ai-digest")
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{without_svc}");
+    assert_eq!(
+        h.model.sent().len(),
+        4,
+        "caller without ReadTelemetryService must not hit cached digest containing service names"
+    );
+    let no_svc_prompt = &h.model.sent()[3].messages[1].content;
+    assert!(
+        !no_svc_prompt.contains("Where: checkout-api"),
+        "{no_svc_prompt}"
     );
     Ok(())
 }

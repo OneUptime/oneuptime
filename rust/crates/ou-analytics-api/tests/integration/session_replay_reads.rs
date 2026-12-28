@@ -566,7 +566,7 @@ async fn a_page_of_a_recording_is_compressed_for_those_who_take_it() -> TestResu
     let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, clickhouse) =
         ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
-    let (router, token) = owners_api(&clickhouse, pool).await?;
+    let (router, token) = owners_api(&clickhouse, pool.clone()).await?;
     let began = Utc::now() - Duration::minutes(5);
     record(&clickhouse, "s-played", began, json!({})).await?;
     let payloads = [
@@ -649,5 +649,24 @@ async fn a_page_of_a_recording_is_compressed_for_those_who_take_it() -> TestResu
             assert!(sent == page, "{asked}: {} bytes", sent.len());
         }
     }
+
+    // Calling `/chunks` directly (without calling `/manifest` first) still records a
+    // `RumSessionReplayView` access-log entry and reuses it across subsequent chunk reads
+    // within the hour rather than duplicating rows.
+    let views: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "RumSessionReplayView"
+           WHERE "projectId" = $1::uuid
+             AND "rumApplicationId" = $2::uuid
+             AND "sessionId" = 's-played'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(TEST_TENANT_ID)
+    .bind(APP_A)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        views, 1,
+        "direct /chunks reads must record exactly one access-log view within an hour"
+    );
     Ok(())
 }

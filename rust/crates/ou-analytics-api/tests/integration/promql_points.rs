@@ -347,3 +347,48 @@ async fn what_was_counted_since_the_last_point_is_a_running_total() -> TestResul
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn subquery_dos_and_count_values_explosion_are_refused_quickly() -> TestResult {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let now = json!({ "time": BEGUN });
+
+    // 1. Empty-selector huge subquery (`[100y:1ms]`) must fail in O(1) without spinning until timeout.
+    let started = std::time::Instant::now();
+    let (status, answer) = ask(
+        &router,
+        r#"sum_over_time(up{job="nonexistent"}[100y:1ms])"#,
+        now.clone(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer, refused("execution", TOO_MANY_SAMPLES));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "empty subquery took {:?}",
+        started.elapsed()
+    );
+
+    // 2. High-cardinality subquery over count_values (`[2h:1ms]` and `[1h:1ms]`) is bounded in
+    //    both steps and distinct series / structural memory without multi-GB allocation.
+    for query in [
+        "sum(count_over_time(count_values(\"a\", vector(time() - 1700000000))[2h:1ms]))",
+        "sum(count_over_time(count_values(\"a\", vector(time() - 1700000000))[1h:1ms]))",
+    ] {
+        let started = std::time::Instant::now();
+        let (status, answer) = ask(&router, query, now.clone()).await?;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{query}: {answer}"
+        );
+        assert_eq!(answer["errorType"], "execution", "{query}: {answer}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{query} took {:?}",
+            started.elapsed()
+        );
+    }
+    Ok(())
+}

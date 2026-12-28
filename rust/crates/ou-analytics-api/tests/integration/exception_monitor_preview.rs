@@ -344,7 +344,7 @@ async fn exception_monitor_preview_excludes_resolved_archived_and_contradictory_
     ch.insert_json_each_row_bytes("ExceptionItemV3", ndjson.as_bytes())
         .await?;
 
-    let router = router_with(ch, pool);
+    let router = router_with(ch.clone(), pool);
     let list_path = "/telemetry/exceptions/monitor-preview/list";
     let chart_path = "/telemetry/exceptions/monitor-preview";
 
@@ -356,6 +356,113 @@ async fn exception_monitor_preview_excludes_resolved_archived_and_contradictory_
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Caller-supplied $or, __BoundWatchlist, MultiSearch, synthetic scopes, and unknown columns
+    // are refused (400), and denied column `retentionDate` is refused (403) in query/select/sort.
+    for bad_body in [
+        json!({
+            "query": { "$or": [{ "fingerprint": "fp-open-a" }] },
+            "exceptionMonitor": {}
+        }),
+        json!({
+            "query": {
+                "exceptionType": {
+                    "_type": "__BoundWatchlist",
+                    "negated": false,
+                    "exactValues": ["TypeError"],
+                    "patterns": [],
+                    "ranges": [],
+                    "threatIntelFeed": {
+                        "projectId": "00000000-0000-4000-8000-000000000099",
+                        "feedId": "feed-victim",
+                        "indicatorTypes": ["ipv4-addr"]
+                    }
+                }
+            },
+            "exceptionMonitor": {}
+        }),
+        json!({
+            "query": {
+                "message": { "_type": "MultiSearch", "value": "oops", "fields": ["message"] }
+            },
+            "exceptionMonitor": {}
+        }),
+        json!({
+            "query": { "securityEventScope": {} },
+            "exceptionMonitor": {}
+        }),
+        json!({
+            "query": { "noSuchColumn": "x" },
+            "exceptionMonitor": {}
+        }),
+    ] {
+        let (status, ans) = post_json(&router, list_path, bad_body.clone()).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_body}: {ans}");
+    }
+
+    for denied_body in [
+        json!({
+            "query": { "retentionDate": { "_type": "GreaterThan", "value": "2020-01-01T00:00:00Z" } },
+            "exceptionMonitor": {}
+        }),
+        json!({
+            "select": { "retentionDate": true, "fingerprint": true },
+            "exceptionMonitor": {}
+        }),
+        json!({
+            "sort": { "retentionDate": -1 },
+            "exceptionMonitor": {}
+        }),
+    ] {
+        let (status, ans) = post_json(&router, list_path, denied_body.clone()).await?;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{denied_body}: {ans}"
+        );
+    }
+
+    // Caller-supplied out-of-window query.time is clamped to the preview window (never returns
+    // exceptions from outside `lastXSecondsOfExceptions`).
+    let old_time = Utc::now() - ChronoDuration::days(10);
+    let old_row = json!({
+        "_id": "e-too-old",
+        "projectId": TEST_TENANT_ID,
+        "primaryEntityId": SVC_A,
+        "primaryEntityType": "Service",
+        "time": old_time.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+        "timeUnixNano": old_time.timestamp_nanos_opt().unwrap_or(0).max(0) as u64,
+        "fingerprint": "fp-too-old",
+        "exceptionType": "TypeError",
+        "environment": "prod",
+        "escaped": true,
+        "message": "ten days ago",
+        "duplicateOf": "",
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": old_time.format("%Y-%m-%d %H:%M:%S").to_string(),
+    });
+    ch.insert_json_each_row_bytes("ExceptionItemV3", format!("{old_row}\n").as_bytes())
+        .await?;
+    let (status, ans) = post_json(
+        &router,
+        list_path,
+        json!({
+            "query": {
+                "time": {
+                    "_type": "InBetween",
+                    "startValue": (Utc::now() - ChronoDuration::days(30)).to_rfc3339_opts(SecondsFormat::Secs, true),
+                    "endValue": (Utc::now() + ChronoDuration::minutes(5)).to_rfc3339_opts(SecondsFormat::Secs, true),
+                }
+            },
+            "exceptionMonitor": { "lastXSecondsOfExceptions": 3600 }
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    assert!(
+        !fingerprints_of(&ans).contains(&"fp-too-old".to_string()),
+        "out-of-window exception must not bypass preview window: {ans}"
+    );
 
     // 1. Default (exclude both resolved & archived, all services): keeps open + deleted-resolved.
     let (status, ans) = post_json(

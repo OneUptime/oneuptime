@@ -8,6 +8,7 @@ use super::access::{
 use super::body::{
     read_limit, read_object_id, read_optional_object_id, read_session_id, read_session_ids,
 };
+use super::view_log::ensure_view_recorded;
 use super::*;
 use flate2::read::GzEncoder;
 use flate2::Compression;
@@ -78,6 +79,7 @@ pub(crate) async fn rum_replay_chunks(
     let application = reader
         .session_application(&state, &session_id, requested.as_deref())
         .await?;
+    ensure_view_recorded(&state, &headers, &reader, &application, &session_id, &body).await?;
 
     let stmt = build_replay_chunks_statement(
         state.client.database(),

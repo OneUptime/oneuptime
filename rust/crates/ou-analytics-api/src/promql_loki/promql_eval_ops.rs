@@ -486,22 +486,32 @@ pub(super) fn count_values(
     });
     let mut answers = Vec::new();
     while let Some((labels, at_steps)) = groups.next_group() {
+        let group_length: usize = labels
+            .iter()
+            .map(|(name, value)| name.len() + value.len())
+            .sum();
         let mut counts: BTreeMap<String, Vec<SamplePoint>> = BTreeMap::new();
         for (&ts_ms, values) in steps.iter().zip(at_steps) {
             for (_, value) in values {
-                let samples = counts.entry(format_prom_value(*value)).or_default();
+                let formatted = format_prom_value(*value);
+                let samples = match counts.entry(formatted) {
+                    btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    btree_map::Entry::Vacant(slot) => {
+                        let bytes = SERIES_STRUCTURAL_OVERHEAD_BYTES
+                            .saturating_add(group_length)
+                            .saturating_add(label.len())
+                            .saturating_add(slot.key().len());
+                        room.take(bytes)?;
+                        slot.insert(Vec::new())
+                    }
+                };
                 match samples.last_mut() {
                     Some(sample) if sample.ts_ms == ts_ms => sample.value += 1.0,
                     _ => samples.push(SamplePoint { ts_ms, value: 1.0 }),
                 }
             }
         }
-        let group_length: usize = labels
-            .iter()
-            .map(|(name, value)| name.len() + value.len())
-            .sum();
         for (value, samples) in counts {
-            room.take(group_length + label.len() + value.len())?;
             let mut labels = labels.clone();
             labels.insert(label.to_string(), value);
             answers.push(EvalSeries { labels, samples });
