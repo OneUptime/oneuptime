@@ -4,7 +4,7 @@
 use super::{
     absent_labels_from_selector, time_of, AtModifier, EvalSeries, EvalValue, Evaluation,
     JoinedSeries, LabelMap, PromEvalError, RichPromExpr, SamplePoint, WorkTime,
-    DEFAULT_SUBQUERY_STEP_MS,
+    DEFAULT_SUBQUERY_STEP_MS, MAX_SUBQUERY_SERIES,
 };
 
 /// How many of `items` come before the first that is not `passed`, when the first `from` of them
@@ -178,6 +178,14 @@ impl Evaluation<'_> {
         let mut steps = Vec::new();
         for &(start, end) in windows {
             let mut next = step_after(start.max(answer.until_ms), step_ms);
+            // Check upfront in O(1) so huge ranges with tiny steps (e.g. `[100y:1ms]`) fail
+            // immediately instead of looping or pinning a worker thread until timeout.
+            if let Some(first) = next.filter(|step| *step <= end) {
+                let window_steps = (end.saturating_sub(first) / step_ms).saturating_add(1);
+                let window_steps = usize::try_from(window_steps).unwrap_or(usize::MAX);
+                self.subquery_samples
+                    .check_additional(steps.len().saturating_add(window_steps))?;
+            }
             while let Some(step) = next.filter(|step| *step <= end) {
                 steps.push(step);
                 if steps.len() == self.steps_at_once {
@@ -200,14 +208,18 @@ impl Evaluation<'_> {
         steps: &[i64],
         answer: &mut SubqueryAnswer,
     ) -> Result<(), PromEvalError> {
+        // Count every subquery step (including zero-sample steps) before evaluating `inner`.
+        self.subquery_samples.check_additional(steps.len())?;
         let EvalValue::Vector(series) = self.value(inner, steps)? else {
             return Err(PromEvalError::BadData(
                 "a subquery needs an instant vector expression inside it".to_string(),
             ));
         };
-        let samples = series.iter().map(|series| series.samples.len()).sum();
-        self.subquery_samples.add(samples)?;
-        Ok(answer.series.add(series)?)
+        let samples: usize = series.iter().map(|series| series.samples.len()).sum();
+        self.subquery_samples.add(samples.max(steps.len()))?;
+        answer
+            .series
+            .add_bounded(series, MAX_SUBQUERY_SERIES, &self.made_labels)
     }
 }
 

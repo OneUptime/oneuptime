@@ -891,6 +891,24 @@ async fn explain(
     ));
     let (reader, project_id, scope) = authorize(reader)?;
     let project = project_uuid(&project_id)?;
+    let mut update_props = interaction_props_for_caller(&reader);
+    update_props.tenant_id = Some(project_id.clone());
+    update_props.is_multi_tenant_request = false;
+    update_props.is_read_only_credential |= !reader.can_write;
+    let pg_table = ou_db_pg::find_table("TelemetryException").ok_or_else(|| {
+        AnalyticsApiError::Internal("TelemetryException missing from Schema-IR".to_string())
+    })?;
+    let id_select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    if state
+        .db
+        .find_one_updatable_by_id(pg_table, exception_id, &id_select, &update_props)
+        .await?
+        .is_none()
+    {
+        return Err(
+            AnalyticsApiError::NotFound(SIMILAR_EXCEPTION_NOT_FOUND_MESSAGE.to_string()).into(),
+        );
+    }
     let pool = require_pg_pool(&state.analytics)?;
     let exception = read_explained_exception(
         pool,
@@ -939,6 +957,10 @@ async fn write_explanation(
     progress: &Progress,
 ) -> Result<Map<String, Value>, AiRouteError> {
     let evidence = gather_evidence(state, caller, reader, exception, progress).await;
+    let uses_restricted_evidence = !evidence.spans.is_empty()
+        || !evidence.logs.is_empty()
+        || !evidence.changes.is_empty()
+        || evidence.code_owners.is_some();
     progress.report(ProgressStep::new(
         StepId::WriteExplanation,
         StepStatus::Running,
@@ -974,20 +996,24 @@ async fn write_explanation(
     explanation.code_owners = evidence.code_owners;
     let generated_at = Utc::now();
     let kept = explanation.to_json();
-    // Kept on the exception, so the next person reads it without paying for it again.
-    let table = ou_db_pg::find_table("TelemetryException").ok_or_else(|| {
-        AnalyticsApiError::Internal("TelemetryException missing from Schema-IR".to_string())
-    })?;
-    let mut data = Map::new();
-    data.insert("aiExplanation".to_string(), kept.clone());
-    data.insert(
-        "aiExplanationGeneratedAt".to_string(),
-        json!(iso(generated_at)),
-    );
-    state
-        .db
-        .update_one_by_id(table, exception.id, data, None, &InteractionProps::root())
-        .await?;
+    // Only persist explanations built strictly from exception-scoped evidence so traces,
+    // logs, deploys, or repository CODEOWNERS never leak through the shared row to
+    // narrower ReadTelemetryException viewers.
+    if !uses_restricted_evidence {
+        let table = ou_db_pg::find_table("TelemetryException").ok_or_else(|| {
+            AnalyticsApiError::Internal("TelemetryException missing from Schema-IR".to_string())
+        })?;
+        let mut data = Map::new();
+        data.insert("aiExplanation".to_string(), kept.clone());
+        data.insert(
+            "aiExplanationGeneratedAt".to_string(),
+            json!(iso(generated_at)),
+        );
+        state
+            .db
+            .update_one_by_id(table, exception.id, data, None, &InteractionProps::root())
+            .await?;
+    }
     progress.report(ProgressStep::new(
         StepId::WriteExplanation,
         StepStatus::Done,
@@ -1181,8 +1207,18 @@ async fn read_trace_and_logs(
     progress.report(ProgressStep::new(StepId::ReadTrace, StepStatus::Running));
     progress.report(ProgressStep::new(StepId::ReadLogs, StepStatus::Running));
     let project_id = exception.project_id;
+    let service_id = is_service_type(exception.primary_entity_type.as_deref())
+        .then_some(exception.primary_entity_id);
     let spans = async {
-        let trace = read_spans(state, caller, project_id, &latest.trace_id, &latest.span_id).await;
+        let trace = read_spans(
+            state,
+            caller,
+            project_id,
+            service_id,
+            &latest.trace_id,
+            &latest.span_id,
+        )
+        .await;
         let error_spans = trace
             .spans
             .iter()
@@ -1198,7 +1234,7 @@ async fn read_trace_and_logs(
         trace
     };
     let logs = async {
-        let logs = read_logs(state, caller, project_id, &latest.trace_id).await;
+        let logs = read_logs(state, caller, project_id, service_id, &latest.trace_id).await;
         progress.report(
             ProgressStep::new(StepId::ReadLogs, StepStatus::Done)
                 .with_detail(StepDetail::count(logs.len())),
@@ -1435,6 +1471,7 @@ async fn read_spans(
     state: &TelemetryExceptionAiState,
     caller: &RequestCaller,
     project_id: Uuid,
+    service_id: Option<Uuid>,
     trace_id: &str,
     exception_span_id: &str,
 ) -> ExplanationTrace {
@@ -1442,6 +1479,9 @@ async fn read_spans(
         let mut query = Map::new();
         query.insert("projectId".to_string(), json!(project_id.to_string()));
         query.insert("traceId".to_string(), json!(trace_id));
+        if let Some(svc) = service_id {
+            query.insert("primaryEntityId".to_string(), json!(svc.to_string()));
+        }
         let rows = read_as(
             state,
             caller,
@@ -1500,11 +1540,15 @@ async fn read_logs(
     state: &TelemetryExceptionAiState,
     caller: &RequestCaller,
     project_id: Uuid,
+    service_id: Option<Uuid>,
     trace_id: &str,
 ) -> Vec<ExplanationLog> {
     let mut query = Map::new();
     query.insert("projectId".to_string(), json!(project_id.to_string()));
     query.insert("traceId".to_string(), json!(trace_id));
+    if let Some(svc) = service_id {
+        query.insert("primaryEntityId".to_string(), json!(svc.to_string()));
+    }
     let read = read_as(
         state,
         caller,
@@ -1674,6 +1718,7 @@ fn digest_cache_key(project_id: &str, exceptions: &[DigestException]) -> String 
             exception.kind.as_str().to_string(),
             exception.occurrence_count.to_string(),
             exception.regressed_at.map(iso).unwrap_or_default(),
+            exception.resource_name.clone().unwrap_or_default(),
         ]
         .join("|")
     }));

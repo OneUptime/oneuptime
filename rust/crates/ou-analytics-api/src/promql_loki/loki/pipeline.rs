@@ -312,19 +312,32 @@ fn set_pipeline_error(labels: &mut LabelMap, err: &str, details: &str) {
 }
 
 /// Adds what a parser read of a line. A name the line had a label for already gets `_extracted`.
-fn add_extracted_labels(labels: &mut LabelMap, fields: Vec<(String, String)>) {
-    let extracted = fields.into_iter().filter_map(|(raw_key, value)| {
-        let label = to_logql_label_name(&raw_key);
-        if label.is_empty() {
-            None
-        } else if labels.contains_key(&label) {
-            Some((format!("{label}_extracted"), value))
-        } else {
-            Some((label, value))
+/// Each newly inserted distinct label charges [`LABEL_BYTES`] against `room`.
+fn add_extracted_labels(
+    labels: &mut LabelMap,
+    fields: Vec<(String, String)>,
+    room: &TextRoom,
+) -> Result<(), TextTooLong> {
+    let extracted: Vec<(String, String)> = fields
+        .into_iter()
+        .filter_map(|(raw_key, value)| {
+            let label = to_logql_label_name(&raw_key);
+            if label.is_empty() {
+                None
+            } else if labels.contains_key(&label) {
+                Some((format!("{label}_extracted"), value))
+            } else {
+                Some((label, value))
+            }
+        })
+        .collect();
+    for (key, value) in extracted {
+        if !labels.contains_key(&key) {
+            room.take(LABEL_BYTES)?;
         }
-    });
-    let extracted: Vec<(String, String)> = extracted.collect();
-    labels.extend(extracted);
+        labels.insert(key, value);
+    }
+    Ok(())
 }
 
 /// Refuses a line whose values do not fit into memory. `take` takes the room for them.
@@ -346,11 +359,11 @@ fn json_of_line(line: &str) -> Result<Value, String> {
     }
 }
 
-/// The pairs a log line of logfmt holds.
+/// The pairs a log line of logfmt holds, charging each emitted key/value pair (including
+/// bare tokens without `=`) incrementally against the per-line memory budget.
 fn logfmt_of_line(line: &str) -> Result<Vec<(String, String)>, String> {
-    let most_pairs = line.matches('=').count();
-    check_values_of_line(|room| room.take(most_pairs.saturating_mul(LABEL_BYTES)))?;
-    parse_logfmt_pairs(line)
+    let line_room = TextRoom::of_megabytes(MADE_OF_LINES_MB);
+    parse_logfmt_pairs_bounded(line, Some(&line_room))
 }
 
 fn flatten_json_into(
@@ -384,8 +397,30 @@ fn flatten_json_into(
 }
 
 /// Parses a `key=value` logfmt line into `(key, value)` pairs (`LogQLPipeline.parseLogfmt`).
+#[cfg(test)]
 pub(in crate::promql_loki) fn parse_logfmt_pairs(
     line: &str,
+) -> Result<Vec<(String, String)>, String> {
+    parse_logfmt_pairs_bounded(line, None)
+}
+
+fn charge_logfmt_pair(
+    line_room: Option<&TextRoom>,
+    key_len: usize,
+    val_len: usize,
+) -> Result<(), String> {
+    if let Some(room) = line_room {
+        let bytes = LABEL_BYTES.saturating_add(key_len).saturating_add(val_len);
+        room.take(bytes).map_err(|_| {
+            format!("the values of the line would take over {MADE_OF_LINES_MB} MB of memory")
+        })?;
+    }
+    Ok(())
+}
+
+fn parse_logfmt_pairs_bounded(
+    line: &str,
+    line_room: Option<&TextRoom>,
 ) -> Result<Vec<(String, String)>, String> {
     let mut pairs = Vec::new();
     let mut chars = line.chars().peekable();
@@ -410,6 +445,7 @@ pub(in crate::promql_loki) fn parse_logfmt_pairs(
         }
         if chars.peek() != Some(&'=') {
             if !key.is_empty() {
+                charge_logfmt_pair(line_room, key.len(), 0)?;
                 pairs.push((key, String::new()));
             }
             continue;
@@ -453,6 +489,7 @@ pub(in crate::promql_loki) fn parse_logfmt_pairs(
             s
         };
         if !key.is_empty() {
+            charge_logfmt_pair(line_room, key.len(), val.len())?;
             pairs.push((key, val));
         }
     }
@@ -600,14 +637,14 @@ pub(super) fn run_rich_pipeline(
                 Ok(object) => {
                     let mut fields = Vec::new();
                     flatten_json_into(&object, "", room, &mut fields)?;
-                    add_extracted_labels(&mut labels, fields);
+                    add_extracted_labels(&mut labels, fields, room)?;
                 }
                 Err(problem) => set_pipeline_error(&mut labels, "JSONParserErr", &problem),
             },
             RichLogStage::Logfmt => {
                 room.take(body.len())?;
                 match logfmt_of_line(&body) {
-                    Ok(pairs) => add_extracted_labels(&mut labels, pairs),
+                    Ok(pairs) => add_extracted_labels(&mut labels, pairs, room)?,
                     Err(e) => set_pipeline_error(&mut labels, "LogfmtParserErr", &e),
                 }
             }

@@ -820,6 +820,7 @@ pub(super) fn append_attr_ilike_with_hashed(
 }
 
 pub(super) struct ScopedSignalRequest {
+    pub(super) caller: CallerContext,
     pub(super) project_id: String,
     pub(super) scope: TelemetryReadScope,
     pub(super) service_filter: TelemetryServiceFilter,
@@ -843,8 +844,8 @@ pub(super) async fn prepare_signal_request_with_default_hours(
     sig: SignalSpec,
     default_lookback_hours: i64,
 ) -> Result<ScopedSignalRequest, AnalyticsApiError> {
-    let (project_id, scope) =
-        authorize_guarded_read(headers, Some(&raw_body), sig.table, "Invalid Project ID").await?;
+    let (caller, project_id, scope) =
+        authorize_guarded_caller(headers, Some(&raw_body), sig.table, "Invalid Project ID").await?;
 
     let safe = copy_safe_json_value(&raw_body);
     let mut body = safe.as_object().cloned().unwrap_or_default();
@@ -925,6 +926,7 @@ pub(super) async fn prepare_signal_request_with_default_hours(
         .unwrap_or_else(|| end - ChronoDuration::hours(default_lookback_hours));
 
     Ok(ScopedSignalRequest {
+        caller,
         project_id,
         scope,
         service_filter,

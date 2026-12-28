@@ -97,6 +97,84 @@ pub(super) async fn record_view(
     .map_err(not_written)
 }
 
+/// Ensures the Replay Access Log holds a recent entry for this caller watching `session_id`:
+/// if no non-deleted view by the same user (or API key) exists in the last hour, writes one
+/// so direct chunk reads cannot bypass access logging.
+pub(super) async fn ensure_view_recorded(
+    state: &AnalyticsApiState,
+    request: &RequestCaller,
+    reader: &ReplayReader,
+    application: &ReplayApplication,
+    session_id: &str,
+    body: &Map<String, Value>,
+) -> Result<(), AnalyticsApiError> {
+    let Some(pool) = state.pg_pool() else {
+        return Ok(());
+    };
+    let not_checked = |error: sqlx::Error| {
+        AnalyticsApiError::Internal(format!("The Replay Access Log was not read: {error}"))
+    };
+    let existing: Option<Uuid> = if let Some(user_id) = reader.user_id() {
+        sqlx::query_scalar(
+            r#"SELECT "_id" FROM "RumSessionReplayView"
+               WHERE "projectId" = $1::uuid
+                 AND "rumApplicationId" = $2::uuid
+                 AND "sessionId" = $3
+                 AND "viewedByUserId" = $4
+                 AND "viewedAt" >= NOW() - INTERVAL '1 hour'
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(reader.project_id())
+        .bind(&application.id)
+        .bind(session_id)
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(not_checked)?
+    } else if let Some(api_key_id) = reader.api_key_id() {
+        sqlx::query_scalar(
+            r#"SELECT "_id" FROM "RumSessionReplayView"
+               WHERE "projectId" = $1::uuid
+                 AND "rumApplicationId" = $2::uuid
+                 AND "sessionId" = $3
+                 AND "viewedByApiKeyId" = $4
+                 AND "viewedAt" >= NOW() - INTERVAL '1 hour'
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(reader.project_id())
+        .bind(&application.id)
+        .bind(session_id)
+        .bind(api_key_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(not_checked)?
+    } else {
+        sqlx::query_scalar(
+            r#"SELECT "_id" FROM "RumSessionReplayView"
+               WHERE "projectId" = $1::uuid
+                 AND "rumApplicationId" = $2::uuid
+                 AND "sessionId" = $3
+                 AND "viewedByUserId" IS NULL
+                 AND "viewedByApiKeyId" IS NULL
+                 AND "viewedAt" >= NOW() - INTERVAL '1 hour'
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(reader.project_id())
+        .bind(&application.id)
+        .bind(session_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(not_checked)?
+    };
+    if existing.is_none() {
+        record_view(state, request, reader, application, session_id, body).await?;
+    }
+    Ok(())
+}
+
 /// `text` as a column of `length` characters takes it, so that nothing a request says about itself
 /// can fail the write: cut, and without NUL, which PostgreSQL refuses. `None` when nothing is left.
 fn storable(text: &str, length: usize) -> Option<String> {

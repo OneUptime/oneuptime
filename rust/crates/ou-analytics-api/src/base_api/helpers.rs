@@ -60,19 +60,23 @@ pub(super) async fn hold_audit_log_query_to_reader(
         .query_statement_json_values(&compiled.statement, &compiled.settings)
         .await?;
     let mut matched_types: Vec<String> = Vec::new();
+    let mut has_blank_resource_type = false;
     for row in &rows {
-        if let Some(rt) = row
+        match row
             .get("resourceType")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
-            if !matched_types.iter().any(|existing| existing == rt) {
-                matched_types.push(rt.to_string());
+            Some(rt) => {
+                if !matched_types.iter().any(|existing| existing == rt) {
+                    matched_types.push(rt.to_string());
+                }
             }
+            None => has_blank_resource_type = true,
         }
     }
     let read_in_full = get_types_read_in_full(&matched_types, values, props);
-    if read_in_full.len() == matched_types.len() {
+    if !has_blank_resource_type && read_in_full.len() == matched_types.len() {
         return Ok(false);
     }
     if read_in_full.is_empty() {

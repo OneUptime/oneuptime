@@ -1196,5 +1196,55 @@ async fn live_audit_log_read_access_holds_entries_columns_privacy_filters_and_re
         AUDIT_LOG_HIDDEN_VALUE
     );
 
+    // ------------------------------------------------------------------------
+    // I. Blank resourceType rows are never treated as read-in-full for non-admin
+    // ------------------------------------------------------------------------
+    let blank_id = "aa000000-0000-4000-8000-000000000099";
+    let blank_row = json!({
+        "_id": blank_id,
+        "projectId": TEST_TENANT_ID,
+        "resourceType": "",
+        "resourceId": MONITOR_1,
+        "resourceName": "Secret Blank Type Entry",
+        "action": "Update",
+        "changes": json!([{ "field": "secret", "oldValue": "a", "newValue": "b" }]).to_string(),
+        "createdAt": "2026-05-14 10:00:14",
+        "retentionDate": "2099-01-01 00:00:00"
+    });
+    // Querying with a search on `changes` triggers `hold_audit_log_query_to_reader`:
+    // a non-admin with ReadAuditLog + ReadProjectMonitor must not match blank resourceType rows.
+    let (_pg2, pool2, _ch2, ch2) = seed_pg_and_ch().await?.ok_or("expected seeded databases")?;
+    ch2.insert_json_each_row_bytes("AuditLogV2", format!("{blank_row}\n").as_bytes())
+        .await?;
+    let resolver2 = self::resolver();
+    let router2 = router_for(ch2, Arc::clone(&resolver2), pool2);
+    let non_admin = session_bearer(
+        &resolver2,
+        vec![grant("ReadAuditLog", &[]), grant("ReadProjectMonitor", &[])],
+        false,
+    )?;
+    let (st, body) = send_json(
+        &router2,
+        Method::POST,
+        &format!("{base}/get-list?limit=50"),
+        &[
+            ("authorization", non_admin.as_str()),
+            ("tenantid", TEST_TENANT_ID),
+        ],
+        Some(json!({
+            "query": { "changes": { "_type": "Search", "value": "secret" } }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let matched = serde_json::from_str::<Value>(&body)?["data"]
+        .as_array()
+        .cloned()
+        .ok_or("expected data array")?;
+    assert!(
+        matched.is_empty(),
+        "non-admin search must not match blank resourceType audit rows: {matched:?}"
+    );
+
     Ok(())
 }

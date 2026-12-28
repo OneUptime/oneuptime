@@ -128,9 +128,24 @@ impl CallerResolver for AuthenticatedCallers {
                     Ok(Some(plan)) => (Some(plan.plan), plan.is_subscription_unpaid),
                     Ok(None) => match self.resolver.get_project(project_id).await {
                         Ok(Some(proj)) => (proj.current_plan, proj.is_subscription_unpaid),
-                        _ => (None, false),
+                        Ok(None) => (None, false),
+                        Err(err) => {
+                            tracing::warn!(
+                                project_id = %project_id,
+                                error = %err,
+                                "failed to read project billing state for multi-tenant analytics query"
+                            );
+                            (None, false)
+                        }
                     },
-                    Err(_) => (None, false),
+                    Err(err) => {
+                        tracing::warn!(
+                            project_id = %project_id,
+                            error = %err,
+                            "failed to read project billing plan for multi-tenant analytics query"
+                        );
+                        (None, false)
+                    }
                 };
                 caller.project_plans.insert(project_id.clone(), resolved);
             }

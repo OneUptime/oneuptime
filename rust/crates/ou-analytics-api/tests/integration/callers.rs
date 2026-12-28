@@ -9,17 +9,22 @@ use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::reads::{
     function_focus, function_list, profile_types, read_rows, stream_rows_as, RowsAsk,
 };
+use ou_analytics_api::scope::{
+    authorize_and_scope_query, check_table_billing_permissions, CallerContext, OperationKind,
+    ScopeError,
+};
 use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, SortOrder};
 use ou_db_pg::{
-    InteractionProps, PermissionScope, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    InteractionProps, PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission, PLAN_UNKNOWN_MESSAGE,
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -1030,5 +1035,61 @@ async fn json_columns_are_answered_as_json() -> TestResult {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn billing_check_fails_closed_when_plan_is_unknown_on_unpaid_locked_tables() -> TestResult {
+    let logs = find_ch_table("LogItemV3").ok_or("LogItemV3 missing")?;
+    assert!(!logs.allow_access_if_subscription_is_unpaid);
+
+    // Unknown plan (None) on a table with allow_access_if_subscription_is_unpaid = false must
+    // fail closed when billing is enabled, even when the table has no non-Free required plan.
+    let err =
+        check_table_billing_permissions(true, false, true, None, false, logs, OperationKind::Read)
+            .err()
+            .ok_or("expected fail-closed NotAuthorized for unknown plan")?;
+    assert!(
+        matches!(err, ScopeError::NotAuthorized(ref msg) if msg == PLAN_UNKNOWN_MESSAGE),
+        "unexpected error: {err:?}"
+    );
+
+    // Multi-tenant read: a project whose plan lookup failed (`(None, false)`) is skipped while
+    // a paid project survives, and an unpaid project is skipped too.
+    let mut caller = CallerContext {
+        is_billing_enabled: true,
+        is_multi_tenant_query: true,
+        user_id: Some("user-1".into()),
+        allowed_project_ids: vec![
+            "proj-paid".into(),
+            "proj-unknown".into(),
+            "proj-unpaid".into(),
+        ],
+        permissions: BTreeSet::from(["ProjectOwner".into()]),
+        ..CallerContext::default()
+    };
+    caller
+        .project_plans
+        .insert("proj-paid".into(), (Some(PlanType::Growth), false));
+    caller
+        .project_plans
+        .insert("proj-unknown".into(), (None, false));
+    caller
+        .project_plans
+        .insert("proj-unpaid".into(), (Some(PlanType::Growth), true));
+    let mut query = Map::new();
+    authorize_and_scope_query(&caller, logs, OperationKind::Read, &mut query, &[])?;
+    assert_eq!(
+        query.get("projectId"),
+        Some(&json!({ "_type": "Includes", "value": ["proj-paid"] }))
+    );
+
+    // If every project is unpaid or unknown-plan, the multi-tenant read is refused.
+    caller.allowed_project_ids = vec!["proj-unknown".into(), "proj-unpaid".into()];
+    let mut query2 = Map::new();
+    let err = authorize_and_scope_query(&caller, logs, OperationKind::Read, &mut query2, &[])
+        .err()
+        .ok_or("expected multi-tenant refusal when all projects fail billing check")?;
+    assert!(matches!(err, ScopeError::NotAuthorized(_)), "{err:?}");
     Ok(())
 }

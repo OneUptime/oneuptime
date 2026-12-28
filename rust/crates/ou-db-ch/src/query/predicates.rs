@@ -53,7 +53,8 @@ impl<'a> StatementGenerator<'a> {
         query: &Map<String, Value>,
         table_alias: Option<&str>,
     ) -> Result<Statement, ClickHouseError> {
-        self.to_where_statement_inner(query, table_alias, 0)
+        let project_scope = query.get("projectId");
+        self.to_where_statement_inner(query, table_alias, 0, project_scope)
     }
 
     /// Compiles a list of query maps joined with `OR` (`AND ((branch_0) OR (branch_1) ...)`),
@@ -66,7 +67,7 @@ impl<'a> StatementGenerator<'a> {
     ) -> Result<Statement, ClickHouseError> {
         let mut stmt = Statement::new();
         let values: Vec<Value> = branches.iter().cloned().map(Value::Object).collect();
-        self.append_or_groups(&mut stmt, &Value::Array(values), table_alias, 0)?;
+        self.append_or_groups(&mut stmt, &Value::Array(values), table_alias, 0, None)?;
         Ok(stmt)
     }
 
@@ -75,7 +76,9 @@ impl<'a> StatementGenerator<'a> {
         query: &Map<String, Value>,
         table_alias: Option<&str>,
         depth: usize,
+        inherited_project: Option<&Value>,
     ) -> Result<Statement, ClickHouseError> {
+        let project_scope = query.get("projectId").or(inherited_project);
         let mut stmt = Statement::new();
         for (key, value) in query {
             // A null filter is no filter. Node binds null as `\N`, which
@@ -99,7 +102,7 @@ impl<'a> StatementGenerator<'a> {
             // 2. Synthetic scope & OR group keys
             match key.as_str() {
                 QUERY_OR_GROUPS_KEY => {
-                    self.append_or_groups(&mut stmt, value, table_alias, depth)?;
+                    self.append_or_groups(&mut stmt, value, table_alias, depth, project_scope)?;
                     continue;
                 }
                 "entityScope" => {
@@ -130,7 +133,7 @@ impl<'a> StatementGenerator<'a> {
                 return Err(ClickHouseError::BadQuery(format!("Unknown column: {key}")));
             };
 
-            self.append_column_predicate(&mut stmt, col, value, table_alias)?;
+            self.append_column_predicate(&mut stmt, col, value, table_alias, project_scope)?;
         }
         Ok(stmt)
     }
@@ -141,6 +144,7 @@ impl<'a> StatementGenerator<'a> {
         value: &Value,
         table_alias: Option<&str>,
         depth: usize,
+        project_scope: Option<&Value>,
     ) -> Result<(), ClickHouseError> {
         if depth >= MAX_OR_GROUP_DEPTH {
             return Err(ClickHouseError::BadQuery(
@@ -167,7 +171,7 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql(" OR ");
             }
             let mut branch_stmt =
-                self.to_where_statement_inner(branch_map, table_alias, depth + 1)?;
+                self.to_where_statement_inner(branch_map, table_alias, depth + 1, project_scope)?;
             if let Some(stripped) = branch_stmt.sql.strip_prefix(" AND ") {
                 branch_stmt.sql = stripped.to_string();
             }
@@ -189,6 +193,7 @@ impl<'a> StatementGenerator<'a> {
         col: &ChColumnDescriptor,
         value: &Value,
         table_alias: Option<&str>,
+        project_scope: Option<&Value>,
     ) -> Result<(), ClickHouseError> {
         // Array of query operators AND-ed onto one column
         if let Some(arr) = value.as_array() {
@@ -199,7 +204,9 @@ impl<'a> StatementGenerator<'a> {
                     // of its own (`toWhereStatement({ [key]: operator })`).
                     match multi_search(op) {
                         Some(search) => self.append_multi_search(stmt, search, table_alias)?,
-                        None => self.append_column_predicate(stmt, col, op, table_alias)?,
+                        None => {
+                            self.append_column_predicate(stmt, col, op, table_alias, project_scope)?
+                        }
                     }
                 }
                 return Ok(());
@@ -220,7 +227,13 @@ impl<'a> StatementGenerator<'a> {
                 )));
             }
             if let Some(map_obj) = value.as_object() {
-                return self.append_map_column_filter(stmt, col, map_obj, table_alias);
+                return self.append_map_column_filter(
+                    stmt,
+                    col,
+                    map_obj,
+                    table_alias,
+                    project_scope,
+                );
             }
             return Err(ClickHouseError::BadQuery(format!(
                 "Map column {} requires an object filter",
@@ -296,7 +309,14 @@ impl<'a> StatementGenerator<'a> {
 
         // Tagged QueryOperator dispatch
         if let (Some(kind), Some(obj)) = (query_operator_kind(value), value.as_object()) {
-            return self.append_operator_on_column(stmt, col, kind, obj, table_alias);
+            return self.append_operator_on_column(
+                stmt,
+                col,
+                kind,
+                obj,
+                table_alias,
+                project_scope,
+            );
         }
 
         // Bare scalar / ObjectID / DateTime equality
@@ -311,6 +331,7 @@ impl<'a> StatementGenerator<'a> {
         kind: QueryOperatorKind,
         obj: &Map<String, Value>,
         table_alias: Option<&str>,
+        project_scope: Option<&Value>,
     ) -> Result<(), ClickHouseError> {
         use QueryOperatorKind as K;
         let op_type = obj.get("_type").and_then(Value::as_str).unwrap_or_default();
@@ -323,6 +344,7 @@ impl<'a> StatementGenerator<'a> {
                 "A watchlist is matched only in a search of security events.".to_string(),
             )),
             K::BoundWatchlist => {
+                validate_bound_watchlist(self.table.table_name, project_scope, obj)?;
                 let mut expr = Statement::new();
                 expr.push_column_ref(col.key, table_alias);
                 stmt.push_sql(" AND ");
@@ -841,28 +863,81 @@ impl<'a> StatementGenerator<'a> {
         col: &ChColumnDescriptor,
         map_obj: &Map<String, Value>,
         table_alias: Option<&str>,
+        project_scope: Option<&Value>,
     ) -> Result<(), ClickHouseError> {
         for (map_key, map_entry) in map_obj {
             if map_entry.is_null() {
                 continue;
             }
             let key = MapKey::of_column(self.table, col, map_key, table_alias);
-            append_single_map_entry(stmt, &key, map_entry)?;
+            append_single_map_entry(stmt, self.table.table_name, &key, map_entry, project_scope)?;
         }
         Ok(())
     }
 }
 
+/// Ensures `__BoundWatchlist` is only compiled on `SecurityEventItemV1` and any
+/// `threatIntelFeed.projectId` belongs to the query's scoped project(s).
+fn validate_bound_watchlist(
+    table_name: &str,
+    project_scope: Option<&Value>,
+    bound: &Map<String, Value>,
+) -> Result<(), ClickHouseError> {
+    if table_name != "SecurityEventItemV1" {
+        return Err(ClickHouseError::BadQuery(
+            "A watchlist is matched only in a search of security events.".to_string(),
+        ));
+    }
+    let Some(feed_project) = bound
+        .get("threatIntelFeed")
+        .and_then(Value::as_object)
+        .and_then(|feed| feed.get("projectId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let matches_scope = match project_scope {
+        Some(Value::String(project_id)) => project_id.trim().eq_ignore_ascii_case(feed_project),
+        Some(Value::Object(obj)) => {
+            if let Some(val) = obj.get("value").and_then(Value::as_str) {
+                val.trim().eq_ignore_ascii_case(feed_project)
+            } else if obj.get("_type").and_then(Value::as_str) == Some("Includes") {
+                obj.get("value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items.iter().any(|item| {
+                            item.as_str()
+                                .is_some_and(|id| id.trim().eq_ignore_ascii_case(feed_project))
+                        })
+                    })
+            } else {
+                false
+            }
+        }
+        _ => false,
+    };
+    if !matches_scope {
+        return Err(ClickHouseError::BadQuery(
+            "A watchlist feed must belong to the queried project.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn append_single_map_entry(
     stmt: &mut Statement,
+    table_name: &str,
     key: &MapKey<'_>,
     map_entry: &Value,
+    project_scope: Option<&Value>,
 ) -> Result<(), ClickHouseError> {
     // Array of operators AND-ed onto one attribute key
     if let Some(arr) = map_entry.as_array() {
         if !arr.is_empty() && arr.iter().all(is_query_operator) {
             for op in arr {
-                append_single_map_entry(stmt, key, op)?;
+                append_single_map_entry(stmt, table_name, key, op, project_scope)?;
             }
             return Ok(());
         }
@@ -871,7 +946,14 @@ fn append_single_map_entry(
     if let Some(obj) = map_entry.as_object() {
         if let Some(op_type) = obj.get("_type").and_then(Value::as_str) {
             if is_query_operator(map_entry) {
-                return append_map_operator_entry(stmt, key, op_type, obj);
+                return append_map_operator_entry(
+                    stmt,
+                    table_name,
+                    key,
+                    op_type,
+                    obj,
+                    project_scope,
+                );
             }
         }
     }
@@ -896,9 +978,11 @@ fn append_map_is(stmt: &mut Statement, key: &MapKey<'_>, value: String) {
 
 fn append_map_operator_entry(
     stmt: &mut Statement,
+    table_name: &str,
     key: &MapKey<'_>,
     op_type: &str,
     obj: &Map<String, Value>,
+    project_scope: Option<&Value>,
 ) -> Result<(), ClickHouseError> {
     let raw_val = obj.get("value").unwrap_or(&Value::Null);
     match op_type {
@@ -906,6 +990,7 @@ fn append_map_operator_entry(
             "A watchlist is matched only in a search of security events.".to_string(),
         )),
         BOUND_WATCHLIST_OP_TYPE => {
+            validate_bound_watchlist(table_name, project_scope, obj)?;
             let negated = obj.get("negated").and_then(Value::as_bool).unwrap_or(false);
             if !negated {
                 key.push_is_listed(stmt);
