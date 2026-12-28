@@ -598,27 +598,49 @@ async fn a_team_is_given_only_what_its_giver_holds(world: &World) -> TestResult 
 
 async fn someone_joins_a_team_only_through_who_could_grant_its_rows(world: &World) -> TestResult {
     let owners = team(world, "Owners", false, &[allow("ProjectOwner")]).await?;
+    let members = team(world, "Members", false, &[allow("ProjectMember")]).await?;
+    let billing = team(world, "Billing", true, &[allow("BillingAdmin")]).await?;
     let responders = team(world, "Responders", true, &[allow("ProjectAdmin")]).await?;
     let admin = person(world, &[allow("ProjectAdmin")]).await?;
+    let blocked_admin = person(
+        world,
+        &[allow("ProjectAdmin"), block("ReadProjectIncident")],
+    )
+    .await?;
     let (_, newcomer) = person_with_id(world, &[]).await?;
-    let invite = |token: &str, team: &str| {
-        let (token, team, newcomer) = (token.to_string(), team.to_string(), newcomer.clone());
+    let (_, second_newcomer) = person_with_id(world, &[]).await?;
+    let invite = |token: &str, team: &str, user: &str| {
+        let (token, team, user) = (token.to_string(), team.to_string(), user.to_string());
         async move {
             create(
                 world,
                 &token,
                 "team-member",
-                json!({"teamId": team, "userId": newcomer}),
+                json!({"teamId": team, "userId": user}),
             )
             .await
         }
     };
-    // A Project Admin may not bring anyone into the Owners team: it hands on Project Owner.
-    let refused = invite(&admin, &owners).await?;
+    // A Project Admin may not bring anyone into Owners or Billing: neither is covered by Project Admin.
+    let refused = invite(&admin, &owners, &newcomer).await?;
     assert_refused(
         &refused,
         StatusCode::UNPROCESSABLE_ENTITY,
         &grant_refused("Project Owner"),
+    );
+    let refused_billing = invite(&admin, &billing, &newcomer).await?;
+    assert_refused(
+        &refused_billing,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &grant_refused("Billing Admin"),
+    );
+    // Any block row holds a Project Admin back to exact-permission delegation, so they cannot
+    // invite to Members.
+    let refused_blocked = invite(&blocked_admin, &members, &second_newcomer).await?;
+    assert_refused(
+        &refused_blocked,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &grant_refused("Project Member"),
     );
     let in_owners: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "TeamMember" WHERE "teamId" = $1::uuid AND "userId" = $2::uuid"#,
@@ -628,11 +650,19 @@ async fn someone_joins_a_team_only_through_who_could_grant_its_rows(world: &Worl
     .fetch_one(&world.pool)
     .await?;
     assert_eq!(in_owners, 0);
-    // Into a team of what they hold, they may; a Project Owner into any.
-    let joined = invite(&admin, &responders).await?;
+    // An unblocked Project Admin can invite to Members (Project Member is covered by Project Admin)
+    // as well as Responders; a Project Owner can invite into any team.
+    let joined_members = invite(&admin, &members, &newcomer).await?;
+    assert_eq!(
+        joined_members.status,
+        StatusCode::OK,
+        "{}",
+        joined_members.body
+    );
+    let joined = invite(&admin, &responders, &newcomer).await?;
     assert_eq!(joined.status, StatusCode::OK, "{}", joined.body);
     let owner = person(world, &[allow("ProjectOwner")]).await?;
-    let joined = invite(&owner, &owners).await?;
+    let joined = invite(&owner, &owners, &newcomer).await?;
     assert_eq!(joined.status, StatusCode::OK, "{}", joined.body);
     Ok(())
 }
@@ -642,21 +672,60 @@ async fn taking_someone_out_of_a_team_lifts_its_blocks_only_for_who_could_grant_
 ) -> TestResult {
     let readers = team(world, "Readers", true, &[allow("ReadProjectIncident")]).await?;
     let quiet = team(world, "Quiet", true, &[block("ReadProjectIncident")]).await?;
+    let no_delete = team(world, "NoDelete", true, &[block("DeleteProject")]).await?;
     let (_, member) = person_with_id(world, &[]).await?;
     join(world, &member, &readers).await?;
     let blocked = join(world, &member, &quiet).await?;
+    let blocked_delete = join(world, &member, &no_delete).await?;
+    let blocked_admin = person(
+        world,
+        &[allow("ProjectAdmin"), block("ReadProjectIncident")],
+    )
+    .await?;
     let admin = person(world, &[allow("ProjectAdmin")]).await?;
-    let (name, value) = signed_in(&admin);
     let removal = format!("/api/team-member/{blocked}");
+    // A blocked Project Admin cannot lift a block on ReadProjectIncident.
+    let (name, value) = signed_in(&blocked_admin);
     let refused = ask(world, Method::DELETE, &removal, (name, &value), json!({})).await?;
     assert_refused(
         &refused,
         StatusCode::UNPROCESSABLE_ENTITY,
         "You cannot remove this member from the Quiet team: it blocks Read Incident for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
     );
+    // An unblocked Project Admin covers ReadProjectIncident, so they can lift Quiet's block,
+    // but still cannot lift a block on DeleteProject (not covered by Project Admin).
+    let (name, value) = signed_in(&admin);
+    let removed_quiet = ask(world, Method::DELETE, &removal, (name, &value), json!({})).await?;
+    assert_eq!(
+        removed_quiet.status,
+        StatusCode::OK,
+        "{}",
+        removed_quiet.body
+    );
+    let delete_removal = format!("/api/team-member/{blocked_delete}");
+    let refused_delete = ask(
+        world,
+        Method::DELETE,
+        &delete_removal,
+        (name, &value),
+        json!({}),
+    )
+    .await?;
+    assert_refused(
+        &refused_delete,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You cannot remove this member from the NoDelete team: it blocks Delete Project for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+    );
     let owner = person(world, &[allow("ProjectOwner")]).await?;
     let (name, value) = signed_in(&owner);
-    let removed = ask(world, Method::DELETE, &removal, (name, &value), json!({})).await?;
+    let removed = ask(
+        world,
+        Method::DELETE,
+        &delete_removal,
+        (name, &value),
+        json!({}),
+    )
+    .await?;
     assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
     Ok(())
 }
