@@ -94,8 +94,11 @@ impl LlmType {
 
     /// Default model name used when a provider row omits one: Node's
     /// `defaultModels`, `AZURE_OPENAI_DEFAULT_DEPLOYMENT`,
-    /// `ANTHROPIC_DEFAULT_MODEL` and Ollama's `llama3.1`. (Node asks an
-    /// OpenAI-compatible server which model it serves; that is not ported.)
+    /// `ANTHROPIC_DEFAULT_MODEL` and Ollama's `llama3.1`.
+    ///
+    /// For `OpenAICompatible`, [`client::fetch_openai_compatible_served_model`] asks the server
+    /// (`GET /v1/models`) first when [`Self::asks_server_for_model`] applies; `"default"` is only
+    /// the fallback name when no model-list request is made.
     pub const fn default_model(self) -> &'static str {
         match self {
             Self::OpenAI => "gpt-5.1",

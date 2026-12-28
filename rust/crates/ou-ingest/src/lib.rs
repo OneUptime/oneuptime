@@ -1,13 +1,12 @@
 //! OneUptime Native Telemetry & Monitoring Ingest Protocols (`ou-ingest`):
-//! - **Phase 3.3 (#13717)**: Secondary Telemetry Protocols (`secondary`), Compatible
-//!   Observability Protocols (`compatible`), pure-Rust MQTT v3.1.1 broker (TCP + WS),
-//!   posted Syslog lines (RFC 3164/5424), Cloud Streams (AWS Firehose, GCP Pub/Sub,
-//!   Vercel Log Drain), Pyroscope, and Specialized Feeds.
-//! - **Phase 3.4 (#13718)**: Session Replay Ingest & `ou-blob` Large Chunk Offload
-//!   (`session_replay`), Source Map Upload & Pure-Rust VLQ JS Stack-Trace Symbolication
-//!   (`source_maps`).
-//! - **Phase 3.5 (#13719)**: `ProbeAuthorization` & All 19 `ProbeIngest/*` Route Groups
-//!   (`probe_ingest`), `ServerMonitorIngest` & `IncomingRequestIngest` (`monitor_ingest`).
+//! - Secondary Telemetry Protocols (`secondary`), Compatible Observability Protocols
+//!   (`compatible`), pure-Rust MQTT v3.1.1 broker (TCP + WS), posted Syslog lines
+//!   (RFC 3164/5424), Cloud Streams (AWS Firehose, GCP Pub/Sub, Vercel Log Drain),
+//!   Pyroscope, and Specialized Feeds.
+//! - Session Replay Ingest & `ou-blob` Large Chunk Offload (`session_replay`), Source Map
+//!   Upload & Pure-Rust VLQ JS Stack-Trace Symbolication (`source_maps`).
+//! - `ProbeAuthorization` & All 19 `ProbeIngest/*` Route Groups (`probe_ingest`),
+//!   `ServerMonitorIngest` & `IncomingRequestIngest` (`monitor_ingest`).
 
 // The future of a delivery holds everything that follows a new resource, deeper than rustc looks
 // unasked.

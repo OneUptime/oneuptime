@@ -628,8 +628,7 @@ async fn read_stored_connection(
 /// `POST /llm-observability-connection/test`: after the caller is checked, a small real read of
 /// the connection's provider with the settings the form sent, or a saved connection's merged over
 /// them ([`test_connection`]), answered as the `LlmConnectionTestResult` the Connect page reads.
-/// A provider whose connector is not ported is refused (`400`), naming it. Nothing is imported or
-/// stored.
+/// An unsupported provider kind is refused (`400`), naming it. Nothing is imported or stored.
 pub(crate) async fn llm_observability_connection_test(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,

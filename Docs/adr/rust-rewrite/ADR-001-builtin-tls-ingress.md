@@ -1,8 +1,19 @@
 # ADR-001: Built-In TLS/Ingress (`rustls` + `instant-acme` SNI) vs. Separate Nginx Container
 
-- **Status:** Accepted
-- **Date:** 2026-12-11
-- **Tracking:** `#13708` (Parent: `#13707`, Master Epic: `#13706`)
+- **Status:** Superseded (kept `packages/Nginx` with the Rust `oneuptime-ingress` certificate sidecar; `oneuptime` serves plain HTTP behind ingress)
+- **Date:** 2026-12-11 (amended 2026-12-28)
+- **Tracking:** `#13708` (Parent: `#13707`, Master Epic: `#13706`), `#21828`
+
+## Implementation Update (What Actually Shipped)
+
+Built-in TLS termination inside `oneuptime` and the `BUILTIN_TLS_ENABLED` setting were **not** implemented, and `packages/Nginx` was **not** retired. Instead:
+
+1. `oneuptime` serves plain HTTP (`axum`) behind `packages/Nginx` (Docker Compose) or Kubernetes Ingress / cloud load balancers, honoring trusted proxy hops and forwarded headers.
+2. ACME certificate ordering and renewal (`ou-app` / `ou-domain-core`) runs inside `oneuptime`, storing certificates in PostgreSQL and serving them to the ingress over `/api/ingress/certificates`.
+3. A dedicated Rust sidecar (`rust/bins/oneuptime-ingress`, `rust/crates/ou-ingress`) runs inside the `packages/Nginx` image (`packages/Nginx/Dockerfile.tpl`), replacing the legacy Node certificate helper, writing primary and custom-domain certificates to disk and reloading Nginx.
+4. `compose.quickstart.yml` ships `app`, `ingress`, `postgres`, `clickhouse`, `valkey`, `probe-1`, `global-runner`, `browser-runner`, and `clamav` (plus one-shot `init-secrets`).
+
+The original proposal below is kept for historical context.
 
 ## Context
 

@@ -1,6 +1,6 @@
-//! Phase 5 Wave 3 (`#13741` — Incidents, Alerts, Episodes, SLA, Grouping, Postmortems)
-//! and Wave 4 (`#13742` — On-Call Duty Policies, Schedules, DST Rotations, Restrictions,
-//! Skip/Cover Overrides, Escalation Chain Execution, Mobile App On-Call Contract).
+//! Incident, Alert, Episode, SLA, Grouping, Postmortem, and On-Call Duty Policy domain logic
+//! and Axum HTTP routers (`ou-domain-incidents`): Schedules, DST Rotations, Restrictions,
+//! Skip/Cover Overrides, Escalation Chain Execution, and Mobile App On-Call Contract.
 
 // The future of a hook holds everything that follows a new record, deeper than rustc looks unasked.
 #![recursion_limit = "256"]

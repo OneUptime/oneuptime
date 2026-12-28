@@ -18,11 +18,10 @@
 //!   its own.
 //! - `recovery`: when a monitor that is off its default status comes back to it.
 //!
-//! What synchronous evaluation cannot judge on a single check alone (filters
-//! evaluated over time, counted over checks or compared with the previous check,
-//! a criteria held until its own recovery condition is met, or a JavaScript
-//! expression filter requiring async sandbox evaluation) answers [`NotJudged`],
-//! so nothing changes on a guess.
+//! When a monitor's configuration cannot be evaluated (for example, no series
+//! listed, a condition missing its type, no usable query, or a monitor type
+//! that is not checked), evaluation answers [`NotJudged`] so nothing changes
+//! on a guess.
 
 pub(crate) mod recovery;
 pub mod types;
@@ -126,7 +125,7 @@ pub mod filter_type {
     pub const NOT_RECEIVED_IN_MINUTES: &str = "Not Recieved In Minutes";
 }
 
-/// A criteria this port cannot judge the way Node does; the reason names it.
+/// A monitor criteria that cannot be judged as configured; the reason names why.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct NotJudged(pub String);

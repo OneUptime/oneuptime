@@ -167,7 +167,7 @@ pub enum EvaluationError {
     /// Node refuses the check with this bad-data message; retrying will not help.
     #[error("{0}")]
     Refused(&'static str),
-    /// Node judges the check with something not ported yet; nothing changed.
+    /// The monitor is set up in a way that cannot be judged; trying again changes nothing.
     #[error("{0}")]
     NotJudged(#[from] NotJudged),
     #[error("The monitor's tables could not be read: {0}")]

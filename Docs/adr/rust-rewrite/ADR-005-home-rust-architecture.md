@@ -1,8 +1,17 @@
 # ADR-005: Marketing Site & Blog (`packages/Home` → `ou-home` / `oneuptime-home`) Architecture
 
-- **Status:** Accepted
-- **Date:** 2026-12-11
-- **Tracking:** `#13708`, `#13770` (Parent: `#13707`, Master Epic: `#13706`)
+- **Status:** Implemented (`ou-home` / `oneuptime-home` directly owns `rust/crates/ou-home/templates/**/*.html.j2` and its embedded JSON catalogs; the one-time EJS/data conversion scripts are retired)
+- **Date:** 2026-12-11 (updated 2026-12-28)
+- **Tracking:** `#13708`, `#13770` (Parent: `#13707`, Master Epic: `#13706`), `#21828`
+
+## Implementation Update
+
+The migration to `ou-home` and `oneuptime-home` (`packages/Home/Dockerfile`) is complete:
+
+- `rust/crates/ou-home/templates/**/*.html.j2` is now the single source of truth for the website templates, edited directly rather than regenerated from EJS.
+- The one-time extraction/conversion scripts (`ExtractHomeData.ts`, which has been removed, and `ConvertEjsToMinijinja.js`, which would overwrite post-migration template fixes if re-run) are retired.
+
+The original decision record follows below.
 
 ## Context
 

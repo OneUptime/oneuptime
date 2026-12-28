@@ -1,4 +1,4 @@
-//! OneUptime Model Context Protocol (MCP) Server (`ou-mcp`, Phase 6.6 / `#13751`):
+//! OneUptime Model Context Protocol (MCP) Server (`ou-mcp`):
 //! - `oauth`: Complete OAuth 2.1 authorization server (RFC 9728 / RFC 8414 discovery metadata,
 //!   mandatory PKCE `S256`, Dynamic Client Registration with fail-closed rate limit, SSRF-guarded
 //!   Client ID Metadata Documents with LRU cache, single-use auth codes, rotating refresh tokens

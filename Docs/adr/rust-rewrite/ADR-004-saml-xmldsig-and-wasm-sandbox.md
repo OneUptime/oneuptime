@@ -1,8 +1,18 @@
 # ADR-004: SAML 2.0 XML-DSig Verification & QuickJS-in-WASM Customer Script Sandbox
 
-- **Status:** Accepted
-- **Date:** 2026-12-11
-- **Tracking:** `#13708` (Parent: `#13707`, Master Epic: `#13706`)
+- **Status:** Amended (QuickJS-in-WASM implemented as decided; SAML 2.0 XML-DSig implemented in pure Rust inside `ou-auth`, without `xmlsec1`/`libxml2` FFI)
+- **Date:** 2026-12-11 (amended 2026-12-28)
+- **Tracking:** `#13708` (Parent: `#13707`, Master Epic: `#13706`), `#21828`
+
+## Implementation Update: SAML 2.0 XML-DSig Verification
+
+The `xmlsec1` / `libxml2` FFI crate (`ou-auth-saml`), `SamlVerifier` trait, and `pure-rust-saml` feature flag described in the original decision below were **not** built. Instead, SAML 2.0 XML-DSig verification is implemented directly in pure Rust inside **`rust/crates/ou-auth`** (`src/xml_dsig.rs` and `src/saml.rs`) with `#![forbid(unsafe_code)]`:
+
+- **Why:** Eliminates C `libxml2` / `libxmlsec1` memory-safety vulnerabilities and native shared-library packaging from the distroless `oneuptime` server image and Iron Bank hardening pipeline while keeping full control over strict XML parsing (refusing DTDs, entity expansion, and XXE by construction), Exclusive C14N canonicalization, RSA-SHA256 / RSA-SHA1 / ECDSA signature verification (via audited RustCrypto / OpenSSL primitives), and strict XSW checks (single signed `Response` or `Assertion`, rejecting duplicate/unsigned wrappers, enforcing `InResponseTo`, `NotBefore`, `NotOnOrAfter`, `Audience`, and `Destination`).
+- **Verification corpus:** Guarded by unit and integration test suites in `rust/crates/ou-auth/src/xml_dsig.rs`, `src/saml.rs`, `tests/integration/f4_saml_response.rs`, `tests/integration/f4_saml_slo.rs`, `tests/integration/r2_sso_saml_sign_out.rs`, and `tests/integration/r2_sso_slo_request_id.rs` covering XSW variants, XXE/DTD rejection, signed assertions vs. signed responses, SLO signed redirects, certificate rotation, and IdP interoperability cases.
+- **QuickJS-in-WASM (`ou-sandbox` + `ou-js-engine`):** Implemented as written below.
+
+The original decision record follows below for historical context.
 
 ## Context
 

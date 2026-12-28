@@ -18,10 +18,9 @@
 //! policy's later levels: each is ended in Error, saying why, as Node always ended them. A run
 //! that moved on since it was read is left as it is.
 //!
-//! The runs are read in id order, 500 at a time, while the job's deadline lasts.
-//!
-//! Not ported: the run's live Slack and Microsoft Teams message is not brought up to date as a
-//! run is handed over (`OnCallPolicyRunMessage.refresh`); its next refresh shows it.
+//! The runs are read in id order, 500 at a time, while the job's deadline lasts. When a run is
+//! handed over or ended, its live Slack and Microsoft Teams message is refreshed in the background
+//! via [`refresh_in_background`].
 
 use crate::policy_runs::in_flight::{
     pages_again_in_flight, remember_started_feed, PageAgainClaim, StartedFeedKind,

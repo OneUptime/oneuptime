@@ -1,6 +1,6 @@
-//! Phase 5 Wave 1 (`#13739` — Projects, Teams, Users, Files, Settings) and
-//! Wave 2 (`#13740` — Monitors, Probes, PacketCapture, Network Devices/Sites/Traffic,
-//! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
+//! Core domain logic and Axum HTTP routers (`ou-domain-core`): Projects, Teams, Users,
+//! Files, Settings, Monitors, Probes, PacketCapture, Network Devices/Sites/Traffic,
+//! and Infrastructure & Cloud Inventory.
 
 pub mod account_emails;
 pub mod app_platforms;

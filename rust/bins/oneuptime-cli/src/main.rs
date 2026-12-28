@@ -1,4 +1,4 @@
-//! Native Rust `oneuptime-cli` binary (Phase 2.7 `#13728`, replacing `packages/CLI`).
+//! `oneuptime-cli` binary entrypoint (`ou-cli`).
 
 use ou_cli::{run_cli, CliOutput, CliRuntime};
 use std::io::{IsTerminal, Read, Write};

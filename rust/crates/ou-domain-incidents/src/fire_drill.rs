@@ -1,12 +1,11 @@
-//! What an on-call fire drill rehearses (`Types/OnCallDutyPolicy/OnCallFireDrill.ts`,
+//! What an on-call fire drill rehearses (Node 18.7.6 `Types/OnCallDutyPolicy/OnCallFireDrill.ts`,
 //! `OnCallFireDrillService.ts`, #7012): the failures of a monitor a drill can rehearse, keyed
 //! as a drill asks for them; the failure a preview or a start picks; which of its policies
 //! the caller may test; and the words a drill is refused with.
 //!
-//! Node reads a monitor's failures from "When this goes down" (`WhoIsToldService
-//! .getForMonitor`): its criteria, what each opens, and the policies each pages, worked out as
-//! the caller may read them. That service is not ported, so the routes cannot read the
-//! failures yet; what a drill does with them is here, for them to call once it is.
+//! The on-call API routes (`oncall_api`) compute each monitor's failures (criteria, opened
+//! records, and paged policies) as the caller may read them, and call these helpers to preview
+//! and trigger a drill.
 
 use crate::escalation::TestedKind;
 use crate::incidents_api::is_uuid_text;
@@ -360,8 +359,8 @@ pub fn fire_drill_severity_id(event: &WhoIsToldEvent) -> Result<String, DomainEr
         .ok_or_else(|| DomainError::BadData(ON_CALL_FIRE_DRILL_FAILURE_CHANGED_MESSAGE.to_string()))
 }
 
-/// One policy a drill pages (`OnCallFireDrillPolicy`), without who its first level pages
-/// (`preview`, which `OnCallTestPageService.getPreview` reads and is not ported).
+/// One policy a drill pages (`OnCallFireDrillPolicy`); the preview route fills in who its first
+/// level pages separately.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnCallFireDrillPolicy {

@@ -1182,7 +1182,7 @@ impl BrandingSource for EnterpriseBranding {
 async fn run_standby_server_alerts(dictionary: &JobDictionary) -> Result<(), String> {
     let Some(handler) = dictionary.get_handler(SERVER_ALERTS_TELL_MASTER_ADMINS) else {
         return Err(format!(
-            "{SERVER_ALERTS_TELL_MASTER_ADMINS} is not ported to Rust yet"
+            "{SERVER_ALERTS_TELL_MASTER_ADMINS} handler is not registered"
         ));
     };
     let ctx = WorkerJobContext::new(
@@ -1355,9 +1355,13 @@ mod tests {
         assert!(err_msg.contains("the background jobs cannot start"));
 
         let dict = JobDictionary::new();
-        // Missing handler returns Err
+        // Missing handler returns Err naming the unregistered handler.
         let missing = run_standby_server_alerts(&dict).await;
-        assert!(missing.is_err());
+        let missing_err = missing
+            .err()
+            .ok_or("expected missing handler to return Err")?;
+        assert!(missing_err.contains("handler is not registered"));
+        assert!(!missing_err.contains("not ported"));
 
         let ran = Arc::new(AtomicUsize::new(0));
         dict.register_handler(
