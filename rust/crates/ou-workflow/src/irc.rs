@@ -20,6 +20,7 @@ use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::egress_target::allowed_server_addresses;
 use crate::irc_session::{deliver, Pace};
 use crate::irc_text::has_visible_text;
+use crate::js;
 use crate::types::WorkflowError;
 
 /// Default IRC nickname matching Node's `IRC_DEFAULT_NICKNAME`.
@@ -205,11 +206,7 @@ pub fn parse_irc_settings(args: &Map<String, Value>) -> Result<IrcSettings, Work
         return Err(WorkflowError::BadData(problem));
     }
 
-    let text = args
-        .get("text")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let text = value_to_text(args.get("text"));
     if text.trim().is_empty() {
         return Err(WorkflowError::BadData(
             "Message Text is required for Send Message to IRC.".to_string(),
@@ -230,32 +227,7 @@ pub fn parse_irc_settings(args: &Map<String, Value>) -> Result<IrcSettings, Work
     } else {
         IRC_DEFAULT_PLAIN_TEXT_PORT
     };
-    let port = match args.get("port") {
-        None | Some(Value::Null) => default_port,
-        Some(Value::String(s)) if s.trim().is_empty() => default_port,
-        Some(Value::Number(n)) => {
-            let p = n.as_u64().ok_or_else(|| {
-                WorkflowError::BadData("Port must be a number between 1 and 65535.".to_string())
-            })?;
-            u16::try_from(p).ok().filter(|&v| v > 0).ok_or_else(|| {
-                WorkflowError::BadData("Port must be between 1 and 65535.".to_string())
-            })?
-        }
-        Some(Value::String(s)) => {
-            s.trim()
-                .parse::<u16>()
-                .ok()
-                .filter(|&v| v > 0)
-                .ok_or_else(|| {
-                    WorkflowError::BadData("Port must be between 1 and 65535.".to_string())
-                })?
-        }
-        _ => {
-            return Err(WorkflowError::BadData(
-                "Port must be a number between 1 and 65535.".to_string(),
-            ));
-        }
-    };
+    let port = parse_port(args.get("port"), default_port)?;
 
     let raw_nick = read_string_arg(args, "nickname");
     let nickname = if raw_nick.is_empty() {
@@ -417,24 +389,60 @@ fn has_cr_lf_nul(s: &str) -> bool {
     s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
 }
 
-fn read_string_arg(args: &Map<String, Value>, key: &str) -> String {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string()
+/// Converts any resolved JSON setting value to text, matching Node's `SendMessageToChannel.getText`
+/// (#21715): strings as-is, numbers and booleans via JavaScript string conversion, objects/arrays
+/// as JSON, and missing/null as empty.
+fn value_to_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .map(js::number_to_string)
+            .unwrap_or_else(|| n.to_string()),
+        Some(other) => serde_json::to_string(other).unwrap_or_default(),
+    }
 }
 
+/// Parses `port` as Node's `SendMessageToChannel.getPort` (`Number(text)` checked with
+/// `Number.isInteger` in `1..=65535`), accepting forms such as `"6667.0"` and `"6.667e3"` (#21715).
+fn parse_port(value: Option<&Value>, default_port: u16) -> Result<u16, WorkflowError> {
+    let text = value_to_text(value);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(default_port);
+    }
+    let parsed = trimmed
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && n.fract() == 0.0 && *n >= 1.0 && *n <= f64::from(u16::MAX));
+    match parsed {
+        Some(port) => Ok(port as u16),
+        None => Err(WorkflowError::BadData(
+            "Port must be a number between 1 and 65535.".to_string(),
+        )),
+    }
+}
+
+fn read_string_arg(args: &Map<String, Value>, key: &str) -> String {
+    value_to_text(args.get(key)).trim().to_string()
+}
+
+/// Reads an optional secret (server password, channel key, SASL credential) as Node's
+/// `SendMessageToChannel.getSecret` does (#21715): coerces non-string scalars to text and strips
+/// trailing `\r`/`\n` line breaks while keeping spaces intact.
 fn read_optional_secret(args: &Map<String, Value>, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
+    let secret = value_to_text(args.get(key));
+    let trimmed = secret.trim_end_matches(['\r', '\n']);
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 fn read_bool_arg(args: &Map<String, Value>, key: &str) -> Option<bool> {
     match args.get(key) {
         Some(Value::Bool(b)) => Some(*b),
+        Some(Value::Number(n)) if n.as_f64() == Some(1.0) => Some(true),
+        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => Some(false),
         Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
             "true" | "1" | "yes" => Some(true),
             "false" | "0" | "no" => Some(false),
@@ -829,6 +837,175 @@ mod tests {
             json!(format!("The server at 127.0.0.1:{port} did not answer like an IRC server. Check IRC Server, Port and Disable TLS."))
         );
         server_task.await?;
+        Ok(())
+    }
+
+    /// Regression test for #21715: numeric/boolean/object settings coerce to text like Node's
+    /// `getText`, secrets strip trailing CR/LF while preserving trailing spaces, and scientific or
+    /// decimal-integer ports are accepted.
+    #[test]
+    fn irc_settings_coerce_non_string_values_strip_secret_line_breaks_and_parse_js_ports(
+    ) -> Result<(), WorkflowError> {
+        let base = |patch: Value| -> Map<String, Value> {
+            let mut map = json!({
+                "server": "irc.example.org",
+                "channel": "#ops",
+                "text": "ok",
+                "disable-tls": true,
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+            if let Some(extra) = patch.as_object() {
+                map.extend(extra.clone());
+            }
+            map
+        };
+
+        // Message text from number, boolean, object, array.
+        for (raw, expected) in [
+            (json!(5), "5"),
+            (json!(true), "true"),
+            (json!(false), "false"),
+            (json!({"count": 2}), "{\"count\":2}"),
+            (json!([1, "a"]), "[1,\"a\"]"),
+        ] {
+            let parsed = parse_irc_settings(&base(json!({ "text": raw })))?;
+            assert_eq!(parsed.text, expected, "text={raw}");
+        }
+
+        // Secrets strip trailing CR/LF, preserve trailing spaces, and accept numbers.
+        let with_secrets = parse_irc_settings(&base(json!({
+            "server-password": "pw\r\n",
+            "channel-key": "kk\n",
+            "sasl-username": "u\n",
+            "sasl-password": "right \r\n",
+        })))?;
+        assert_eq!(with_secrets.server_password.as_deref(), Some("pw"));
+        assert_eq!(with_secrets.channel_key.as_deref(), Some("kk"));
+        assert_eq!(
+            with_secrets.sasl,
+            Some(("u".to_string(), "right ".to_string()))
+        );
+
+        let numeric_secrets = parse_irc_settings(&base(json!({
+            "server-password": 123,
+            "channel-key": 456,
+            "sasl-username": 5,
+            "sasl-password": 99,
+        })))?;
+        assert_eq!(numeric_secrets.server_password.as_deref(), Some("123"));
+        assert_eq!(numeric_secrets.channel_key.as_deref(), Some("456"));
+        assert_eq!(
+            numeric_secrets.sasl,
+            Some(("5".to_string(), "99".to_string()))
+        );
+
+        // Embedded newlines inside a password are still refused.
+        assert!(parse_irc_settings(&base(json!({ "server-password": "a\nb" }))).is_err());
+
+        // A numeric nickname is read as text (and rejected as an invalid IRC nick) instead of
+        // silently falling back to the default nickname.
+        let numeric_nick = parse_irc_settings(&base(json!({ "nickname": 5 })));
+        assert!(numeric_nick.is_err(), "expected invalid nick refusal for 5");
+
+        // Port accepts decimal-integer and scientific forms (matching Node's Number(text)).
+        for (raw, expected) in [
+            (json!("6667.0"), 6667),
+            (json!("6.667e3"), 6667),
+            (json!(6697.0), 6697),
+            (json!(" 6667 "), 6667),
+        ] {
+            let parsed = parse_irc_settings(&base(json!({ "port": raw })))?;
+            assert_eq!(parsed.port, expected, "port={raw}");
+        }
+        for bad_port in [
+            json!("6667.5"),
+            json!("0"),
+            json!("70000"),
+            json!(true),
+            json!("NaN"),
+            json!("Infinity"),
+        ] {
+            assert!(
+                parse_irc_settings(&base(json!({ "port": bad_port }))).is_err(),
+                "expected bad port refusal for {bad_port}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn irc_step_sends_numeric_message_and_trailing_newline_secrets_over_tcp(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+
+        let server_task = tokio::spawn(async move {
+            let mut received = Vec::new();
+            if let Ok((stream, _)) = listener.accept().await {
+                let (rh, mut wh) = tokio::io::split(stream);
+                let mut reader = BufReader::new(rh);
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+                    received.push(trimmed.clone());
+                    if trimmed.starts_with("USER ") {
+                        let _ = wh.write_all(b":mock 001 OneUptime :Welcome\r\n").await;
+                    } else if trimmed.starts_with("JOIN ") {
+                        let _ = wh.write_all(b":OneUptime JOIN #ops\r\n").await;
+                    } else if let Some(token) = trimmed.strip_prefix("PING ") {
+                        let pong = format!(":mock PONG mock {token}\r\n");
+                        let _ = wh.write_all(pong.as_bytes()).await;
+                    } else if trimmed.starts_with("QUIT") {
+                        break;
+                    }
+                    line.clear();
+                }
+            }
+            received
+        });
+
+        let mut harness = StepHarness::new();
+        let args = json!({
+            "server": "127.0.0.1",
+            "port": format!("{port}.0"),
+            "disable-tls": 1,
+            "channel": "#ops",
+            "channel-key": "kk\n",
+            "server-password": 123,
+            "text": 5
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+
+        let policy = SsrfPolicy {
+            allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1")
+                .into_iter()
+                .collect(),
+            ..SsrfPolicy::default()
+        };
+        let outcome = run_irc_send_message(&args, &policy, None, &mut harness.context()).await?;
+        assert_eq!(outcome.execute_port, "success", "{outcome:?}");
+        assert_eq!(outcome.return_values["linesSent"], json!(1));
+
+        let transcripts = server_task.await?;
+        assert!(
+            transcripts.iter().any(|l| l == "PASS 123"),
+            "{transcripts:?}"
+        );
+        assert!(
+            transcripts.iter().any(|l| l == "JOIN #ops kk"),
+            "{transcripts:?}"
+        );
+        assert!(
+            transcripts.iter().any(|l| l == "PRIVMSG #ops :5"),
+            "{transcripts:?}"
+        );
         Ok(())
     }
 }
