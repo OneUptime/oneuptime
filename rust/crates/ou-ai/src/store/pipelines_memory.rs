@@ -2,7 +2,6 @@
 //! backwards-compatible [`crate::pipelines::AiState`] construction.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -14,8 +13,7 @@ use uuid::Uuid;
 use crate::insight_scan::attention::IN_FRONT_OF_PEOPLE;
 use crate::llm::LLMProviderConfig;
 use crate::pipelines::{
-    CodeFixTaskRecord, GlobalLlmEntry, InvestigationRecord, RemediationHandoff,
-    SecurityCaseAiRecord,
+    CodeFixTaskRecord, GlobalLlmEntry, InvestigationRecord, SecurityCaseAiRecord,
 };
 use crate::store::pipelines::{
     apply_tool_action_decision, truncate_chars, AiAgentRecord, AiInsightAction,
@@ -38,7 +36,6 @@ struct MemoryPipelineTables {
     run_events: HashMap<String, Vec<AiRunEventRecord>>,
     approvals: HashMap<String, String>,
     investigations: HashMap<String, InvestigationRecord>,
-    handoffs: HashMap<String, Arc<RemediationHandoff>>,
     remediation_suggestions: HashMap<String, AutoRemediationSuggestionRecord>,
     remediation_decisions: HashMap<String, AutoRemediationDecisionRecord>,
     code_fix_tasks: HashMap<String, CodeFixTaskRecord>,
@@ -1106,16 +1103,6 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         }
         rec.updated_at = Utc::now();
         Ok(true)
-    }
-
-    fn local_remediation_handoff(&self, investigation_id: &str) -> Option<Arc<RemediationHandoff>> {
-        let mut tables = self.tables.write();
-        Some(Arc::clone(
-            tables
-                .handoffs
-                .entry(investigation_id.to_string())
-                .or_insert_with(|| Arc::new(RemediationHandoff::new())),
-        ))
     }
 
     async fn create_code_fix_task(

@@ -118,7 +118,7 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
 
     // 1. Tool collision (built-in wins) & mutating external tool refused
     let mut req = AgenticStepRunRequest::new(
-        "proj-1",
+        "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001",
         RUNBOOK_AI_STEP_FEATURE,
         vec![LLMMessage::user("diagnose incident")],
         default_provider(),
@@ -323,8 +323,6 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
 
 #[tokio::test]
 async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std::error::Error>> {
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let llm = Arc::new(ScriptedLlm::new(Vec::new()));
     let model = Arc::clone(&llm);
     let dns = Arc::new(StaticDnsLookup::new());
@@ -340,12 +338,16 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             93, 184, 216, 34,
         ))],
     );
-    let state =
-        Arc::new(AiState::with_backends(default_provider(), billing, llm).with_dns_lookup(dns));
-    state.register_project("proj-1", 5_000);
-    let mut disabled = ProjectBillingState::enabled("proj-off", 5_000);
-    disabled.enable_ai = false;
-    state.billing.upsert_project(disabled);
+    let ai = pipelines::StandInProjectLlm::new(
+        default_provider(),
+        Arc::clone(&llm) as Arc<dyn LlmCompletionBackend>,
+    )
+    .without_ai_in(Uuid::parse_str("0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0002")?);
+    let state = Arc::new(
+        AiState::with_backends(default_provider(), llm)
+            .with_project_llm(Arc::new(ai))
+            .with_dns_lookup(dns),
+    );
 
     let app = pipelines::build_test_pipelines_router_without_auth(Arc::clone(&state));
 
@@ -353,7 +355,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let off_run_id = Uuid::new_v4().to_string();
     let mut off_run = AiRunRecord::new(
         off_run_id.clone(),
-        "proj-off".to_string(),
+        "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0002".to_string(),
         "CodeFix",
         "Running",
     );
@@ -408,17 +410,6 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         );
     }
 
-    // CAS settle-once: a run's remediation hand-off settles once.
-    let handoff = state.remediation_handoff_for("inv-1");
-    assert!(handoff.try_settle(RemediationHandoffState::HandedOff, None));
-    assert!(!handoff.try_settle(RemediationHandoffState::Skipped, None));
-    assert_eq!(handoff.snapshot().0, RemediationHandoffState::HandedOff);
-
-    // The subject lock holds one investigation of a subject at a time.
-    assert!(state.subject_lock.try_acquire("incident", "inc-busy"));
-    assert!(!state.subject_lock.try_acquire("incident", "inc-busy"));
-    state.subject_lock.release("incident", "inc-busy");
-
     // The fixes of an investigation, a trace, a service and a profile's function are read and
     // queued for a signed-in person only, and ask no model.
     let asked_before = model.asked();
@@ -436,7 +427,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             path,
-            Some(json!({"projectId": "proj-1", "subjectType": "incident", "subjectId": "inc-1"})),
+            Some(json!({"projectId": "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001", "subjectType": "incident", "subjectId": "inc-1"})),
         )
         .await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {answer}");
@@ -451,7 +442,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     }
     assert!(state
         .pipeline_store
-        .get_pending_code_fix_task(Some("proj-1"))
+        .get_pending_code_fix_task(Some("0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001"))
         .await?
         .is_none());
     assert_eq!(
@@ -459,16 +450,14 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/api/ai-first-responder/page-now",
-            Some(json!({"projectId": "proj-1", "incidentId": "inc-1"}))
+            Some(
+                json!({"projectId": "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001", "incidentId": "inc-1"})
+            )
         )
         .await?
         .0,
         StatusCode::OK
     );
-
-    // ConfidenceSignal budget-degradation
-    let degraded = ConfidenceSignal::classify("rca", 5, true);
-    assert_eq!(degraded.level, ConfidenceLevel::ClassificationFailed);
 
     // 2. AI Insights & Telemetry Exceptions
     let seen_at = chrono::Utc::now();
@@ -476,7 +465,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .pipeline_store
         .create_insight(AiInsightRecord {
             id: "ins-1".to_string(),
-            project_id: "proj-1".to_string(),
+            project_id: "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001".to_string(),
             insight_type: "NewException".to_string(),
             status: "ActionRequired".to_string(),
             severity: "Medium".to_string(),
@@ -520,7 +509,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         &app,
         Method::POST,
         "/api/ai-insight/triage-run",
-        Some(json!({"projectId": "proj-1", "insightId": "ins-1"})),
+        Some(json!({"projectId": "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001", "insightId": "ins-1"})),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{triage}");
@@ -530,7 +519,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .pipeline_store
         .create_code_fix_task(CodeFixTaskRecord {
             id: Uuid::new_v4().to_string(),
-            project_id: "proj-1".to_string(),
+            project_id: "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001".to_string(),
             task_type: "FixException".to_string(),
             status: "Queued".to_string(),
             source_id: Some("ex-1".to_string()),
@@ -540,7 +529,11 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .id;
 
     // 5. Auto-Remediation (requires existing suggestionId, #14463 #2)
-    let mut rem_sug = AutoRemediationSuggestionRecord::new("sug-1", "proj-1", "Suggested");
+    let mut rem_sug = AutoRemediationSuggestionRecord::new(
+        "sug-1",
+        "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001",
+        "Suggested",
+    );
     rem_sug.suggestion_type = "CommandPlan".to_string();
     rem_sug.command_plan = Some(json!({"commands": [{
         "sequence": 1,
@@ -560,7 +553,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/api/auto-remediation/approve",
-            Some(json!({"projectId": "proj-1"}))
+            Some(json!({"projectId": "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001"}))
         )
         .await?
         .0,
@@ -571,7 +564,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/api/auto-remediation/approve",
-            Some(json!({"projectId": "proj-1", "suggestionId": "sug-1"}))
+            Some(json!({"projectId": "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001", "suggestionId": "sug-1"}))
         )
         .await?
         .0,
@@ -664,7 +657,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/api/ai-agent-data/llm-completion",
-            Some(json!({"projectId": "proj-1", "prompt": "fix"}))
+            Some(json!({"projectId": "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001", "prompt": "fix"}))
         )
         .await?
         .0,
@@ -729,7 +722,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/api/ai-agent-data/run-telemetry-tool",
-            Some(json!({"projectId": "proj-1", "toolName": "drop_table"}))
+            Some(json!({"projectId": "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001", "toolName": "drop_table"}))
         )
         .await?
         .0,
@@ -743,7 +736,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/api/llm-provider/test",
-            Some(json!({"projectId": "proj-1", "llmType": "OpenAI", "apiKey": "k"}))
+            Some(json!({"projectId": "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001", "llmType": "OpenAI", "apiKey": "k"}))
         )
         .await?
         .0,
@@ -756,7 +749,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/api/external-mcp-server/test",
-            Some(json!({"projectId": "proj-1", "url": "https://mcp.example.com/mcp"}))
+            Some(json!({"projectId": "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001", "url": "https://mcp.example.com/mcp"}))
         )
         .await?
         .0,
@@ -768,16 +761,13 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             Method::POST,
             "/api/external-mcp-server/discover",
             Some(
-                json!({"projectId": "proj-1", "url": "https://mcp.example.com/mcp", "name": "Ext"})
+                json!({"projectId": "0b6a1c1e-3f0e-4c53-9d9f-5b0f6a3c0001", "url": "https://mcp.example.com/mcp", "name": "Ext"})
             )
         )
         .await?
         .0,
         StatusCode::NOT_FOUND
     );
-
-    // Verify LlmLogStore recorded autonomous calls
-    assert!(!state.llm_logs.list_for_project("proj-1").is_empty());
 
     Ok(())
 }

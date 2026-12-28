@@ -90,7 +90,6 @@ impl<'a> Server<'a> {
         )))
         .with_auth_resolver(people.clone());
         let state = equip(state);
-        state.register_project(world.project_id.to_string(), 10_000);
         let store = Arc::new(PgAiStore::new(
             world.pool.clone(),
             Arc::clone(&world.services.db),

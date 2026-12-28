@@ -309,8 +309,7 @@ async fn fixture_with(
             ..LlmProviderRecord::default()
         });
     }
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let state = AiState::with_pipeline_store(
+    let state = AiState::over_store(
         LLMProviderConfig {
             llm_type: LlmType::OpenAI,
             api_key: None,
@@ -320,7 +319,6 @@ async fn fixture_with(
             request_timeout_in_seconds: None,
             azure_api_version: None,
         },
-        Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger))),
         Arc::new(Unasked),
         Arc::new(PgAiPipelinesStore::with_service(pool.clone(), service))
             as Arc<dyn AiPipelineStore>,
@@ -1069,18 +1067,7 @@ async fn alert_thread_loads_alert_details_and_enforces_billing_gates() -> TestRe
         true,
         None,
     );
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let state = AiState::with_pipeline_store(
-        LLMProviderConfig {
-            llm_type: LlmType::OpenAI,
-            api_key: None,
-            base_url: None,
-            model_name: None,
-            is_global_provider: false,
-            request_timeout_in_seconds: None,
-            azure_api_version: None,
-        },
-        Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger))),
         Arc::new(Unasked),
         Arc::new(PgAiPipelinesStore::with_service(pool.clone(), service))
             as Arc<dyn AiPipelineStore>,

@@ -14,14 +14,12 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::agent_telemetry::MAX_TELEMETRY_TOOL_OUTPUT_CHARS;
 use ou_ai::code_fix::telemetry_scope::TelemetryScope;
-use ou_ai::governance::{AIBillingService, AlwaysSucceedCharger};
 use ou_ai::llm::LLMClient;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::{
     build_app_pipelines_router, AiPipelineStore, AiState, ClickHouseQueryClient,
     HttpClickHouseQueryClient, LLMProviderConfig, PgAiPipelinesStore,
 };
-use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::testing::fresh_pool;
@@ -89,10 +87,8 @@ async fn build_pg_app(
         None,
     );
     let scope = Arc::new(TelemetryScope::new(Arc::clone(&service), pool));
-    let cache = Arc::new(LocalCacheBackend::new(256));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let llm = Arc::new(LLMClient::new());
-    let mut state = AiState::with_pipeline_store(default_provider(), billing, llm, store.clone())
+    let mut state = AiState::over_store(default_provider(), llm, store.clone())
         .with_log_store(ai_store.clone())
         .with_live_billing(ai_billing, ai_store)
         .with_telemetry_scope(Arc::clone(&scope));

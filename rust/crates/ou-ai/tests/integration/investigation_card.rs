@@ -158,15 +158,12 @@ impl Fixture {
     /// The server's routes, with these LLM providers (none: not read) and the products
     /// `SERVER_PRODUCTS` keeps on (empty: every product).
     fn app(&self, providers: Option<Arc<InMemoryAiStore>>, products_on: &str) -> axum::Router {
-        let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-        let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
         let store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::with_service(
             self.pool.clone(),
             Arc::clone(&self.service),
         ));
-        let mut state = AiState::with_pipeline_store(
+        let mut state = AiState::over_store(
             provider(),
-            billing,
             Arc::new(ToolCallingLlm::calling("query_monitors")),
             store,
         )
@@ -186,15 +183,12 @@ impl Fixture {
     /// The app with the project's AI service over `providers`, as the server wires both: what
     /// stops an investigation is read from them.
     fn app_on_providers(&self, providers: Arc<InMemoryAiStore>) -> axum::Router {
-        let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-        let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
         let store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::with_service(
             self.pool.clone(),
             Arc::clone(&self.service),
         ));
-        let state = AiState::with_pipeline_store(
+        let state = AiState::over_store(
             provider(),
-            billing,
             Arc::new(ToolCallingLlm::calling("query_monitors")),
             store,
         )

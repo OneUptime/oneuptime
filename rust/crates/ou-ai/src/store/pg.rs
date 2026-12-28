@@ -19,9 +19,9 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::{
-    provider_for_project, AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord,
-    LlmProviderStore, ProjectAiRow, ProjectAiStore, ProjectBillingDetails, ProjectOwnerRecipient,
-    RunCompletionUsage, TokensUsedQuery,
+    AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord, LlmProviderStore, ProjectAiRow,
+    ProjectAiStore, ProjectBillingDetails, ProjectOwnerRecipient, RunCompletionUsage,
+    TokensUsedQuery,
 };
 use crate::daily_limits::{day_start, to_iso_string, ProjectAiDailyLimit};
 use crate::governance::AiRunLimitSettings;
@@ -297,17 +297,6 @@ impl ProjectAiStore for PgAiStore {
             });
         }
         Ok(out)
-    }
-
-    async fn resolve_pipeline_provider(
-        &self,
-        project_id: Uuid,
-    ) -> Result<Option<LlmProviderRecord>, DbError> {
-        provider_for_project(self, project_id).await
-    }
-
-    async fn record_pipeline_llm_log(&self, log: LlmLogRecord) -> Result<Option<Uuid>, DbError> {
-        self.create_log(log).await.map(Some)
     }
 }
 

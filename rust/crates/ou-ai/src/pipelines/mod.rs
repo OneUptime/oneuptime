@@ -9,6 +9,8 @@ mod code_fix_tasks;
 mod domain;
 mod insights_remediation;
 mod security_and_admin;
+#[cfg(any(test, feature = "testkit"))]
+mod stand_in;
 
 pub(crate) use auth::*;
 use code_fix_execution::*;
@@ -16,6 +18,8 @@ use code_fix_tasks::*;
 pub use domain::*;
 pub use insights_remediation::*;
 use security_and_admin::*;
+#[cfg(any(test, feature = "testkit"))]
+pub use stand_in::StandInProjectLlm;
 
 use crate::ask_ai;
 use crate::insight_triage::insight_triage_try_again;

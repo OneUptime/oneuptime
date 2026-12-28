@@ -107,8 +107,6 @@ impl Fixture {
         route_dns.insert(INTERNAL_HOST, vec![IpAddr::from([10, 0, 3, 7])]);
 
         let providers = Arc::new(InMemoryAiStore::new());
-        let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-        let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
         let state = Arc::new(
             AiState::with_backends(
                 LLMProviderConfig {
@@ -120,7 +118,6 @@ impl Fixture {
                     request_timeout_in_seconds: None,
                     azure_api_version: None,
                 },
-                billing,
                 Arc::new(client),
             )
             .with_dns_lookup(Arc::new(route_dns))

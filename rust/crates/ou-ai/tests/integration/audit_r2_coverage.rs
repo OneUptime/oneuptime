@@ -107,8 +107,8 @@ use ou_ai::unified_approval::{
 };
 use ou_ai::usage::AiUsage;
 use ou_ai::{
-    AIBillingService, AlwaysSucceedCharger, ClickHouseQueryClient, GitHubApp,
-    HttpClickHouseQueryClient, LLMClient, ObservabilityToolExecutor,
+    ClickHouseQueryClient, GitHubApp, HttpClickHouseQueryClient, LLMClient,
+    ObservabilityToolExecutor,
 };
 use ou_base_api::auth::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::redis_semaphore::Semaphore;
@@ -438,19 +438,12 @@ async fn int_investigation_card_thread_ask_ai_and_code_task_routes() -> TestResu
         exp: None,
     })?;
 
-    let lock = Arc::new(LocalCacheBackend::new(128));
-    let billing_svc = Arc::new(AIBillingService::new(lock, Arc::new(AlwaysSucceedCharger)));
     let store = Arc::new(PgAiPipelinesStore::with_service(
         pool.clone(),
         Arc::clone(&db),
     ));
-    let state = AiState::with_pipeline_store(
-        default_provider(),
-        billing_svc,
-        Arc::new(LLMClient::new()),
-        store,
-    )
-    .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>);
+    let state = AiState::over_store(default_provider(), Arc::new(LLMClient::new()), store)
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>);
     let router = build_app_pipelines_router(Arc::new(state));
 
     // Exercise investigation_card, investigation_thread, and ask_ai routes in INT binary!
@@ -3074,14 +3067,12 @@ async fn int_batch_12a_covers_commit_reader_host_memory_lessons_gh_and_closed_po
     });
     let globals = mem.unowned_global_providers().await?;
     assert_eq!(globals.len(), 2);
-    assert!(mem.resolve_pipeline_provider(pid_m).await?.is_some());
     let mut rec = LlmLogRecord::new(pid_m, LlmLogStatus::Success);
     rec.ai_run_id = Some(run_m);
     rec.model_name = Some("gpt-4o".to_string());
     rec.completion_tokens = 42;
     rec.total_tokens = 100;
-    let log_id = mem.record_pipeline_llm_log(rec).await?;
-    assert!(log_id.is_some());
+    mem.create_log(rec).await?;
     let usage_m = mem.run_completion_usage(run_m).await?;
     assert_eq!(usage_m.completion_calls, 1);
     assert_eq!(usage_m.output_tokens, 42);

@@ -19,7 +19,6 @@ use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::closed_loop::{build_closed_loop_router, ClosedLoopState};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::daily_usage::AiDailyUsageCounter;
-use ou_ai::governance::{AIBillingService, AlwaysSucceedCharger};
 use ou_ai::llm::LLMClient;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::unified_approval::{build_unified_approval_router, UnifiedApprovalState};
@@ -421,12 +420,8 @@ async fn inbox_with_products(
     )));
     let workflow_engine = Arc::new(workflow);
 
-    let ai_billing = Arc::new(AIBillingService::new(
-        Arc::new(LocalCacheBackend::new(100)),
-        Arc::new(AlwaysSucceedCharger),
-    ));
     let ai = Arc::new(
-        AiState::with_pipeline_store(
+        AiState::over_store(
             LLMProviderConfig {
                 llm_type: LlmType::OpenAI,
                 api_key: None,
@@ -436,7 +431,6 @@ async fn inbox_with_products(
                 request_timeout_in_seconds: None,
                 azure_api_version: None,
             },
-            ai_billing,
             Arc::new(LLMClient::new()),
             Arc::new(PgAiPipelinesStore::new(pool.clone())),
         )

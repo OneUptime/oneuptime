@@ -202,7 +202,6 @@ async fn auto_remediation_approve_and_dismiss_enforce_server_products_cas_race_a
             enabled_products,
             false,
         ));
-        state.register_project(project_id.to_string(), 10_000);
         build_app_pipelines_router(Arc::new(state))
     };
 

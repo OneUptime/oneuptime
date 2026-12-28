@@ -215,13 +215,10 @@ pub use governance::{
     agent_loop_result_key, canonical_arguments, escape_untrusted_context, fingerprint_text,
     frame_untrusted_tool_result, get_daily_usage_lanes, has_agent_truncation_marker,
     is_autonomous_ai_feature, quoted_untrusted_line, untrusted_line, AIAgentRunLimits,
-    AIAgentRunUsage, AIBillingService, AIRunLane, AIRunStopDecision, AIRunStopReason,
-    AIRunTimeLimitSource, AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict,
-    AiDailyUsageCounter, AiDailyUsageLane, AiDayUsageSnapshot, AiRunLimitSettings,
-    AlwaysSucceedCharger, AutoRechargeCharger, DailyUsageLimits, GovernanceError, LlmLogEntry,
-    LlmLogStatus, LlmLogStore, PagedToolOutput, ProjectBillingState, ToolOutputPage,
-    ToolOutputPager, AI_ALERT_INVESTIGATION_FEATURE, AI_AUTO_RECHARGE_FAILED_MESSAGE,
-    AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE, AI_CONFIDENCE_CLASSIFICATION_FEATURE,
+    AIAgentRunUsage, AIRunLane, AIRunStopDecision, AIRunStopReason, AIRunTimeLimitSource,
+    AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict, AiDailyUsageLane, AiRunLimitSettings,
+    PagedToolOutput, ToolOutputPage, ToolOutputPager, AI_ALERT_INVESTIGATION_FEATURE,
+    AI_CODE_FIX_FEATURE, AI_CONFIDENCE_CLASSIFICATION_FEATURE,
     AI_DATA_SECURITY_AUDIT_EVIDENCE_FEATURE, AI_DATA_SECURITY_DATA_TYPE_DESCRIBE_FEATURE,
     AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE, AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
     AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE,
@@ -235,11 +232,11 @@ pub use governance::{
     AI_INVESTIGATION_TLDR_FEATURE, AI_PRODUCTION_REVIEW_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
     AI_REMEDIATION_PLANNING_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
     ALERT_AI_INVESTIGATION_LIMITS_LOCATION, AUTONOMOUS_AI_FEATURES,
-    AUTO_RECHARGE_FAILURE_BACKOFF_SECS, CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES,
-    DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES, INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION,
-    MAX_STORED_TOOL_OUTPUT_CHARS, MAX_TOOL_OUTPUT_READ_CHARS, NO_PROGRESS_ROUNDS_BEFORE_NUDGE,
-    NO_PROGRESS_ROUNDS_BEFORE_STOP, PROJECT_AI_RUN_LIMITS_LOCATION, READ_TOOL_OUTPUT_TOOL_NAME,
-    REPEATED_FAILURE_LIMIT, RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
+    CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES, DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES,
+    INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION, MAX_STORED_TOOL_OUTPUT_CHARS,
+    MAX_TOOL_OUTPUT_READ_CHARS, NO_PROGRESS_ROUNDS_BEFORE_NUDGE, NO_PROGRESS_ROUNDS_BEFORE_STOP,
+    PROJECT_AI_RUN_LIMITS_LOCATION, READ_TOOL_OUTPUT_TOOL_NAME, REPEATED_FAILURE_LIMIT,
+    RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
 };
 pub use hooks::ProjectAiDailyLimitsHooks;
 pub use incident_follow_up::check_incidents_again;
@@ -309,8 +306,7 @@ pub use ou_code_host::github::app::GitHubApp;
 pub use pipelines::{
     build_app_pipelines_router, AiState, ClosedLoopEventNotification, ClosedLoopEventPublisher,
     CodeFixTaskRecord, ConfidenceLevel, ConfidenceSignal, GlobalLlmEntry, InvestigationRecord,
-    InvestigationSubjectLock, InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap,
-    OpenPullRequestCapDecision, RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
+    InvestigationTldr, OpenPullRequestCap, OpenPullRequestCapDecision, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use record_actions::playbook_steps_in_words;
@@ -461,18 +457,6 @@ impl AiError {
         let details = coded.as_ref().or(details);
         let code = self.exception_code();
         answer_error(code, &message, ErrorField::Message, details, retry_after)
-    }
-}
-
-impl From<GovernanceError> for AiError {
-    fn from(err: GovernanceError) -> Self {
-        match err {
-            GovernanceError::AiDisabled => Self::BadData(AI_DISABLED_MESSAGE.to_string()),
-            GovernanceError::InsufficientBalance(m) => Self::PaymentRequired(m),
-            GovernanceError::DailyLimitExceeded { .. } => Self::TooManyRequests(err.to_string()),
-            GovernanceError::ProjectNotFound(m) => Self::NotFound(m),
-            GovernanceError::RechargePaymentFailed(m) => Self::PaymentRequired(m),
-        }
     }
 }
 

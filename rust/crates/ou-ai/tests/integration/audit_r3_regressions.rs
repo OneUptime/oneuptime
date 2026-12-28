@@ -20,11 +20,10 @@ use ou_ai::store::memory::{InMemoryAiStore, InMemoryProject};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus, LlmProviderRecord, PgAiPipelinesStore};
 use ou_ai::toolbox::{HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext};
 use ou_ai::{
-    AIBillingService, AlwaysSucceedCharger, ClickHouseQueryClient, InMemoryAiPipelinesStore,
-    LlmCompletionBackend, ObservabilityToolExecutor, ProjectBillingState,
+    ClickHouseQueryClient, InMemoryAiPipelinesStore, LlmCompletionBackend,
+    ObservabilityToolExecutor,
 };
 use ou_base_api::auth::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserPermission, UserTenantAccessPermission, UserType,
@@ -299,14 +298,9 @@ async fn r3_t5_01_self_hosted_allows_private_project_llm_while_blocking_loopback
         let default_cfg = default_cfg.clone();
         async move {
             let calls = Arc::new(AtomicUsize::new(0));
-            let billing = Arc::new(AIBillingService::new(
-                Arc::new(LocalCacheBackend::new(64)),
-                Arc::new(AlwaysSucceedCharger),
-            ));
             let state = Arc::new(
-                AiState::with_pipeline_store(
+                AiState::over_store(
                     default_cfg.clone(),
-                    billing,
                     Arc::new(CountingOkLlm {
                         calls: Arc::clone(&calls),
                     }),
@@ -631,18 +625,13 @@ async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() ->
         azure_api_version: None,
         request_timeout_in_seconds: None,
     };
-    let billing = Arc::new(AIBillingService::new(
-        Arc::new(LocalCacheBackend::new(64)),
-        Arc::new(AlwaysSucceedCharger),
-    ));
     let pg_store = Arc::new(PgAiPipelinesStore::with_service(
         pool.clone(),
         Arc::clone(&db),
     ));
     let state = Arc::new(
-        AiState::with_pipeline_store(
+        AiState::over_store(
             default_cfg,
-            billing,
             Arc::new(CountingOkLlm {
                 calls: Arc::new(AtomicUsize::new(0)),
             }),
@@ -920,11 +909,6 @@ async fn r3_t5_03_auto_remediation_approve_and_dismiss_allow_runbook_member_and_
         azure_api_version: None,
         request_timeout_in_seconds: None,
     };
-    let billing = Arc::new(AIBillingService::new(
-        Arc::new(LocalCacheBackend::new(64)),
-        Arc::new(AlwaysSucceedCharger),
-    ));
-    billing.upsert_project(ProjectBillingState::enabled(project_id.to_string(), 10_000));
     for (uid, email) in [
         (rb_member_id, "rb-member@example.com"),
         (exec_user_id, "rb-exec@example.com"),
@@ -947,9 +931,8 @@ async fn r3_t5_03_auto_remediation_approve_and_dismiss_allow_runbook_member_and_
         Arc::clone(&db),
     ));
     let state = Arc::new(
-        AiState::with_pipeline_store(
+        AiState::over_store(
             default_cfg,
-            billing,
             Arc::new(CountingOkLlm {
                 calls: Arc::new(AtomicUsize::new(0)),
             }),
@@ -1761,18 +1744,13 @@ async fn r3_t5_08_investigation_thread_prompt_and_viewer_scoped_command_tools() 
         azure_api_version: None,
         request_timeout_in_seconds: None,
     };
-    let ai_billing = Arc::new(AIBillingService::new(
-        Arc::new(LocalCacheBackend::new(64)),
-        Arc::new(AlwaysSucceedCharger),
-    ));
     let pg_store = Arc::new(PgAiPipelinesStore::with_service(
         pool.clone(),
         Arc::clone(&db),
     ));
     let state = Arc::new(
-        AiState::with_pipeline_store(
+        AiState::over_store(
             default_cfg,
-            ai_billing,
             Arc::new(CountingOkLlm {
                 calls: Arc::new(AtomicUsize::new(0)),
             }),

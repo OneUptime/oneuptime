@@ -338,19 +338,6 @@ fn build_ai_pipeline_state(
     } = checks;
     let ai_core = shared.ai.clone();
     let parts = WiringParts::of(context);
-    let default_provider = ou_ai::LLMProviderConfig {
-        llm_type: ou_ai::LlmType::OpenAI,
-        api_key: None,
-        base_url: None,
-        model_name: None,
-        is_global_provider: true,
-        request_timeout_in_seconds: None,
-        azure_api_version: None,
-    };
-    let pipeline_billing = Arc::new(ou_ai::AIBillingService::new(
-        context.datastores.distributed_lock(),
-        Arc::new(ou_ai::LiveAiBillingCharger::new(ai_core.billing.clone())),
-    ));
     let pipeline_store: Arc<dyn ou_ai::AiPipelineStore> = Arc::new(
         ou_ai::PgAiPipelinesStore::with_service(
             context.datastores.postgres.clone(),
@@ -364,95 +351,93 @@ fn build_ai_pipeline_state(
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
     let external_mcp = external_mcp_access(context.env, context.datastores, context.database);
-    let mut state_builder = ou_ai::AiState::with_pipeline_store(
-        default_provider,
-        pipeline_billing,
-        ai_core.llm,
-        pipeline_store,
-    )
-    .with_auth_resolver(parts.resolver())
-    // Every model call of the pipelines through the project's AI service (#14462, #14466).
-    .with_project_llm(Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>)
-    .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
-    .with_block_private_addresses(block_private)
-    // Testing a provider the project added is held back from a trial without a card.
-    .with_trial_gate(context.database.trial_gate())
-    // A coding agent is told what OneUptime remembers of the repository it works in, from the
-    // lessons kept in the shared cache (#14464).
-    .with_lesson_store(ou_ai::code_fix::lessons::store::LessonStore::new(
-        context.datastores.cache_backend(),
-    ))
-    .with_log_store(log_store)
-    .with_dashboard_url(ai_core.dashboard_url)
-    .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
-    // What the project's plan holds Ask AI's setup actions to before their card is shown, as
-    // a create of a monitor or a status page asks it on OneUptime Cloud (#15375).
-    .with_plan_limits(ou_ai::setup_actions::plan_limits::PlanLimits {
-        pay_as_you_go: context.database.pay_as_you_go(),
-        free_plan_active_monitors: usize::try_from(ou_config::free_plan_active_monitor_limit(
-            context.env,
-            &mut Vec::new(),
+    let mut state_builder = ou_ai::AiState::with_pipeline_store(ai_core.llm, pipeline_store)
+        .with_auth_resolver(parts.resolver())
+        // Every model call of the pipelines through the project's AI service (#14462, #14466).
+        .with_project_llm(Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>)
+        .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
+        .with_block_private_addresses(block_private)
+        // Testing a provider the project added is held back from a trial without a card.
+        .with_trial_gate(context.database.trial_gate())
+        // A coding agent is told what OneUptime remembers of the repository it works in, from the
+        // lessons kept in the shared cache (#14464).
+        .with_lesson_store(ou_ai::code_fix::lessons::store::LessonStore::new(
+            context.datastores.cache_backend(),
         ))
-        .unwrap_or(usize::MAX),
-        free_plan_status_pages: ou_config::FreePlanLimits::from_env(context.env, &mut Vec::new())
+        .with_log_store(log_store)
+        .with_dashboard_url(ai_core.dashboard_url)
+        .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
+        // What the project's plan holds Ask AI's setup actions to before their card is shown, as
+        // a create of a monitor or a status page asks it on OneUptime Cloud (#15375).
+        .with_plan_limits(ou_ai::setup_actions::plan_limits::PlanLimits {
+            pay_as_you_go: context.database.pay_as_you_go(),
+            free_plan_active_monitors: usize::try_from(ou_config::free_plan_active_monitor_limit(
+                context.env,
+                &mut Vec::new(),
+            ))
+            .unwrap_or(usize::MAX),
+            free_plan_status_pages: ou_config::FreePlanLimits::from_env(
+                context.env,
+                &mut Vec::new(),
+            )
             .status_pages,
-    })
-    .with_live_billing(
-        ai_core.billing,
-        ai_core.store as Arc<dyn ou_ai::store::ProjectAiStore>,
-    )
-    .with_run_feed(context.database.on_call_run_feed())
-    // Test connection and Ask AI reach the projects' own MCP servers, directly or through
-    // their Runners (#14466).
-    .with_external_mcp_servers(external_mcp.store, external_mcp.settings)
-    // Test connection of an AI provider account asks its admin API through the egress guard
-    // (#14466).
-    .with_llm_connector_transport(ou_ai::llm_connections::guarded_transport(
-        block_private,
-        &context.env.app_version(),
-    ))
-    // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
-    // each repository's connection, its server reached through the egress guard. A Runner
-    // too old for a repository is told to update to the release this server runs.
-    .with_code_hosts(
-        ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
-            context.database.service(),
-            block_private,
+        })
+        .with_live_billing(
+            ai_core.billing,
+            ai_core.store as Arc<dyn ou_ai::store::ProjectAiStore>,
         )
-        .with_server_version(Some(
-            context
-                .env
-                .get_non_empty("APP_VERSION")
-                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
-        )),
-    )
-    // Ask AI's routes and the investigation card's buttons refuse while their product is
-    // switched off on this server (Admin Dashboard > Settings > Products), as Node's
-    // `ServerProductRoutes` refuse them (#14462).
-    .with_server_products(products)
-    .with_suggested_fixes(suggested_fixes)
-    .with_code_tasks(Arc::clone(&shared.code_tasks))
-    // Global Runners stay out of repositories reached with their connection's own token on
-    // OneUptime Cloud, and wherever GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY says so.
-    .with_connection_tokens_kept_off_global_runners(keeps_connection_tokens_off_global_runners(
-        context.env,
-    ))
-    // The different wrong keys each client sends for an AI agent or a Runner on the code-fix
-    // routes, counted in Valkey with the Runner routes' count.
-    .with_wrong_component_keys(
-        Arc::new(WrongComponentKeyLimit::new(
-            Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
-            context.signing_key.active_key(),
-        )),
-        ClientIpResolver::from_env(context.env),
-    )
-    // Each person's reads of an AI fix's round and presses of Try again, counted in Valkey
-    // with Code's Try again.
-    .with_remediation_round_counters(context.datastores.atomic_cache())
-    .with_enterprise_features(context.database.enterprise_features())
-    .with_remediation_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
-        context.datastores.cache.as_deref(),
-    ));
+        .with_run_feed(context.database.on_call_run_feed())
+        // Test connection and Ask AI reach the projects' own MCP servers, directly or through
+        // their Runners (#14466).
+        .with_external_mcp_servers(external_mcp.store, external_mcp.settings)
+        // Test connection of an AI provider account asks its admin API through the egress guard
+        // (#14466).
+        .with_llm_connector_transport(ou_ai::llm_connections::guarded_transport(
+            block_private,
+            &context.env.app_version(),
+        ))
+        // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
+        // each repository's connection, its server reached through the egress guard. A Runner
+        // too old for a repository is told to update to the release this server runs.
+        .with_code_hosts(
+            ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+                context.database.service(),
+                block_private,
+            )
+            .with_server_version(Some(
+                context
+                    .env
+                    .get_non_empty("APP_VERSION")
+                    .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
+            )),
+        )
+        // Ask AI's routes and the investigation card's buttons refuse while their product is
+        // switched off on this server (Admin Dashboard > Settings > Products), as Node's
+        // `ServerProductRoutes` refuse them (#14462).
+        .with_server_products(products)
+        .with_suggested_fixes(suggested_fixes)
+        .with_code_tasks(Arc::clone(&shared.code_tasks))
+        // Global Runners stay out of repositories reached with their connection's own token on
+        // OneUptime Cloud, and wherever GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY says so.
+        .with_connection_tokens_kept_off_global_runners(keeps_connection_tokens_off_global_runners(
+            context.env,
+        ))
+        // The different wrong keys each client sends for an AI agent or a Runner on the code-fix
+        // routes, counted in Valkey with the Runner routes' count.
+        .with_wrong_component_keys(
+            Arc::new(WrongComponentKeyLimit::new(
+                Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+                context.signing_key.active_key(),
+            )),
+            ClientIpResolver::from_env(context.env),
+        )
+        // Each person's reads of an AI fix's round and presses of Try again, counted in Valkey
+        // with Code's Try again.
+        .with_remediation_round_counters(context.datastores.atomic_cache())
+        .with_enterprise_features(context.database.enterprise_features())
+        .with_remediation_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+            context.datastores.cache.as_deref(),
+        ));
     if let Some(ch_client) = ai_clickhouse_query_client(context.env, &context.datastores.clickhouse)
     {
         state_builder = state_builder.with_clickhouse_client(ch_client);

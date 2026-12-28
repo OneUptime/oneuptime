@@ -384,12 +384,8 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
 
     // 4. Approve & Run HTTP route: refuses missing/unknown suggestionId, enforces fingerprint & 2-approver, dispatches RunnerJob!
     let pg_store = Arc::new(PgAiPipelinesStore::new(pool.clone()));
-    let billing = Arc::new(AIBillingService::new(
-        Arc::new(ou_cache::LocalCacheBackend::new(100)),
-        Arc::new(AlwaysSucceedCharger),
-    ));
     let state = Arc::new(
-        AiState::with_pipeline_store(
+        AiState::over_store(
             LLMProviderConfig {
                 llm_type: LlmType::OpenAI,
                 api_key: Some("test-key".to_string()),
@@ -399,13 +395,11 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
                 request_timeout_in_seconds: None,
                 azure_api_version: None,
             },
-            billing,
             Arc::new(ToolCallingLlm::calling("query_monitors")),
             pg_store,
         )
         .with_clickhouse_client(fake_ch),
     );
-    state.register_project(project_id.to_string(), 10_000);
     let app = pipelines::build_test_pipelines_router_without_auth(state);
 
     let (st_missing, _) = post_json(

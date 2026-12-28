@@ -26,9 +26,8 @@ use ou_ai::llm_connections::writer::{
 use ou_ai::llm_connections::{merge_secrets, test_connection, validate_settings, TestedProvider};
 use ou_ai::store::PgAiPipelinesStore;
 use ou_ai::{
-    build_app_pipelines_router, AIBillingService, AiState, AlwaysSucceedCharger,
-    LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LlmCompletionBackend, LlmError,
-    LlmType,
+    build_app_pipelines_router, AiState, LLMCompletionRequest, LLMCompletionResponse,
+    LLMProviderConfig, LlmCompletionBackend, LlmError, LlmType,
 };
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::server_products::ServerProducts;
@@ -1068,9 +1067,7 @@ async fn route(server_products: Option<&str>) -> Result<Option<Route>, Box<dyn s
     let owner_a = member_of(&resolver, project_a, "ProjectOwner");
     let owner_b = member_of(&resolver, project_b, "ProjectAdmin");
     let api = provider_api();
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
-    let mut state = AiState::with_pipeline_store(
+    let mut state = AiState::over_store(
         LLMProviderConfig {
             llm_type: LlmType::OpenAI,
             api_key: Some("sk-model-key".to_string()),
@@ -1080,7 +1077,6 @@ async fn route(server_products: Option<&str>) -> Result<Option<Route>, Box<dyn s
             request_timeout_in_seconds: None,
             azure_api_version: None,
         },
-        billing,
         Arc::new(NoModel),
         Arc::new(PgAiPipelinesStore::with_service(
             pool.clone(),

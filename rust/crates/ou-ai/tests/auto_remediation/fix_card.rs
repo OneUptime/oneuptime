@@ -80,7 +80,6 @@ impl<'a> Server<'a> {
             db,
         )))
         .with_auth_resolver(people.clone());
-        state.register_project(world.project_id.to_string(), 10_000);
         Ok(Self {
             world,
             people,

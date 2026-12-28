@@ -48,8 +48,6 @@ fn provider() -> LLMProviderConfig {
 }
 
 fn app() -> (axum::Router, Arc<AiState>) {
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let dns = Arc::new(StaticDnsLookup::new());
     dns.insert(
         "api.openai.com",
@@ -57,10 +55,8 @@ fn app() -> (axum::Router, Arc<AiState>) {
             104, 18, 7, 192,
         ))],
     );
-    let state = Arc::new(
-        AiState::with_backends(provider(), billing, Arc::new(Nameless)).with_dns_lookup(dns),
-    );
-    state.register_project("p1", 5_000);
+    let state =
+        Arc::new(AiState::with_backends(provider(), Arc::new(Nameless)).with_dns_lookup(dns));
     (
         pipelines::build_test_pipelines_router_without_auth(Arc::clone(&state)),
         state,
@@ -257,10 +253,8 @@ async fn the_provider_test_asks_the_saved_provider() -> TestResult {
         model_name: Some("gpt-4o".to_string()),
         ..ou_ai::store::LlmProviderRecord::default()
     });
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let state = Arc::new(
-        AiState::with_backends(provider(), billing, Arc::new(Nameless))
+        AiState::with_backends(provider(), Arc::new(Nameless))
             .with_llm_provider_store(store as Arc<dyn ou_ai::store::LlmProviderStore>),
     );
     let app = pipelines::build_test_pipelines_router_without_auth(state);
@@ -427,17 +421,8 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
 
 #[test]
 fn the_domain_helpers_decide_as_they_say() {
-    assert_eq!(
-        ConfidenceSignal::classify("", 0, false).level,
-        ConfidenceLevel::Low
-    );
     assert_eq!(InvestigationTldr::summarize("  "), None);
 
-    let handoff = RemediationHandoff::default();
-    assert!(!handoff.try_settle(RemediationHandoffState::PendingRca, None));
-    assert_eq!(handoff.snapshot().0, RemediationHandoffState::PendingRca);
-
     let state = AiState::new(provider());
-    assert_eq!(state.default_provider.llm_type, LlmType::OpenAI);
     assert!(format!("{state:?}").starts_with("AiState"));
 }

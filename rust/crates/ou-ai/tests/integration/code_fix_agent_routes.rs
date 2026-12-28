@@ -305,11 +305,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         &default_provider(),
     ));
     let llm = Arc::new(RecordingLlm::default());
-    let cache = Arc::new(LocalCacheBackend::new(128));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
 
     let project_id = Uuid::new_v4().to_string();
-    billing.upsert_project(ProjectBillingState::enabled(&project_id, 10_000));
     let repo_id = Uuid::new_v4().to_string();
     let exc_id = Uuid::new_v4().to_string();
 
@@ -426,7 +423,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         .await;
     let github = MockGitHub::default();
     let state = Arc::new(
-        AiState::with_pipeline_store(default_provider(), billing, llm.clone(), store.clone())
+        AiState::over_store(default_provider(), llm.clone(), store.clone())
             .with_github_app(Arc::new(github.serve().await?))
             .with_lesson_store(lessons),
     );
@@ -1148,11 +1145,8 @@ async fn pg_a_minified_exception_reaches_the_runner_as_its_source_maps_name_its_
     run.code_fix_task_type = Some("FixException".to_string());
     run.triggered_by_telemetry_exception_id = Some(exc_id.to_string());
     store.create_run(run).await?;
-    let cache = Arc::new(LocalCacheBackend::new(64));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
-    let state = Arc::new(AiState::with_pipeline_store(
+    let state = Arc::new(AiState::over_store(
         default_provider(),
-        billing,
         Arc::new(RecordingLlm::default()),
         store.clone(),
     ));
@@ -1340,13 +1334,10 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     run.triggered_by_telemetry_exception_id = Some(exc_id.to_string());
     store.create_run(run).await?;
 
-    let cache = Arc::new(LocalCacheBackend::new(64));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let github = MockGitHub::default();
     let state = Arc::new(
-        AiState::with_pipeline_store(
+        AiState::over_store(
             default_provider(),
-            billing,
             Arc::new(RecordingLlm::default()),
             store.clone(),
         )
@@ -1681,11 +1672,8 @@ fn runner_app(
         source: CodeFixAgentSource::Runner,
         key: runner_key.to_string(),
     });
-    let cache = Arc::new(LocalCacheBackend::new(64));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
-    let mut state = AiState::with_pipeline_store(
+    let mut state = AiState::over_store(
         default_provider(),
-        billing,
         Arc::new(RecordingLlm::default()),
         store.clone(),
     );
@@ -2676,17 +2664,10 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
         ai_billing.clone(),
         model.clone(),
     ));
-    let cache = Arc::new(LocalCacheBackend::new(64));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
-    let state = AiState::with_pipeline_store(
-        default_provider(),
-        billing,
-        model.clone(),
-        pipelines.clone(),
-    )
-    .with_project_llm(service)
-    .with_log_store(ai_store.clone())
-    .with_live_billing(ai_billing, ai_store.clone());
+    let state = AiState::over_store(default_provider(), model.clone(), pipelines.clone())
+        .with_project_llm(service)
+        .with_log_store(ai_store.clone())
+        .with_live_billing(ai_billing, ai_store.clone());
     let app = build_app_pipelines_router(Arc::new(state));
     let started_at: chrono::DateTime<chrono::Utc> =
         sqlx::query_scalar(r#"SELECT "startedAt" FROM "AIRun" WHERE "_id" = $1"#)
@@ -2931,18 +2912,11 @@ async fn pg_a_coding_agents_run_says_which_llm_provider_it_uses_instead_of_its_r
         ai_billing.clone(),
         model.clone(),
     ));
-    let cache = Arc::new(LocalCacheBackend::new(64));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
-    let state = AiState::with_pipeline_store(
-        default_provider(),
-        billing,
-        model.clone(),
-        pipelines.clone(),
-    )
-    .with_project_llm(service)
-    .with_log_store(ai_store.clone())
-    .with_llm_provider_store(ai_store.clone())
-    .with_live_billing(ai_billing, ai_store.clone());
+    let state = AiState::over_store(default_provider(), model.clone(), pipelines.clone())
+        .with_project_llm(service)
+        .with_log_store(ai_store.clone())
+        .with_llm_provider_store(ai_store.clone())
+        .with_live_billing(ai_billing, ai_store.clone());
     let app = build_app_pipelines_router(Arc::new(state));
 
     for _ in 0..2 {
@@ -3034,10 +3008,7 @@ async fn a_coding_agents_failed_model_call_names_the_kind_of_failure() -> TestRe
     let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
         &default_provider(),
     ));
-    let cache = Arc::new(LocalCacheBackend::new(16));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let project_id = Uuid::new_v4().to_string();
-    billing.upsert_project(ProjectBillingState::enabled(&project_id, 10_000));
     let runner_id = Uuid::new_v4().to_string();
     let runner_key = "failing-model-runner-key-dddddddddddd";
     store.register_runner(AiAgentRecord {
@@ -3058,9 +3029,8 @@ async fn a_coding_agents_failed_model_call_names_the_kind_of_failure() -> TestRe
             pull_request_url: None,
         })
         .await?;
-    let app = build_app_pipelines_router(Arc::new(AiState::with_pipeline_store(
+    let app = build_app_pipelines_router(Arc::new(AiState::over_store(
         default_provider(),
-        billing,
         llm,
         store,
     )));
@@ -3546,13 +3516,8 @@ async fn pg_code_fix_data_routes_require_claimed_run_and_block_cross_tenant_prob
     store.create_run(r3).await?;
 
     let llm = Arc::new(RecordingLlm::default());
-    let cache = Arc::new(LocalCacheBackend::new(64));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
-    billing.upsert_project(ProjectBillingState::enabled(project_a.to_string(), 10_000));
-    billing.upsert_project(ProjectBillingState::enabled(project_b.to_string(), 10_000));
-    let state = Arc::new(AiState::with_pipeline_store(
+    let state = Arc::new(AiState::over_store(
         default_provider(),
-        billing,
         llm.clone(),
         store.clone(),
     ));

@@ -1,35 +1,14 @@
-use async_trait::async_trait;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
-use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use ou_ai::*;
-use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_http_kit::AllowlistEntry;
 use serde_json::{json, Map, Value};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
-
-#[derive(Debug)]
-struct FailingCharger {
-    fail: std::sync::atomic::AtomicBool,
-    calls: AtomicU32,
-}
-
-#[async_trait]
-impl AutoRechargeCharger for FailingCharger {
-    async fn charge(&self, _project_id: &str, _amount_cents: i64) -> Result<(), String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.fail.load(Ordering::SeqCst) {
-            Err("card declined".to_string())
-        } else {
-            Ok(())
-        }
-    }
-}
 
 async fn start_mock_llm_server(
 ) -> Result<(u16, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
@@ -783,35 +762,6 @@ fn model_reasoning_sse_stream_and_adaptation_edge_cases() -> Result<(), Box<dyn 
         None
     );
 
-    // Interactive helper & parse_tool_arguments edge cases
-    let req = LLMCompletionRequest {
-        messages: vec![LLMMessage::user("hi")],
-        temperature: None,
-        max_tokens: None,
-        additional_params: None,
-        tools: None,
-        request_timeout_in_ms: None,
-        request_retries: Some(3),
-        protect_request_parameters: false,
-        include_provider_error_details: false,
-        prompt_cache_key: None,
-        llm_provider_config: LLMProviderConfig {
-            llm_type: LlmType::OpenAI,
-            api_key: Some("k".to_string()),
-            base_url: None,
-            model_name: None,
-            is_global_provider: false,
-            request_timeout_in_seconds: None,
-            azure_api_version: None,
-        },
-    }
-    .into_interactive();
-    assert_eq!(
-        req.request_timeout_in_ms,
-        Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS)
-    );
-    assert_eq!(req.request_retries, Some(0));
-
     let (m_empty, e_empty) = parse_tool_arguments(Some(&json!("")));
     assert!(m_empty.is_empty() && e_empty.is_none());
     let (_, e_arr) = parse_tool_arguments(Some(&json!("[1,2]")));
@@ -823,80 +773,9 @@ fn model_reasoning_sse_stream_and_adaptation_edge_cases() -> Result<(), Box<dyn 
 }
 
 #[tokio::test]
-async fn governance_billing_limits_loop_pager_redaction_and_privacy(
+async fn governance_lanes_limits_loop_pager_redaction_and_privacy(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Kill switch, atomic balance deduction, locked auto-recharge & 1h backoff
-    let cache = Arc::new(LocalCacheBackend::new(100));
-    let lock: Arc<dyn DistributedLock> = cache;
-    let charger = Arc::new(FailingCharger {
-        fail: std::sync::atomic::AtomicBool::new(true),
-        calls: AtomicU32::new(0),
-    });
-    let billing = AIBillingService::new(lock, charger.clone());
-    let t0 = Utc
-        .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
-        .single()
-        .ok_or("t0")?;
-
-    let mut disabled_proj = ProjectBillingState::enabled("p-off", 1000);
-    disabled_proj.enable_ai = false;
-    billing.upsert_project(disabled_proj);
-    let err = billing
-        .ensure_can_run("p-off", 10, t0)
-        .await
-        .err()
-        .ok_or("expected err")?;
-    assert_eq!(err.to_string(), AI_DISABLED_MESSAGE);
-    assert_eq!(
-        billing.deduct_balance_atomic("p-off", 5),
-        Err(GovernanceError::AiDisabled)
-    );
-
-    let mut p_auto = ProjectBillingState::enabled("p-auto", 100);
-    p_auto.auto_recharge_enabled = true;
-    p_auto.auto_recharge_when_below_cents = 200;
-    p_auto.auto_recharge_amount_cents = 1000;
-    billing.upsert_project(p_auto);
-
-    // Fails payment and sets 1h backoff
-    let fail_err = billing
-        .ensure_can_run("p-auto", 500, t0)
-        .await
-        .err()
-        .ok_or("expected err")?;
-    assert_eq!(fail_err.to_string(), AI_AUTO_RECHARGE_FAILED_MESSAGE);
-    assert_eq!(charger.calls.load(Ordering::SeqCst), 1);
-
-    // Within 1h backoff: does NOT call charger again
-    let _ = billing
-        .ensure_can_run("p-auto", 500, t0 + ChronoDuration::minutes(30))
-        .await;
-    assert_eq!(charger.calls.load(Ordering::SeqCst), 1);
-
-    // After 1h backoff with working card: recharges automatically!
-    charger.fail.store(false, Ordering::SeqCst);
-    let ok_state = billing
-        .ensure_can_run(
-            "p-auto",
-            500,
-            t0 + ChronoDuration::seconds(AUTO_RECHARGE_FAILURE_BACKOFF_SECS + 1),
-        )
-        .await?;
-    assert_eq!(ok_state.balance_usd_cents, 1100);
-    assert_eq!(billing.deduct_balance_atomic("p-auto", 300)?, 800);
-    let recharged = billing.manual_recharge("p-auto", 200)?;
-    assert_eq!(recharged.balance_usd_cents, 1000);
-
-    // Project with auto-recharge off
-    billing.upsert_project(ProjectBillingState::enabled("p-no-auto", 0));
-    let no_auto = billing
-        .ensure_can_run("p-no-auto", 10, t0)
-        .await
-        .err()
-        .ok_or("expected insufficient")?;
-    assert_eq!(no_auto.to_string(), AI_BALANCE_INSUFFICIENT_MESSAGE);
-
-    // 2. Stable feature ledger + legacy 6 Sentinel names + UTC-midnight AiDailyUsageCounter
+    // The features counted as autonomous work, their names of before too, and the lane of each.
     for legacy in [
         "Sentinel Incident Investigation",
         "Sentinel Alert Investigation",
@@ -916,40 +795,17 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
         get_daily_usage_lanes("Sentinel Alert Investigation", None, None),
         vec![AiDailyUsageLane::Alert]
     );
+    assert_eq!(
+        get_daily_usage_lanes(AI_INCIDENT_INVESTIGATION_FEATURE, None, None),
+        vec![AiDailyUsageLane::Incident]
+    );
+    assert_eq!(
+        get_daily_usage_lanes(AI_ALERT_INVESTIGATION_FEATURE, None, Some("a1")),
+        vec![AiDailyUsageLane::Alert]
+    );
     assert!(
         get_daily_usage_lanes(AI_INCIDENT_INVESTIGATION_FEATURE, Some("i"), Some("a")).is_empty()
     );
-
-    let counter = AiDailyUsageCounter::new();
-    counter.set_limits(
-        "p-1",
-        DailyUsageLimits {
-            incident_daily_token_limit: Some(100),
-            alert_daily_token_limit: Some(50),
-            project_daily_token_limit: Some(200),
-        },
-    );
-    let day1 = Utc
-        .with_ymd_and_hms(2026, 6, 1, 23, 59, 0)
-        .single()
-        .ok_or("d1")?;
-    let day2 = Utc
-        .with_ymd_and_hms(2026, 6, 2, 0, 1, 0)
-        .single()
-        .ok_or("d2")?;
-    counter.record("p-1", &[AiDailyUsageLane::Incident], 100, day1);
-    assert!(matches!(
-        counter.check_budget("p-1", &[AiDailyUsageLane::Incident], day1),
-        Err(GovernanceError::DailyLimitExceeded {
-            lane: AiDailyUsageLane::Incident,
-            ..
-        })
-    ));
-    // Resets automatically at UTC midnight!
-    assert!(counter
-        .check_budget("p-1", &[AiDailyUsageLane::Incident], day2)
-        .is_ok());
-    assert_eq!(counter.snapshot("p-1", day2).incident_tokens, 0);
 
     // 4. ToolOutputPager (40,000 default + negative offsets + LRU eviction + truncation marker)
     assert!(has_agent_truncation_marker(
@@ -999,9 +855,6 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
         AgentLoopVerdict::Continue
     );
     assert_eq!(det_fail.record_round(&[failing]), AgentLoopVerdict::Stop);
-    assert!(det_fail
-        .describe_stop()
-        .contains("failed the same way 3 times"));
 
     let mut det_np = AgentLoopDetector::new();
     let same_ok = AgentLoopToolCall {
@@ -1037,7 +890,6 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
         AgentLoopVerdict::Stop
     ); // np 5 -> stop
     assert_eq!(det_np.rounds_without_progress(), 5);
-    assert!(det_np.describe_stop().contains("5 rounds"));
 
     det_np.forget_results([key.as_str()]);
     assert_eq!(det_np.record_round(&[same_ok]), AgentLoopVerdict::Continue);

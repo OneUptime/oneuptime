@@ -50,9 +50,8 @@ use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::usage::AiUsage;
 use ou_ai::{
-    build_app_pipelines_router, AIBillingService, AiState, AlwaysSucceedCharger, GitHubApp,
-    LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LlmCompletionBackend, LlmError,
-    LlmType,
+    build_app_pipelines_router, AiState, GitHubApp, LLMCompletionRequest, LLMCompletionResponse,
+    LLMProviderConfig, LlmCompletionBackend, LlmError, LlmType,
 };
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::redis_semaphore::Semaphore;
@@ -242,16 +241,8 @@ async fn harness_with(
         azure_api_version: None,
     };
     let agents = build_app_pipelines_router(Arc::new(
-        AiState::with_pipeline_store(
-            provider,
-            Arc::new(AIBillingService::new(
-                Arc::new(LocalCacheBackend::new(64)),
-                Arc::new(AlwaysSucceedCharger),
-            )),
-            Arc::new(NoModel),
-            pipelines.clone(),
-        )
-        .with_dashboard_url(DASHBOARD),
+        AiState::over_store(provider, Arc::new(NoModel), pipelines.clone())
+            .with_dashboard_url(DASHBOARD),
     ));
     Ok(Some(Harness {
         _db: db,

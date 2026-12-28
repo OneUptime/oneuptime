@@ -19,7 +19,6 @@ use ou_ai::store::{
     InMemoryAiPipelinesStore,
 };
 use ou_ai::*;
-use ou_cache::LocalCacheBackend;
 use ou_code_host::hosts::http::UnguardedTransportForTests;
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use parking_lot::Mutex;
@@ -343,18 +342,9 @@ async fn harness_with(
         source: CodeFixAgentSource::Runner,
         key: GLOBAL_RUNNER_KEY.to_string(),
     });
-    let billing = Arc::new(AIBillingService::new(
-        Arc::new(LocalCacheBackend::new(64)),
-        Arc::new(AlwaysSucceedCharger),
-    ));
-    let bare_state = AiState::with_pipeline_store(
-        provider.clone(),
-        Arc::clone(&billing),
-        Arc::new(NoLlm),
-        store.clone(),
-    )
-    .with_connection_tokens_kept_off_global_runners(is_cloud);
-    let mut state = AiState::with_pipeline_store(provider, billing, Arc::new(NoLlm), store.clone())
+    let bare_state = AiState::over_store(provider.clone(), Arc::new(NoLlm), store.clone())
+        .with_connection_tokens_kept_off_global_runners(is_cloud);
+    let mut state = AiState::over_store(provider, Arc::new(NoLlm), store.clone())
         .with_connection_tokens_kept_off_global_runners(is_cloud);
     if with_code_hosts {
         state = state.with_code_hosts(

@@ -22,7 +22,6 @@ use uuid::Uuid;
 
 use super::*;
 use crate::code_webhooks::ProductNameSource;
-use crate::governance::ProjectBillingState;
 use crate::llm::{LLMProviderConfig, LlmType};
 use crate::pipelines::{
     build_app_pipelines_router, build_test_pipelines_router_without_auth, AiState,
@@ -119,9 +118,6 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
         &test_provider(),
     ));
     let state = Arc::new(AiState::new(test_provider()).with_store(store.clone()));
-    state
-        .billing
-        .upsert_project(ProjectBillingState::enabled(&project_id, 10_000));
     let app = build_test_pipelines_router_without_auth(Arc::clone(&state));
 
     // 1. Page now: both ids, neither, and a record that holds no page.
@@ -602,9 +598,6 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
                 fail: false,
             })),
     );
-    state_over_rl
-        .billing
-        .upsert_project(ProjectBillingState::enabled(&project_id, 10_000));
     let app_over_rl = build_app_pipelines_router(state_over_rl);
     let (st, _, headers) = post_json(
         &app_over_rl,
@@ -778,9 +771,6 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
             .with_store(pipeline_store.clone())
             .with_auth_resolver(auth.clone()),
     );
-    state
-        .billing
-        .upsert_project(ProjectBillingState::enabled(project_id.to_string(), 10_000));
     let app = build_app_pipelines_router(Arc::clone(&state));
     let auth_hdr = Some((token.as_str(), project_id.to_string()));
     let hdr_ref = auth_hdr.as_ref().map(|(t, p)| (*t, p.as_str()));
@@ -1325,9 +1315,6 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     mem_sugg.command_plan = Some(cloud_plan.clone());
     mem_store.create_remediation_suggestion(mem_sugg).await?;
     let mem_state = Arc::new(AiState::new(test_provider()).with_store(mem_store));
-    mem_state
-        .billing
-        .upsert_project(ProjectBillingState::enabled(project_id.to_string(), 10_000));
     let mem_app = build_test_pipelines_router_without_auth(mem_state);
     let (st, _, _) = post_json(
         &mem_app,
@@ -1379,9 +1366,6 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
             .with_product_name(Arc::new(CustomEnterpriseBrand))
             .with_workspace_messaging(messaging),
     );
-    state_msg
-        .billing
-        .upsert_project(ProjectBillingState::enabled(project_id.to_string(), 10_000));
     let app_msg = build_app_pipelines_router(state_msg);
     let msg_approve_sugg = Uuid::new_v4();
     let msg_dismiss_sugg = Uuid::new_v4();
@@ -1490,9 +1474,6 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
             .with_store(bare_pg_store)
             .with_auth_resolver(Arc::clone(&dyn_auth)),
     );
-    bare_pg_auth_state
-        .billing
-        .upsert_project(ProjectBillingState::enabled(project_id.to_string(), 10_000));
     let bare_pg_auth_app = build_app_pipelines_router(bare_pg_auth_state);
     let (st, _, _) = post_json(
         &bare_pg_auth_app,

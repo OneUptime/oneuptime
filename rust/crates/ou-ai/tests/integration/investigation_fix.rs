@@ -42,9 +42,8 @@ use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::PgAiPipelinesStore;
 use ou_ai::usage::AiUsage;
 use ou_ai::{
-    build_app_pipelines_router, AIBillingService, AiState, AlwaysSucceedCharger,
-    LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LlmCompletionBackend, LlmError,
-    LlmType,
+    build_app_pipelines_router, AiState, LLMCompletionRequest, LLMCompletionResponse,
+    LLMProviderConfig, LlmCompletionBackend, LlmError, LlmType,
 };
 use ou_base_api::{
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
@@ -408,20 +407,12 @@ async fn harness_reading(github: Option<GitHubApp>) -> Result<Option<Harness>, F
         azure_api_version: None,
     };
     let app = build_app_pipelines_router(Arc::new(
-        AiState::with_pipeline_store(
-            provider,
-            Arc::new(AIBillingService::new(
-                Arc::new(LocalCacheBackend::new(64)),
-                Arc::new(AlwaysSucceedCharger),
-            )),
-            Arc::new(NoModel),
-            pipelines,
-        )
-        .with_auth_resolver(auth)
-        .with_dashboard_url("https://oneuptime.example.com/dashboard")
-        .with_server_products(ServerProducts::new(Arc::clone(&service), "", false))
-        .with_suggested_fixes(SuggestedFixes::new(code, readiness))
-        .with_lesson_store(learned().await),
+        AiState::over_store(provider, Arc::new(NoModel), pipelines)
+            .with_auth_resolver(auth)
+            .with_dashboard_url("https://oneuptime.example.com/dashboard")
+            .with_server_products(ServerProducts::new(Arc::clone(&service), "", false))
+            .with_suggested_fixes(SuggestedFixes::new(code, readiness))
+            .with_lesson_store(learned().await),
     ));
     Ok(Some(Harness {
         _db: db,

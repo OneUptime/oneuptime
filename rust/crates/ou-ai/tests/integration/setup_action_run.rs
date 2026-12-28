@@ -152,11 +152,8 @@ async fn fixture(pool: PgPool, server_products: Option<&str>) -> Result<Fixture,
             ..PgServiceConfig::default()
         },
     ));
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
-    let mut state = AiState::with_pipeline_store(
+    let mut state = AiState::over_store(
         static_provider_config(),
-        billing,
         Arc::new(StaticProvider) as Arc<dyn LlmCompletionBackend>,
         Arc::new(PgAiPipelinesStore::with_service(
             pool.clone(),

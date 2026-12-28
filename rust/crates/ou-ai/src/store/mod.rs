@@ -204,19 +204,6 @@ pub trait ProjectAiStore: Send + Sync + fmt::Debug {
     ) -> Result<Vec<ProjectOwnerRecipient>, DbError> {
         Ok(Vec::new())
     }
-
-    /// Resolves the LLM provider for a pipeline call when backed by a unified AI store.
-    async fn resolve_pipeline_provider(
-        &self,
-        _project_id: Uuid,
-    ) -> Result<Option<LlmProviderRecord>, DbError> {
-        Ok(None)
-    }
-
-    /// Persists an `LlmLog` row for a pipeline call when backed by a unified AI store.
-    async fn record_pipeline_llm_log(&self, _log: LlmLogRecord) -> Result<Option<Uuid>, DbError> {
-        Ok(None)
-    }
 }
 
 /// An LLM provider, as `LlmProviderService` reads one to call it or list it.

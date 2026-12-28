@@ -330,8 +330,6 @@ impl OpsHarness {
         );
 
         let llm = Arc::new(ScriptedLlm::new(replies));
-        let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-        let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
         let mut hooks = PgHookRegistry::new();
         ou_model_hooks::register_model_hooks(
             &mut hooks,
@@ -347,9 +345,8 @@ impl OpsHarness {
         ));
         let pipelines = PgAiPipelinesStore::with_service(pool.clone(), Arc::clone(&service));
         let state = Arc::new(
-            AiState::with_pipeline_store(
+            AiState::over_store(
                 provider_config(),
-                billing,
                 Arc::new(StaticBackend) as Arc<dyn LlmCompletionBackend>,
                 Arc::new(pipelines) as Arc<dyn AiPipelineStore>,
             )
