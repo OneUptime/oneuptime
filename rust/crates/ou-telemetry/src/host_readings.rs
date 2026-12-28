@@ -749,8 +749,20 @@ pub const HOST_HEARTBEAT_METRIC: &str = "oneuptime.host.heartbeat";
 const HOST_HEARTBEAT_DESCRIPTION: &str = "Synthetic heartbeat emitted by OneUptime each time the host's OTel collector ships a metric batch. Use `count > 0` over a window to detect host up/down.";
 
 /// `HEARTBEAT_MAX_BACKDATE_MS`: a heartbeat is dated by the batch's own readings, but no
-/// further back than this: a host whose clock is behind is up all the same.
+/// further back than this from when the batch arrived: a host whose clock is behind is up all
+/// the same.
 const HEARTBEAT_MAX_BACKDATE: chrono::Duration = chrono::Duration::minutes(2);
+
+/// When a metrics batch reached OneUptime (`OtelMetricsIngestService.getBatchArrivalUnixNano`):
+/// the ingest endpoint's stamp (`received_at`), or `now` when the batch carries none or an
+/// invalid non-positive timestamp. Never later than `now`, in case the ingest endpoint's clock
+/// ran slightly ahead of the processing worker's clock.
+pub fn batch_arrival_time(received_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime<Utc> {
+    match received_at {
+        Some(arrived) if arrived.timestamp_millis() > 0 => arrived.min(now),
+        _ => now,
+    }
+}
 
 /// The heartbeats of a request's hosts: one each, dated by the latest reading the request
 /// holds of the host.
@@ -785,9 +797,9 @@ impl HostHeartbeats {
         heartbeats
     }
 
-    /// The heartbeat of the host a resource names, once a request; none for a resource that
-    /// names none.
-    pub fn beat(&mut self, attributes: &[KeyValue], now: DateTime<Utc>) -> Option<OtlpMetric> {
+    /// The heartbeat of the host a resource names, once a request, clamped to when the batch
+    /// arrived (`arrival`); none for a resource that names no host.
+    pub fn beat(&mut self, attributes: &[KeyValue], arrival: DateTime<Utc>) -> Option<OtlpMetric> {
         let host = crate::discovery::container_host_name(attributes)?;
         if !self.beaten.insert(host.to_string()) {
             return None;
@@ -797,7 +809,7 @@ impl HostHeartbeats {
                 .and_then(|nanos| u64::try_from(nanos).ok())
                 .unwrap_or_default()
         };
-        let arrived = nanos(now);
+        let arrived = nanos(arrival);
         let taken = self
             .latest_readings
             .get(host)
@@ -810,7 +822,7 @@ impl HostHeartbeats {
             unit: "1".to_string(),
             data: OtlpMetricData::Gauge(vec![NumberDataPoint {
                 value: Some(NumberValue::Int(1)),
-                time_unix_nano: taken.clamp(nanos(now - HEARTBEAT_MAX_BACKDATE), arrived),
+                time_unix_nano: taken.clamp(nanos(arrival - HEARTBEAT_MAX_BACKDATE), arrived),
                 ..NumberDataPoint::default()
             }]),
         })
@@ -1141,6 +1153,70 @@ mod tests {
         assert!(hb.beat(&[kv("host.name", "web-01")], now).is_some());
         assert!(hb.beat(&[kv("host.name", "web-01")], now).is_none());
         assert!(hb.beat(&[], now).is_none());
+    }
+
+    #[test]
+    fn batch_arrival_time_and_host_heartbeat_clamp_to_arrival_not_worker_clock() {
+        let now = Utc::now();
+        let ten_min_ago = now - chrono::Duration::minutes(10);
+        let future = now + chrono::Duration::seconds(45);
+        let epoch_zero = DateTime::<Utc>::UNIX_EPOCH;
+        let before_epoch = DateTime::<Utc>::UNIX_EPOCH - chrono::Duration::seconds(1);
+
+        assert_eq!(batch_arrival_time(None, now), now);
+        assert_eq!(batch_arrival_time(Some(epoch_zero), now), now);
+        assert_eq!(batch_arrival_time(Some(before_epoch), now), now);
+        assert_eq!(batch_arrival_time(Some(future), now), now);
+        assert_eq!(batch_arrival_time(Some(ten_min_ago), now), ten_min_ago);
+
+        let to_ns = |at: DateTime<Utc>| {
+            at.timestamp_nanos_opt()
+                .and_then(|n| u64::try_from(n).ok())
+                .unwrap_or_default()
+        };
+        let beat_time = |reading_ns: u64, arrival: DateTime<Utc>| -> Option<u64> {
+            let rm = ResourceMetrics {
+                resource: Some(OtlpResource {
+                    attributes: vec![kv("host.name", "web-backlog")],
+                    dropped_attributes_count: 0,
+                }),
+                scope_metrics: vec![ScopeMetrics {
+                    scope: None,
+                    metrics: vec![gauge(
+                        "system.cpu.utilization",
+                        vec![dp(0.4, &[], reading_ns)],
+                    )],
+                    schema_url: String::new(),
+                }],
+                schema_url: String::new(),
+            };
+            let mut hb = HostHeartbeats::of(&[rm]);
+            match hb.beat(&[kv("host.name", "web-backlog")], arrival)?.data {
+                OtlpMetricData::Gauge(points) => points.first().map(|pt| pt.time_unix_nano),
+                _ => None,
+            }
+        };
+
+        // Reading taken 15s before arrival lands at that reading, not worker's `now`.
+        let scraped = ten_min_ago - chrono::Duration::seconds(15);
+        assert_eq!(beat_time(to_ns(scraped), ten_min_ago), Some(to_ns(scraped)));
+
+        // Behind-skewed host clock is floored at `arrival - HEARTBEAT_MAX_BACKDATE`.
+        let way_behind = ten_min_ago - chrono::Duration::minutes(8);
+        assert_eq!(
+            beat_time(to_ns(way_behind), ten_min_ago),
+            Some(to_ns(ten_min_ago - HEARTBEAT_MAX_BACKDATE))
+        );
+
+        // Future-skewed host clock is clamped to `arrival`.
+        let ahead_of_arrival = ten_min_ago + chrono::Duration::minutes(1);
+        assert_eq!(
+            beat_time(to_ns(ahead_of_arrival), ten_min_ago),
+            Some(to_ns(ten_min_ago))
+        );
+
+        // Missing/zero datapoint timestamp stamps `arrival`.
+        assert_eq!(beat_time(0, ten_min_ago), Some(to_ns(ten_min_ago)));
     }
 
     #[tokio::test]

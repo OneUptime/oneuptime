@@ -1,6 +1,7 @@
 use super::key_resources::as_kept;
 use super::request_rows::RequestRows;
 use super::*;
+use crate::host_readings::batch_arrival_time;
 use crate::long_readings::{times_read_by, RulesTurn, TO_COMPILE};
 use crate::named_logs::complete_network_event;
 use crate::otlp_codec::{retention_date, LogItemV3};
@@ -805,7 +806,7 @@ impl OtlpIngestService {
         req: &OtlpMetricsRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        self.ingest_metrics(authorized, Cow::Borrowed(req), service_name_header)
+        self.ingest_metrics(authorized, Cow::Borrowed(req), service_name_header, None)
             .await
     }
 
@@ -814,11 +815,18 @@ impl OtlpIngestService {
         authorized: &AuthorizedIngest,
         req: Cow<'_, OtlpMetricsRequest>,
         service_name_header: Option<&str>,
+        received_at: Option<DateTime<Utc>>,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let req = as_kept(req, &authorized.policy);
         let mut meter = self.meter(authorized, BudgetSignal::Metrics).await;
         let stored = self
-            .store_metrics(authorized, &req, service_name_header, &mut meter)
+            .store_metrics(
+                authorized,
+                &req,
+                service_name_header,
+                received_at,
+                &mut meter,
+            )
             .await;
         meter.settle(stored.is_ok()).await;
         count_records(BudgetSignal::Metrics, &stored);
@@ -966,6 +974,7 @@ impl OtlpIngestService {
         authorized: &AuthorizedIngest,
         req: &OtlpMetricsRequest,
         service_name_header: Option<&str>,
+        received_at: Option<DateTime<Utc>>,
         meter: &mut BatchMeter<'_>,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
@@ -975,6 +984,7 @@ impl OtlpIngestService {
             .get_project_config(project_id, BudgetSignal::Metrics)
             .await?;
         let now = Utc::now();
+        let heartbeat_arrival = batch_arrival_time(received_at, now);
         let mut stats = IngestResultStats::default();
         let whole = metrics_bytes(req, self.wal_writer.max_disk_bytes())?;
         let mut rows = RequestRows::new(self, project_id, now, whole);
@@ -1089,7 +1099,7 @@ impl OtlpIngestService {
                     .infra_ids
                     .contains_key(&NonServiceResourceKind::DatabaseServer);
             let heartbeat = (!is_a_database_s)
-                .then(|| heartbeats.beat(inventory::attributes_of(rm), now))
+                .then(|| heartbeats.beat(inventory::attributes_of(rm), heartbeat_arrival))
                 .flatten();
             if let Some(heartbeat) = heartbeat {
                 for row in metric_rows(&heartbeat, rm.resource.as_ref(), None, &ctx) {
@@ -1445,6 +1455,29 @@ impl OtlpIngestService {
         decompressed: &[u8],
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        self.ingest_decoded_signal_at(
+            authorized,
+            signal,
+            is_protobuf,
+            decompressed,
+            service_name_header,
+            None,
+        )
+        .await
+    }
+
+    /// Same as [`Self::ingest_decoded_signal`], carrying the timestamp at which the ingest
+    /// endpoint originally accepted the batch (`received_at`) so queued metrics batches place
+    /// synthetic host heartbeats on their arrival timeline rather than the worker's clock (#2825).
+    pub async fn ingest_decoded_signal_at(
+        &self,
+        authorized: &AuthorizedIngest,
+        signal: BudgetSignal,
+        is_protobuf: bool,
+        decompressed: &[u8],
+        service_name_header: Option<&str>,
+        received_at: Option<DateTime<Utc>>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
         match signal {
             BudgetSignal::Logs => {
                 let req = if is_protobuf {
@@ -1474,8 +1507,13 @@ impl OtlpIngestService {
                     decode_metrics_json(decompressed)?
                 };
                 count_decoded(BudgetSignal::Metrics, decompressed.len());
-                self.ingest_metrics(authorized, Cow::Owned(req), service_name_header)
-                    .await
+                self.ingest_metrics(
+                    authorized,
+                    Cow::Owned(req),
+                    service_name_header,
+                    received_at,
+                )
+                .await
             }
             BudgetSignal::Profiles => {
                 let req = if is_protobuf {

@@ -68,6 +68,60 @@ async fn a_host_beats_once_a_batch_at_its_latest_reading() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_backlogged_host_batch_beats_at_its_arrival_time_not_the_worker_clock() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let arrived = minutes_ago(10);
+    let scraped = arrived - Duration::seconds(20);
+    let host = [("host.name", "web-backlog"), ("os.type", "linux")];
+
+    h.metrics_arrived_at(
+        vec![resource_metrics(
+            &host,
+            &[("system.cpu.utilization", 0.3, &[])],
+            scraped,
+        )],
+        Some(arrived),
+    )
+    .await?;
+
+    // A future-skewed arrival stamp is still capped at the processing clock (`now`).
+    let future_arrived = Utc::now() + Duration::minutes(5);
+    let host_future = [("host.name", "web-future"), ("os.type", "linux")];
+    h.metrics_arrived_at(
+        vec![resource_metrics(
+            &host_future,
+            &[("system.cpu.utilization", 0.2, &[])],
+            future_arrived,
+        )],
+        Some(future_arrived),
+    )
+    .await?;
+
+    let rows = h.stored("MetricItemV3").await?;
+    let beats: Vec<&Value> = rows
+        .iter()
+        .filter(|row| text(row, "name") == HEARTBEAT)
+        .collect();
+    assert_eq!(beats.len(), 2, "{rows:?}");
+
+    // Backlogged batch stays on its arrival timeline instead of piling into `now - 2m..now`.
+    assert!(
+        (taken_at(beats[0])? - scraped).abs() < Duration::milliseconds(2),
+        "expected heartbeat near arrival scrape {scraped}, got {:?}",
+        taken_at(beats[0])?
+    );
+
+    // Future-skewed arrival stamp never places a heartbeat into the future.
+    let now_after = Utc::now() + Duration::seconds(1);
+    assert!(
+        taken_at(beats[1])? <= now_after,
+        "future arrival must clamp to worker clock: got {:?}",
+        taken_at(beats[1])?
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_agent_s_data_of_a_vcenter_a_probe_collects_is_left_out_and_said() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
     sqlx::query(
