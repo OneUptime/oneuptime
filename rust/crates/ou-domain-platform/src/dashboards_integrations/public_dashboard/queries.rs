@@ -284,11 +284,14 @@ pub(in super::super) async fn dashboard_slo_history_aggregate(
     let drawn_view_config = get_drawn_view_config(&dash.view_config);
     let widget =
         select_public_resource_widget(&drawn_view_config, &["Slo"], req_body.get("componentId"))?;
-    let variables: Vec<Value> =
-        resolve_public_slo_history_variables(&drawn_view_config, req_body.get("variables"))?
-            .iter()
-            .map(ValidatedDashboardVariable::to_json_value)
-            .collect();
+    let variables: Vec<Value> = resolve_public_slo_history_variables_for_widget(
+        &drawn_view_config,
+        widget,
+        req_body.get("variables"),
+    )?
+    .iter()
+    .map(ValidatedDashboardVariable::to_json_value)
+    .collect();
     let policy = build_slo_history_policy(widget, &variables, aggregate_by)?;
     let slo_id = resolve_public_slo_target_id(&state, &dash.project_id, &policy.target).await?;
 

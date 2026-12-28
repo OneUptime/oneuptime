@@ -310,23 +310,116 @@ fn value_contains_template(value: &Value) -> bool {
     }
 }
 
+/// Scalar JSON value coerced to its JavaScript `String(x)` text (`EqualTo` wrapping in arrays).
+fn scalar_filter_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// JavaScript `String(value ?? "")` for operator wrapper payloads (`detectOperatorFromValue`).
+fn operator_payload_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Array(arr) => arr
+            .iter()
+            .map(operator_payload_text)
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_string(),
+    }
+}
+
+/// Normalizes a stored or requested dictionary filter value by the browser's own rule
+/// (`getAppliedDictionaryFilterValue` in `DictionaryFilterOperator.ts`, `#21739`):
+/// - Returns `None` for values that filter nothing (null, blank text, operators whose value is
+///   blank, empty `Includes` / `IncludesNone`, or arrays containing only such values).
+/// - Collapses a 1-element filtered array to its single element.
+/// - In a multi-element same-key AND array, wraps plain scalars as `{"_type": "EqualTo", "value": ...}`.
+fn applied_dictionary_filter_value(value: &Value) -> Option<Value> {
+    match value {
+        Value::Null => None,
+        Value::String(s) => (!s.trim().is_empty()).then(|| Value::String(s.clone())),
+        Value::Number(_) | Value::Bool(_) => Some(value.clone()),
+        Value::Array(items) => {
+            let mut applied = Vec::new();
+            for element in items {
+                if element.is_array() {
+                    continue;
+                }
+                if let Some(kept) = applied_dictionary_filter_value(element) {
+                    applied.push(kept);
+                }
+            }
+            match applied.len() {
+                0 => None,
+                1 => applied.into_iter().next(),
+                _ => Some(Value::Array(
+                    applied
+                        .into_iter()
+                        .map(|element| match scalar_filter_text(&element) {
+                            Some(text) => json!({ "_type": "EqualTo", "value": text }),
+                            None => element,
+                        })
+                        .collect(),
+                )),
+            }
+        }
+        Value::Object(obj) => match obj.get("_type").and_then(Value::as_str) {
+            Some("IsNull" | "NotNull") => Some(value.clone()),
+            Some("Includes" | "IncludesNone") => {
+                let has_members = obj
+                    .get("value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| !arr.is_empty());
+                has_members.then(|| value.clone())
+            }
+            Some("Wildcard" | "NotWildcard") => {
+                let joined = match obj.get("value") {
+                    Some(Value::Array(arr)) => arr
+                        .iter()
+                        .map(operator_payload_text)
+                        .collect::<Vec<_>>()
+                        .join(" OR "),
+                    Some(other) => operator_payload_text(other),
+                    None => String::new(),
+                };
+                (!joined.trim().is_empty()).then(|| value.clone())
+            }
+            _ => {
+                let raw = obj
+                    .get("value")
+                    .map(operator_payload_text)
+                    .unwrap_or_default();
+                (!raw.trim().is_empty()).then(|| value.clone())
+            }
+        },
+    }
+}
+
 /// What the saved queries of a metric say about one attribute.
 #[derive(Default)]
-struct FilterOfQueries<'a> {
+struct FilterOfQueries {
     /// How many of the queries filter by it.
     queries: usize,
-    /// The values they filter by, each once.
-    values: Vec<&'a Value>,
+    /// The normalized values they filter by, each once.
+    values: Vec<Value>,
     seen: HashSet<String>,
     /// Whether one of them leaves the value to a variable.
     is_open: bool,
 }
 
-impl<'a> FilterOfQueries<'a> {
-    fn add(&mut self, value: &'a Value, queries: usize) {
+impl FilterOfQueries {
+    fn add(&mut self, value: Value, queries: usize) {
         self.queries += queries;
         if self.seen.insert(value.to_string()) {
-            self.is_open |= value_contains_template(value);
+            self.is_open |= value_contains_template(&value);
             self.values.push(value);
         }
     }
@@ -364,7 +457,7 @@ fn collect_fixed_widget_attribute_constraints(
     variable_attribute_keys: &BTreeSet<String>,
 ) -> FixedWidgetAttributeConstraints {
     let mut all_queries = 0;
-    let mut filters: HashMap<&str, FilterOfQueries<'_>> = HashMap::new();
+    let mut filters: HashMap<&str, FilterOfQueries> = HashMap::new();
 
     let components = drawn_config.get("components").and_then(Value::as_array);
     for component in components.into_iter().flatten() {
@@ -383,18 +476,21 @@ fn collect_fixed_widget_attribute_constraints(
         all_queries += queries.len();
 
         // A query's own value stands before the widget's, which the other queries take.
+        // Values that filter nothing (empty text, blank operators, empty Includes) count as no filter.
         let mut own: HashMap<&str, usize> = HashMap::new();
         for (key, value) in queries.iter().copied().flatten().flatten() {
-            if !value.is_null() {
+            if let Some(applied) = applied_dictionary_filter_value(value) {
                 *own.entry(key).or_default() += 1;
-                filters.entry(key).or_default().add(value, 1);
+                filters.entry(key).or_default().add(applied, 1);
             }
         }
         let of_the_widget = args.get("attributeFilters").and_then(Value::as_object);
         for (key, value) in of_the_widget.into_iter().flatten() {
-            let others = queries.len() - own.get(key.as_str()).copied().unwrap_or_default();
-            if others > 0 {
-                filters.entry(key).or_default().add(value, others);
+            if let Some(applied) = applied_dictionary_filter_value(value) {
+                let others = queries.len() - own.get(key.as_str()).copied().unwrap_or_default();
+                if others > 0 {
+                    filters.entry(key).or_default().add(applied, others);
+                }
             }
         }
     }
@@ -407,10 +503,7 @@ fn collect_fixed_widget_attribute_constraints(
                 && !filter.is_open
                 && !variable_attribute_keys.contains(*key)
         })
-        .map(|(key, filter)| {
-            let values = filter.values.into_iter().cloned().collect();
-            (key.to_string(), values)
-        })
+        .map(|(key, filter)| (key.to_string(), filter.values))
         .collect();
     FixedWidgetAttributeConstraints { fixed_values }
 }
@@ -463,15 +556,24 @@ pub fn resolve_metric_query_attributes(
     if let Some(req_attrs) = requested_attributes {
         for (key, value) in req_attrs {
             if allowed_filter_keys.contains(key) {
-                // If this key is locked by fixed literal widget filters, refuse caller overrides.
+                // If this key is locked by fixed literal widget filters, refuse caller overrides
+                // (comparing after the same clean-up the browser applies, #21739).
                 if let Some(allowed_vals) = fixed_constraints.fixed_values.get(key) {
-                    if !allowed_vals.contains(value) {
+                    let normalized = applied_dictionary_filter_value(value);
+                    if !normalized
+                        .as_ref()
+                        .is_some_and(|norm| allowed_vals.contains(norm))
+                    {
                         return Err(PlatformError::BadData(
                             PUBLIC_DASHBOARD_FOREIGN_ATTRIBUTE_MESSAGE.to_string(),
                         ));
                     }
+                    if let Some(norm) = normalized {
+                        sanitized.insert(key.clone(), norm);
+                    }
+                } else {
+                    sanitized.insert(key.clone(), value.clone());
                 }
-                sanitized.insert(key.clone(), value.clone());
                 continue;
             }
 
@@ -1532,6 +1634,140 @@ mod tests {
         assert_eq!(ok_req.group_by, vec!["serviceId".to_string()]);
         assert_eq!(ok_req.group_by_attribute_keys, vec!["env".to_string()]);
         assert_eq!(ok_req.timezone.as_deref(), Some("UTC"));
+
+        Ok(())
+    }
+
+    /// Regression for #21739: empty saved filter rows (blank text, blank operators, empty
+    /// Includes/IncludesNone, arrays of only blank entries) filter nothing on a public dashboard,
+    /// and multi-filter arrays compare after the browser's EqualTo clean-up.
+    #[test]
+    fn empty_saved_filter_rows_filter_nothing_and_multi_filter_arrays_normalize(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Single chart with a blank text filter: omitting the attribute must NOT re-inject "".
+        let single_blank = json!({
+            "components": [
+                {
+                    "componentType": "Chart",
+                    "arguments": {
+                        "metricQueryConfig": {
+                            "metricQueryData": {
+                                "filterData": {
+                                    "metricName": "http.requests",
+                                    "attributes": {
+                                        "http.method": "",
+                                        "http.route": { "_type": "Search", "value": "   " },
+                                        "region": { "_type": "Includes", "value": [] },
+                                        "zone": { "_type": "IncludesNone", "value": [] },
+                                        "pattern": { "_type": "Wildcard", "value": [""] },
+                                        "arr": ["", { "_type": "NotEqual", "value": "" }]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        });
+        let attrs = resolve_metric_query_attributes(&single_blank, "http.requests", None)?;
+        assert!(
+            attrs.is_empty(),
+            "blank saved filters must not be injected into the public query, got {attrs:?}"
+        );
+
+        // 2. Two charts of the same metric: chart A has empty Includes([]), chart B has "eu".
+        // Chart A omits `region` -> must succeed with no `region` filter (not 400);
+        // Chart B passes `region: "eu"` -> must succeed with `region: "eu"`.
+        let mixed_charts = json!({
+            "components": [
+                {
+                    "componentType": "Chart",
+                    "arguments": {
+                        "metricQueryConfig": {
+                            "metricQueryData": {
+                                "filterData": {
+                                    "metricName": "events.delta",
+                                    "attributes": {
+                                        "region": { "_type": "Includes", "value": [] },
+                                        "http.method": ""
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "componentType": "Chart",
+                    "arguments": {
+                        "metricQueryConfig": {
+                            "metricQueryData": {
+                                "filterData": {
+                                    "metricName": "events.delta",
+                                    "attributes": {
+                                        "region": "eu",
+                                        "http.method": "GET"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        });
+        let chart_a = resolve_metric_query_attributes(&mixed_charts, "events.delta", None)?;
+        assert!(
+            chart_a.is_empty(),
+            "chart A should be unfiltered, got {chart_a:?}"
+        );
+
+        let chart_b_req = json!({ "region": "eu", "http.method": "GET" });
+        let chart_b = resolve_metric_query_attributes(
+            &mixed_charts,
+            "events.delta",
+            chart_b_req.as_object(),
+        )?;
+        assert_eq!(chart_b.get("region"), Some(&json!("eu")));
+        assert_eq!(chart_b.get("http.method"), Some(&json!("GET")));
+
+        // 3. Same-key AND array with a plain value saved on the chart vs browser's EqualTo form,
+        // plus IsNull/NotNull which have no value input and still enforce as fixed filters.
+        let multi_and = json!({
+            "components": [
+                {
+                    "componentType": "Chart",
+                    "arguments": {
+                        "metricQueryConfig": {
+                            "metricQueryData": {
+                                "filterData": {
+                                    "metricName": "http.latency",
+                                    "attributes": {
+                                        "env": ["prod", { "_type": "NotEqual", "value": "staging" }, ""],
+                                        "host": { "_type": "NotNull" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        });
+        let browser_sent = json!({
+            "env": [
+                { "_type": "EqualTo", "value": "prod" },
+                { "_type": "NotEqual", "value": "staging" }
+            ]
+        });
+        let normalized =
+            resolve_metric_query_attributes(&multi_and, "http.latency", browser_sent.as_object())?;
+        assert_eq!(normalized.get("env"), browser_sent.get("env"));
+        assert_eq!(normalized.get("host"), Some(&json!({ "_type": "NotNull" })));
+
+        // Trying to bypass a real fixed filter with a blank value is still refused.
+        let bypass = json!({ "env": "" });
+        assert!(
+            resolve_metric_query_attributes(&multi_and, "http.latency", bypass.as_object())
+                .is_err()
+        );
 
         Ok(())
     }

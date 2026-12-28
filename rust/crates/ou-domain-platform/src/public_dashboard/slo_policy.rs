@@ -23,6 +23,26 @@ pub struct SloWidgetConfig {
     pub display_type: &'static str,
 }
 
+/// Returns the toolbar variable ID that an `Slo` widget follows (`serviceLevelObjectiveVariableId`),
+/// or `None` when the widget is pinned to `serviceLevelObjectiveId` or names no variable.
+pub fn slo_widget_followed_variable_id(widget: &Value) -> Option<String> {
+    let args = widget.get("arguments").and_then(Value::as_object)?;
+    if let Some(raw_slo_id) = args.get("serviceLevelObjectiveId") {
+        let is_empty =
+            raw_slo_id.is_null() || raw_slo_id.as_str().is_some_and(|s| s.trim().is_empty());
+        if !is_empty {
+            return None;
+        }
+    }
+    let raw_var_id = args.get("serviceLevelObjectiveVariableId")?;
+    if raw_var_id.is_null() || raw_var_id.as_str().is_some_and(str::is_empty) {
+        return None;
+    }
+    let var_id = read_widget_id(Some(raw_var_id))?;
+    let trimmed = var_id.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// Reads and validates an `Slo` widget's configuration (`PublicDashboardSloWidget.readConfig`).
 pub fn read_slo_widget_config(
     widget: &Value,
