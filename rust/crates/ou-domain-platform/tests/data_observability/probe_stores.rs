@@ -289,7 +289,6 @@ async fn a_probe_is_handed_no_database_that_is_not_its_own_to_read_now() -> Test
         r#""deletedAt" = now()"#.to_string(),
         r#""nextTableHealthCollectionAt" = now() + interval '1 hour'"#.to_string(),
         r#""probeConnectionVariable" = NULL"#.to_string(),
-        r#"provider = 'aws'"#.to_string(),
         r#"kind = 'Redis'"#.to_string(),
         format!(r#""scanProbeId" = '{another}'"#),
         // A Database Agent reads it.
@@ -838,6 +837,68 @@ async fn unclaimable_due_stores_are_set_aside_and_unscheduled_stores_are_made_du
     assert!(
         (still_old - old_due).abs() <= Duration::seconds(1),
         "locked store should not have moved: {still_old}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_custom_probe_is_handed_bigquery_redshift_and_athena_stores() -> TestResult {
+    let Some(shop) = Shop::open().await? else {
+        return Ok(());
+    };
+    let cases = [
+        ("Google BigQuery Dataset", "gcp", "bigquery", "BQ_CONN"),
+        ("AWS Redshift Cluster", "aws", "redshift", "REDSHIFT_CONN"),
+        ("Amazon Athena", "aws", "athena", "ATHENA_CONN"),
+        ("PostgreSQL", "self-managed", "postgresql", "PG_CONN"),
+    ];
+    let mut store_ids = Vec::new();
+    for (kind, provider, _engine, var_name) in cases {
+        let id = Uuid::new_v4();
+        shop.run(&format!(
+            r#"INSERT INTO "DataStore" (_id, version, "projectId", name, "storeKey", kind, provider,
+                                        "scanProbeId", "probeConnectionVariable",
+                                        "nextTableHealthCollectionAt")
+               VALUES ('{id}', 1, '{}', '{kind}', 'manual:{id}', '{kind}', '{provider}',
+                       '{}', '{var_name}', now() - interval '1 minute')"#,
+            shop.project, shop.probe
+        ))
+        .await?;
+        store_ids.push(id);
+    }
+
+    let work = shop.handed_out().await?;
+    assert_eq!(work.len(), 4, "all four stores must be claimed: {work:?}");
+    let mut by_id = std::collections::HashMap::new();
+    for item in &work {
+        let id = item["dataStoreId"]
+            .as_str()
+            .ok_or("missing dataStoreId")?
+            .to_string();
+        let engine = item["engine"].as_str().ok_or("missing engine")?.to_string();
+        by_id.insert(id, engine);
+    }
+    for ((kind, _provider, expected_engine, _var), id) in cases.iter().zip(&store_ids) {
+        assert_eq!(
+            by_id.get(&id.to_string()).map(String::as_str),
+            Some(*expected_engine),
+            "{kind} should be handed to probe as {expected_engine}"
+        );
+    }
+
+    // Future-due cloud-provider stores are also seen by `next_collection_due_at`.
+    let future_due = Utc::now() + Duration::minutes(4);
+    shop.run(&format!(
+        r#"UPDATE "DataStore" SET "nextTableHealthCollectionAt" = '{}' WHERE _id = '{}'"#,
+        future_due.to_rfc3339(),
+        store_ids[0]
+    ))
+    .await?;
+    let next = next_collection_due_at(&shop.pool, shop.probe, Utc::now()).await?;
+    let next = next.ok_or("expected next_collection_due_at to see BigQuery store")?;
+    assert!(
+        (next - future_due).abs() <= Duration::seconds(1),
+        "expected {future_due}, got {next}"
     );
     Ok(())
 }

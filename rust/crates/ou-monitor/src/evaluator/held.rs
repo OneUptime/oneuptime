@@ -369,6 +369,7 @@ impl PgMonitorEvaluator {
             configured_destination: configured_dest,
             started,
             attach_incoming_summary: true,
+            cannot_run: Vec::new(),
         })
         .await
     }
@@ -1107,6 +1108,7 @@ impl PgMonitorEvaluator {
             skipped_events.append(&mut summary.events);
             summary.events = skipped_events;
         }
+        let cannot_run = self.step_cannot_run_for(monitor, step, response).await?;
         let probe_name = match probe_id {
             Some(pid) => self.lookup_probe_name(pid).await,
             None => None,
@@ -1128,6 +1130,7 @@ impl PgMonitorEvaluator {
             configured_destination: configured_dest,
             started,
             attach_incoming_summary,
+            cannot_run,
         })
         .await
     }

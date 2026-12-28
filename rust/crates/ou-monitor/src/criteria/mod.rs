@@ -27,7 +27,7 @@ pub(crate) mod recovery;
 pub mod types;
 
 pub(crate) use self::per_series::{
-    series_found, standing_of_each_series, LeftOut, SeriesFound, SeriesStanding,
+    cannot_run_event, series_found, standing_of_each_series, LeftOut, SeriesFound, SeriesStanding,
 };
 pub use self::recovery::SeriesOfCheck;
 use self::types::{

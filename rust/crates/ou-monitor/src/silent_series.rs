@@ -30,7 +30,10 @@ mod last_heard;
 
 pub(crate) use between_readings::{is_between_readings, monitor_type_of, BETWEEN_READINGS};
 use between_readings::{LastReading, Window};
-pub(crate) use last_heard::{labels_of_resources, NamedResource, Registry, SilentSeries};
+pub(crate) use last_heard::{
+    data_watch_in_labels, data_watches_in_step, labels_of_resources, CannotRunWatch, DataWatchId,
+    NamedResource, Registry, SilentReason, SilentSeries,
+};
 
 /// How long a resource is expected to report again after it last did
 /// (`HOST_ABSENCE_EXPECTED_WINDOW_MINUTES`).

@@ -3,6 +3,7 @@
 use crate::common::TestResult;
 use crate::support::{refused, Platform};
 use axum::http::StatusCode;
+use ou_monitor::probe_extras::{pending_work_feature, ProbePendingWork, ProbePendingWorkHints};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -915,5 +916,93 @@ async fn the_watched_tables_page_reads_what_the_project_s_tables_cost() -> TestR
         .post(&outsider, "/watched-tables", json!({}))
         .await?;
     assert_ne!(status, StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn collect_now_and_run_check_now_notify_custom_probe_immediately() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("DataObservabilityAdmin").await?;
+    let probe_id = Uuid::new_v4();
+    let store_id = Uuid::new_v4();
+    let asset_id = Uuid::new_v4();
+    let check_id = Uuid::new_v4();
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "probeVersion")
+                   VALUES ('{probe_id}', 1, '{{project}}', 'Office probe', 'office-probe', 'probe-key', '18.8.0')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                                            "provider", "isTableHealthEnabled", "scanProbeId",
+                                            "probeConnectionVariable")
+                   VALUES ('{store_id}', 1, '{{project}}', 'Office PG', 'manual:{store_id}',
+                           'PostgreSQL', 'self-managed', true, '{probe_id}', 'OFFICE_PG_URL')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId",
+                                            "assetKey", "schemaName", "name")
+                   VALUES ('{asset_id}', 1, '{{project}}', '{store_id}', 'public.orders', 'public', 'orders')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataCheck" ("_id", "version", "projectId", "dataStoreId", "dataAssetId",
+                                            "name", "checkType")
+                   VALUES ('{check_id}', 1, '{{project}}', '{store_id}', '{asset_id}', 'Row count', 'Row Count')"#
+            ),
+        ])
+        .await?;
+
+    let hints =
+        ProbePendingWorkHints::new(Some(std::sync::Arc::clone(&platform.state.workspace_cache)));
+    let probe_key = probe_id.to_string();
+    let is_data_obs_pending = |work: Option<ProbePendingWork>| {
+        work.is_some_and(|w| {
+            w.flags
+                .get(pending_work_feature::DATA_OBSERVABILITY)
+                .copied()
+                .unwrap_or(false)
+        })
+    };
+    assert!(
+        !is_data_obs_pending(hints.get_hints_fresh(&probe_key).await),
+        "probe should start without pending dataObservability work"
+    );
+
+    // 1. Collect Now notifies the custom probe immediately.
+    let asked = platform
+        .ask(&ada, &format!("/stores/{store_id}/collect-now"), json!({}))
+        .await?;
+    assert!(asked["requestedAt"].is_string(), "{asked}");
+    assert!(
+        is_data_obs_pending(hints.get_hints_fresh(&probe_key).await),
+        "collect-now must mark dataObservability pending on the store's probe"
+    );
+
+    // Clear the hint as if the probe polled and found nothing left, then verify Run Check Now also
+    // wakes the probe immediately.
+    hints
+        .record_poll_outcome(
+            &probe_key,
+            pending_work_feature::DATA_OBSERVABILITY,
+            false,
+            Some(chrono::Utc::now() + chrono::Duration::seconds(10)),
+            None,
+        )
+        .await;
+    assert!(
+        !is_data_obs_pending(hints.get_hints_fresh(&probe_key).await),
+        "hint should be cleared before run-now"
+    );
+
+    platform
+        .ask(&ada, &format!("/checks/{check_id}/run-now"), json!({}))
+        .await?;
+    assert!(
+        is_data_obs_pending(hints.get_hints_fresh(&probe_key).await),
+        "run-now must mark dataObservability pending on the check's store's probe"
+    );
     Ok(())
 }
