@@ -1,16 +1,7 @@
 //! Behavioral coverage tests for `data_security` (`sql_sampler.rs`, `search_sampler.rs`,
 //! and `data_security.rs` work parsing, PII classification, shadow drafts, and posture checks).
 
-#[cfg(target_os = "linux")]
-use super::search_sampler::MAPPING_RULES;
-use super::search_sampler::{
-    build_search_path, check_search_endpoint_from_probe, collapse_star_runs,
-    format_search_http_error, group_indices, is_backing_index, is_search_field_excluded,
-    is_search_group_excluded, matches_glob, plaintext_url_of, read_access_control,
-    read_data_streams, read_listed_indices, read_search_connection, read_search_engine,
-    read_total_hits, sample_search_store_with_policy, search_get, to_index_pattern,
-    SearchAccessControl, SearchGetError,
-};
+use super::search_sampler::sample_search_store_with_policy;
 use super::sql_sampler::{
     mysql_ro_query, quote_mysql_identifier, quote_postgres_identifier, quote_sql_server_identifier,
     sample_database,
@@ -23,16 +14,18 @@ use axum::{
     routing::get,
     Router,
 };
-#[cfg(target_os = "linux")]
-use ou_data_classifier::index_mapping::MappedFields;
 use ou_data_classifier::ner_model::ScanPart;
+use ou_data_source_reader::search_cluster::{read_search_connection, ClusterTls};
 use ou_tls::testing::{Certificate, Server, Speaks, TestError, Wanted};
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const TEST_SEARCH_PAGE_SIZE: usize = 200;
 
 async fn sample_search_store(
     kind: &str,
@@ -766,40 +759,13 @@ async fn passwords_count_until_their_index_is_read_without_them() -> TestResult 
     Ok(())
 }
 
-/// Reading stops at the limit.
-#[tokio::test]
-async fn an_answer_of_a_search_cluster_is_read_up_to_a_limit() -> TestResult {
-    let sent = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&sent);
-    let app = Router::new().fallback(move || {
-        let counted = Arc::clone(&counted);
-        async move {
-            let part = move |number| {
-                counted.store(number, Ordering::Relaxed);
-                Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(&[b' '; 65_536]))
-            };
-            axum::body::Body::from_stream(futures::stream::iter((1..=1_600).map(part)))
-        }
-    });
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let url = format!("http://{}/_search", listener.local_addr()?);
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let answer = search_get(&Client::new(), &url, None, Duration::from_secs(30)).await;
-    assert!(matches!(answer, Err(SearchGetError::TooLarge)));
-    let sent = sent.load(Ordering::Relaxed);
-    assert!(sent < 800, "{sent} of 1,600 parts were read");
-    Ok(())
-}
-
 #[tokio::test]
 async fn the_documents_of_an_index_are_read_while_there_is_room_for_their_values() -> TestResult {
     // A page of two hundred documents whose values take about 100 MB.
     let page = || async {
         let records = r#"{"a":1},"#.repeat(128 * 1024);
         let document = format!(r#"{{"_source":{{"a":[{records}0]}}}}"#);
-        let empty = r#",{"_source":{}}"#.repeat(SEARCH_PAGE_SIZE - 1);
+        let empty = r#",{"_source":{}}"#.repeat(TEST_SEARCH_PAGE_SIZE - 1);
         format!(r#"{{"hits":{{"hits":[{document}{empty}]}}}}"#)
     };
     let indices = r#"[{"index": "events", "status": "open", "docs.count": "1000"}]"#;
@@ -867,108 +833,13 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
     let j_basic = read_search_connection(
         r#"{"url":"https://es:9200","username":"r","password":"p","caCertificate":"-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----","verifyCertificate":true}"#,
     )?;
-    assert!(j_basic.ca_certificate_pem.is_some());
+    assert!(matches!(j_basic.tls, ClusterTls::Ca(_)));
     let u_api = read_search_connection("https://es:9200?api_key=abc123&verify_certificate=0")?;
-    assert!(u_api.danger_accept_invalid_certs);
+    assert_eq!(u_api.tls, ClusterTls::Unverified);
     assert!(
         search_connection_secrets("https://es:9200?api_key=my_api_key_secret")
             .iter()
             .any(|s| s == "my_api_key_secret")
-    );
-
-    // Pattern & glob & mapping & posture helpers
-    assert_eq!(to_index_pattern("logs-2026.01.15"), "logs-*");
-    assert_eq!(collapse_star_runs("a-1.*-2"), "a-*-2");
-    assert_eq!(collapse_star_runs("a**b"), "a*b");
-    assert!(matches_glob("logs-prod-01", "logs-*-01"));
-    assert!(!matches_glob("logs-prod-02", "logs-*-01"));
-    assert!(matches_glob("exact", "EXACT"));
-    assert!(is_backing_index(".ds-logs-2026.01.01-000001"));
-    assert!(!is_backing_index("logs-2026.01.01"));
-
-    let listed = read_listed_indices(Some(&json!([
-        { "index": ".ds-app-logs-2026.01.01-000001", "status": "open", "docs.count": "15", "creation.date": "100" },
-        { "index": ".system-idx", "status": "open", "docs.count": 5, "creation.date": 50 },
-        { "index": "orders-2026.01.01", "status": "open", "docs.count": "10", "creation.date": "200" },
-        { "index": "orders-2026.01.02", "status": "open", "docs.count": "0", "creation.date": "300" },
-        { "index": "closed-idx", "status": "close", "docs.count": "10", "creation.date": "10" }
-    ])));
-    let streams = read_data_streams(Some(&json!({
-        "data_streams": [
-            { "name": ".hidden-ds", "indices": [{ "index_name": ".system-idx" }] },
-            { "name": "app-logs", "indices": [{ "index_name": ".ds-app-logs-2026.01.01-000001" }], "timestamp_field": { "name": "ts" } }
-        ]
-    })));
-    let mut groups = group_indices(&listed, &streams);
-    groups.retain(|group| group.is_open);
-    assert_eq!(groups.len(), 2);
-    assert!(is_search_group_excluded(&groups[0], &["app-*".to_string()]));
-    for (path, line, is_out) in [
-        ("user.email", "app-logs.user.email", true),
-        ("user.email", "app-logs.user", true),
-        ("user.email", "app-logs.use", false),
-        // As a finding shows it.
-        ("items[].sku", "app-logs › items[].sku", true),
-        ("items[].sku", "app-logs.items.sku", true),
-    ] {
-        let is_excluded = is_search_field_excluded(&groups[0], path, &[line.to_string()]);
-        assert_eq!(is_excluded, is_out, "{path} by {line}");
-    }
-
-    let path = build_search_path("orders", 0, 10, Some("@timestamp"), &["vec".to_string()]);
-    assert!(path.contains("_source_excludes"));
-    assert_eq!(
-        read_search_engine(
-            Some(&json!({ "version": { "distribution": "opensearch" } })),
-            "Elasticsearch"
-        ),
-        "opensearch"
-    );
-    assert_eq!(
-        read_search_engine(
-            Some(&json!({ "version": { "number": "8.0" } })),
-            "OpenSearch"
-        ),
-        "elasticsearch"
-    );
-    assert_eq!(read_search_engine(None, "OpenSearch"), "opensearch");
-    assert_eq!(
-        plaintext_url_of("https://es.local:9200"),
-        Some("http://es.local:9200".to_string())
-    );
-    assert!(
-        format_search_http_error(400, r#"{"error":{"type":"x","reason":"y"}}"#).contains("x: y")
-    );
-    assert!(format_search_http_error(500, r#"{"error":"boom"}"#).contains("boom"));
-    assert_eq!(format_search_http_error(500, ""), "HTTP 500");
-    assert_eq!(
-        read_access_control(Some(401), ""),
-        SearchAccessControl::CredentialsRequired
-    );
-    assert_eq!(
-        read_access_control(Some(200), ""),
-        SearchAccessControl::AnonymousAllowed
-    );
-    assert_eq!(
-        read_access_control(Some(404), ""),
-        SearchAccessControl::None
-    );
-    assert_eq!(
-        read_access_control(Some(500), "Security must be explicitly enabled"),
-        SearchAccessControl::None
-    );
-    assert_eq!(
-        read_access_control(Some(500), "oops"),
-        SearchAccessControl::Unknown
-    );
-    assert_eq!(read_access_control(None, ""), SearchAccessControl::Unknown);
-    assert_eq!(
-        read_total_hits(Some(&json!({ "hits": { "total": { "value": 42 } } }))),
-        Some(42)
-    );
-    assert_eq!(
-        read_total_hits(Some(&json!({ "hits": { "total": 7 } }))),
-        Some(7)
     );
 
     // Mock OpenSearch HTTP server driving full `sample_search_store`!
@@ -1187,6 +1058,8 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
 
     // Check posture when `_security/_authenticate` returns 404 (`SearchAccessControl::None`)
     let no_sec_app = Router::new()
+        .route("/", get(|| async { "{}" }))
+        .route("/_cat/indices", get(|| async { "[]" }))
         .route(
             "/_security/_authenticate",
             get(|| async { (StatusCode::NOT_FOUND, "none") }),
@@ -1205,11 +1078,98 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
     tokio::spawn(async move {
         let _ = axum::serve(nl, no_sec_app).await;
     });
-    let nconn = read_search_connection(&nbase)?;
-    let nhttp = Client::new();
-    let nposture = check_search_endpoint_from_probe(&nhttp, &nconn, "elasticsearch", Some(5)).await;
+    let nres = sample_search_store("Elasticsearch", &nbase, &opts, &cas).await?;
+    let nposture = nres.posture.as_ref().ok_or("expected posture")?;
     assert_eq!(nposture.anonymous_read, Some(Some(true)));
     assert_eq!(nposture.anonymous_write, Some(Some(true)));
+
+    // Verify probe scan honors Rows Per Table > 1,000 (up to 10,000), names concrete index for
+    // patterns ("logs-* (logs-2026.11.27)"), and uses max(cluster_doc_count, docs_read).
+    let rows_app = Router::new()
+        .route(
+            "/",
+            get(|| async { r#"{"version":{"number":"8.14.0"}}"# }),
+        )
+        .route(
+            "/_security/_authenticate",
+            get(|| async { (StatusCode::UNAUTHORIZED, "{}") }),
+        )
+        .route(
+            "/_cat/indices",
+            get(|| async {
+                json!([
+                    { "index": "logs-2026.11.27", "status": "open", "docs.count": "120", "creation.date": "1732700000000" },
+                    { "index": "logs-2026.11.26", "status": "open", "docs.count": "80", "creation.date": "1732600000000" }
+                ])
+                .to_string()
+            }),
+        )
+        .route("/_data_stream", get(|| async { r#"{"data_streams":[]}"# }))
+        .route(
+            "/{index}/_mapping",
+            get(|AxumPath(index): AxumPath<String>| async move {
+                json!({
+                    index: {
+                        "mappings": {
+                            "properties": {
+                                "@timestamp": { "type": "date" },
+                                "email": { "type": "keyword" },
+                                "note": { "type": "text" },
+                                "region": { "type": "keyword" },
+                                "service": { "type": "keyword" }
+                            }
+                        }
+                    }
+                })
+                .to_string()
+            }),
+        )
+        .route(
+            "/{index}/_search",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let from: usize = q.get("from").and_then(|s| s.parse().ok()).unwrap_or(0);
+                let size: usize = q.get("size").and_then(|s| s.parse().ok()).unwrap_or(10);
+                let end = (from + size).min(12_000);
+                let hits: Vec<Value> = (from..end)
+                    .map(|i| {
+                        let mut doc = Map::new();
+                        doc.insert("note".to_string(), json!(format!("doc-{i}")));
+                        if i >= 1_500 {
+                            doc.insert(
+                                "email".to_string(),
+                                json!(format!("probe{i}@acme.io")),
+                            );
+                        }
+                        json!({ "_source": Value::Object(doc) })
+                    })
+                    .collect();
+                json!({ "hits": { "hits": hits } }).to_string()
+            }),
+        );
+    let rows_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let rows_base = format!("http://127.0.0.1:{}", rows_listener.local_addr()?.port());
+    tokio::spawn(async move {
+        let _ = axum::serve(rows_listener, rows_app).await;
+    });
+    let opts_2500 = compiled_options(10, 2_500, 100 * 1024 * 1024, Vec::new(), 60);
+    let res_2500 = sample_search_store("Elasticsearch", &rows_base, &opts_2500, &cas).await?;
+    assert!(res_2500.is_complete);
+    assert_eq!(res_2500.rows_read, 2_500);
+    assert_eq!(res_2500.read_log, ["logs-* (logs-2026.11.27)"]);
+    assert!(res_2500
+        .locations
+        .iter()
+        .any(|loc| loc.location == "logs-* › email"));
+    assert_eq!(res_2500.sensitive_records.get("logs-*"), Some(&2_500));
+    assert_eq!(res_2500.estimated_records, Some(2_500));
+
+    let opts_15000 = compiled_options(10, 15_000, 100 * 1024 * 1024, Vec::new(), 60);
+    let res_15000 = sample_search_store("Elasticsearch", &rows_base, &opts_15000, &cas).await?;
+    assert!(res_15000.is_complete);
+    assert_eq!(res_15000.rows_read, 10_000);
+    assert_eq!(res_15000.read_log, ["logs-* (logs-2026.11.27)"]);
+    assert_eq!(res_15000.sensitive_records.get("logs-*"), Some(&10_000));
+    assert_eq!(res_15000.estimated_records, Some(10_000));
 
     // `scan_store` & `read_probe_store_work` edge cases (customDataTypes, shadowDataTypes, invalid var, missing var, findNamesAndAddresses)
     let work_json = json!({
@@ -1503,32 +1463,6 @@ async fn data_security_d2_covers_engine_inference_secret_extractors_and_search_e
     }
 
     srv.abort();
-    Ok(())
-}
-
-/// A scan keeps no names of an index's fields but those it asks the cluster to leave out.
-#[cfg(target_os = "linux")]
-#[test]
-fn the_fields_of_an_index_are_counted_and_not_kept() -> std::io::Result<()> {
-    let fields: Map<String, Value> = (0..20_000)
-        .map(|index| (index.to_string(), json!({ "type": "binary" })))
-        .collect();
-    let long = "n".repeat(100_000);
-    let mapping = json!({ "orders": { "mappings": { "properties": {
-        "@timestamp": { "type": "date" },
-        "id": { "type": "keyword" },
-        long: { "properties": fields },
-    } } } });
-    let before = ou_testkit::most_memory_kb()?;
-    let mapped = MappedFields::read(&mapping, MAPPING_RULES);
-    let expected = MappedFields {
-        readable: 2,
-        has_timestamp: true,
-        left_out: Vec::new(),
-    };
-    assert_eq!(mapped, expected);
-    let took = ou_testkit::most_memory_kb()? - before;
-    assert!(took < 10_000, "{took} kB");
     Ok(())
 }
 

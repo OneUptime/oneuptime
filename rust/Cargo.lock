@@ -4379,16 +4379,23 @@ dependencies = [
 name = "ou-data-source-reader"
 version = "18.8.0"
 dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
  "chrono",
  "futures",
  "hex",
  "http",
  "ou-config",
+ "ou-data-classifier",
  "ou-database-agent",
  "ou-http-kit",
  "ou-sandbox",
  "ou-security-connectors",
+ "ou-testkit",
  "percent-encoding",
+ "reqwest",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tiberius",

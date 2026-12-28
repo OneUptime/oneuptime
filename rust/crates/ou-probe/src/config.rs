@@ -2213,12 +2213,10 @@ mod tests {
         assert!(auth_dbg.contains("[REDACTED]"));
         assert!(!auth_dbg.contains("wire-secret-key-555"));
 
-        let search_conn = crate::data_security::SearchConnection {
+        let search_conn = ou_data_source_reader::search_cluster::SearchConnection {
             base_url: "https://search.internal:9200".to_string(),
-            is_https: true,
             authorization: Some("Basic c2VjcmV0OnBhc3M=".to_string()),
-            danger_accept_invalid_certs: false,
-            ca_certificate_pem: None,
+            tls: ou_data_source_reader::search_cluster::ClusterTls::Default,
         };
         let search_dbg = format!("{search_conn:?}");
         assert!(search_dbg.contains("[REDACTED]"));

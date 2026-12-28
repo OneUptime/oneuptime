@@ -23,7 +23,6 @@ mod sql_sampler;
 
 use crate::trusted_ca::TrustedCas;
 use crate::unreadable;
-use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::{
     classify_collected_fields, DataStoreLocationKind, FieldsScan, LocationFindings,
@@ -31,13 +30,12 @@ use ou_data_classifier::content_fields::{
 use ou_data_classifier::custom_data_type_detector::{
     compile_custom_data_type, CandidateFinder, CustomDataTypeDefinition, CustomDataTypeValidator,
 };
-use ou_data_classifier::field_classifier::{ModelRecognitions, MAX_FIELD_VALUES};
-use ou_data_classifier::field_collector::{CollectedField, FieldCollector, FieldCollectorLimits};
+use ou_data_classifier::field_classifier::ModelRecognitions;
+use ou_data_classifier::field_collector::CollectedField;
 use ou_data_classifier::field_name_hints::NameHints;
 use ou_data_classifier::field_value::FieldValue;
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
-use ou_data_classifier::json::JsonValue;
 use ou_data_classifier::ner_model::{
     create_model_scan_context_with, get_model_warnings, get_name_address_recognizer,
     recognize_fields, BudgetScope, FieldForModel, LoadOptions, ModelPlace, ModelScanContext,
@@ -47,15 +45,14 @@ use ou_data_classifier::ner_model::{
 use ou_data_classifier::password_hashes::{
     keep_unread_password_fields, MAX_PLAINTEXT_PASSWORD_FIELDS,
 };
-use ou_data_classifier::path_pattern::to_path_pattern;
 use ou_data_classifier::shadow_count::{
     compile_shadow_detectors, is_shadow_key, merge_shadow_counts, ShadowCounts, ShadowDetector,
     ShadowDraft, MAX_SHADOW_DETECTORS,
 };
-use ou_data_classifier::unplaced_fields::{
-    UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN, MAX_UNPLACED_LOCATION_LENGTH,
-};
+use ou_data_classifier::unplaced_fields::{UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN};
 use ou_data_classifier::{Scanner, ScannerOptions};
+use ou_data_source_reader::search_cluster::search_connection_secrets;
+pub use ou_data_source_reader::search_cluster::SearchEndpointPosture as DataStorePostureFacts;
 use ou_data_source_reader::secrets::{connection_secrets, sanitize_error_message};
 use ou_database_agent::connection_string::{
     mysql_error, mysql_options, postgres_error, postgres_options,
@@ -69,28 +66,22 @@ use ou_database_agent::session::{connect_mysql, one_mysql_statement};
 use ou_http_kit::AllowlistEntry;
 use ou_http_kit::SsrfPolicy;
 use ou_sandbox::js::regexp::JsRegExp;
-use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
-use reqwest::{Certificate, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnection, MySqlRow};
 use sqlx::postgres::{PgConnection, PgRow};
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, Row as _};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
-use url::Url;
 
 /// Probe engine identifier for Elasticsearch / OpenSearch clusters (`SEARCH_PROBE_ENGINE`).
 pub const SEARCH_PROBE_ENGINE: &str = "search";
 
+pub use search_sampler::probe_search_ssrf_policy;
 use search_sampler::sample_search_store_with_policy;
-pub use search_sampler::{
-    matches_glob, probe_search_ssrf_policy, read_search_connection, to_index_pattern,
-    SearchConnection,
-};
 use sql_sampler::sample_database;
 pub use sql_sampler::{
     quote_mysql_identifier, quote_postgres_identifier, quote_sql_server_identifier,
@@ -104,17 +95,7 @@ pub const MAX_VALUE_LENGTH: usize = 2_048;
 pub const MAX_CELLS_PER_TABLE: usize = 50_000;
 /// Maximum columns sampled per table (`MAX_COLUMNS_PER_TABLE`).
 pub const MAX_COLUMNS_PER_TABLE: usize = 250;
-/// Maximum documents sampled per search index pattern (`MAX_DOCUMENTS_PER_INDEX`).
-pub const MAX_DOCUMENTS_PER_INDEX: usize = 10_000;
-/// Search page size before halving (`SEARCH_PAGE_SIZE`).
-pub const SEARCH_PAGE_SIZE: usize = 200;
-/// Maximum fields collected per search index (`MAX_FIELDS_PER_INDEX`).
-pub const MAX_FIELDS_PER_INDEX: usize = 250;
-/// Maximum bytes accepted for a single search HTTP response before halving page size (10 MiB).
-const MAX_SEARCH_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
-/// What the values of the documents read of one index may take in memory, in MB.
-const MAX_VALUES_MB: usize = 256;
-/// Maximum consecutive table/index failures before stopping (`MAX_CONSECUTIVE_FAILURES`).
+/// Maximum consecutive table failures before stopping (`MAX_CONSECUTIVE_FAILURES`).
 const MAX_CONSECUTIVE_FAILURES: usize = 5;
 /// Maximum warnings kept in a scan result (`MAX_WARNINGS`).
 const MAX_WARNINGS: usize = 50;
@@ -122,7 +103,7 @@ const MAX_WARNINGS: usize = 50;
 const MAX_READ_LOG_ENTRIES: usize = 200;
 /// Table listing multiplier (`TABLE_LISTING_FACTOR`).
 const TABLE_LISTING_FACTOR: usize = 5;
-/// Maximum listed tables/indices (`MAX_LISTED_TABLES`).
+/// Maximum listed tables (`MAX_LISTED_TABLES`).
 const MAX_LISTED_TABLES: usize = 25_000;
 /// Large-table threshold for PostgreSQL `TABLESAMPLE SYSTEM` (`TABLESAMPLE_FACTOR`).
 const TABLESAMPLE_FACTOR: i64 = 20;
@@ -132,12 +113,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Lock timeout (`LOCK_TIMEOUT_IN_MS`).
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
-/// Search query server-side timeout (`SEARCH_TIMEOUT_IN_SECONDS`).
-const SEARCH_TIMEOUT_IN_SECONDS: u64 = 25;
-/// Maximum search request URL length (`MAX_SEARCH_URL_LENGTH`).
-const MAX_SEARCH_URL_LENGTH: usize = 3_500;
-/// Location separator between index pattern and field path (`LOCATION_SEPARATOR`).
-pub const LOCATION_SEPARATOR: &str = " \u{203a} ";
 /// Database application name (`APPLICATION_NAME` in `DatabaseSampler.ts`).
 const APPLICATION_NAME: &str = "oneuptime-data-security";
 
@@ -194,30 +169,6 @@ const SQL_SERVER_DATE_TYPES: &[&str] = &[
     "time",
 ];
 
-const SKIPPED_SEARCH_TYPES: &[&str] = &[
-    "binary",
-    "boolean",
-    "geo_point",
-    "geo_shape",
-    "point",
-    "shape",
-    "dense_vector",
-    "sparse_vector",
-    "knn_vector",
-    "rank_feature",
-    "rank_features",
-    "histogram",
-    "aggregate_metric_double",
-    "alias",
-    "join",
-    "percolator",
-    "completion",
-    "token_count",
-];
-
-const EXCLUDED_FROM_SOURCE_TYPES: &[&str] =
-    &["binary", "dense_vector", "sparse_vector", "knn_vector"];
-
 /// Maps a `DataStoreKind` to its Data Security probe engine (`getProbeEngineOfKind`).
 pub fn probe_engine_of_kind(kind: Option<&str>) -> Option<&'static str> {
     match kind?.trim() {
@@ -273,51 +224,6 @@ pub fn infer_engine_from_connection_string(connection_string: &str) -> Option<&'
     None
 }
 
-/// Extracts every secret from a search cluster connection string (`getSearchConnectionSecrets`):
-/// database secrets + `Authorization` header (with and without `Basic `/`ApiKey ` prefix) +
-/// `api_key` URL query parameter (raw and percent-encoded).
-pub fn search_connection_secrets(connection_string: &str) -> Vec<String> {
-    let mut secrets = connection_secrets(connection_string);
-    let mut add = |secret: String| {
-        if !secrets.contains(&secret) {
-            secrets.push(secret);
-        }
-    };
-
-    if let Ok(conn) = read_search_connection(connection_string) {
-        if let Some(auth) = conn.authorization {
-            if let Some(token) = auth
-                .strip_prefix("Basic ")
-                .or_else(|| auth.strip_prefix("ApiKey "))
-            {
-                add(token.to_string());
-            }
-            add(auth);
-        }
-    }
-
-    if let Ok(url) = Url::parse(connection_string.trim()) {
-        for (k, v) in url.query_pairs() {
-            if k == "api_key" && !v.is_empty() {
-                add(v.to_string());
-                let encoded = utf8_percent_encode(&v, NON_ALPHANUMERIC).to_string();
-                add(encoded);
-            }
-        }
-    }
-
-    secrets.retain(|s| utf16_len(s) >= 3);
-    secrets.sort_by_key(|s| std::cmp::Reverse(utf16_len(s)));
-    secrets
-}
-
-fn percent_decode(text: &str) -> Option<String> {
-    percent_decode_str(text)
-        .decode_utf8()
-        .ok()
-        .map(std::borrow::Cow::into_owned)
-}
-
 // ============================================================================
 // Work parsing & scan setup (`DataSecurityProbeScan.ts`)
 // ============================================================================
@@ -369,43 +275,6 @@ pub struct DataSecurityProbeStoreWork {
     pub password_fields: Vec<String>,
     /// Shadow data type drafts to count without creating findings.
     pub shadow_data_types: Vec<ShadowDraft>,
-}
-
-/// Endpoint exposure posture facts reported by a search-cluster scan (`DataStorePostureFacts`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DataStorePostureFacts {
-    /// ISO-8601 timestamp when checked.
-    pub read_at: String,
-    /// `"Network"` when checked from a customer's probe (`DataStorePostureReadFrom.Network`).
-    pub read_from: String,
-    /// Whether unauthenticated reads succeed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub anonymous_read: Option<Option<bool>>,
-    /// Whether unauthenticated writes succeed (`Some(None)` = unknowable).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub anonymous_write: Option<Option<bool>>,
-    /// Public internet read (`None` / `Some(None)` from a private probe unless `anonymousRead == false`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub public_read: Option<Option<bool>>,
-    /// Public internet write.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub public_write: Option<Option<bool>>,
-    /// Public network access (`Some(None)` from a private probe).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub public_network_access: Option<Option<bool>>,
-    /// Firewall open to all addresses (`Some(None)`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_to_all_addresses: Option<Option<bool>>,
-    /// Whether TLS is enforced (plaintext refused).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub encryption_in_transit_enforced: Option<Option<bool>>,
-    /// Minimum TLS version (`Some(None)` for HTTPS endpoints).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub minimum_tls_version: Option<Option<String>>,
-    /// Fact names that could not be determined from the probe's vantage point.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unknowable_facts: Vec<String>,
 }
 
 /// Full Data Security content scan result (`ContentScanResult` in `DataSecurityScanTypes.ts`).

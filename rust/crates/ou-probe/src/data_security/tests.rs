@@ -1,4 +1,4 @@
-use super::search_sampler::*;
+use super::search_sampler::resolve_and_pin_search_host;
 use super::*;
 use crate::test_support::serve;
 use axum::{
@@ -8,19 +8,24 @@ use axum::{
     routing::any,
     Json, Router,
 };
+use base64::Engine as _;
 use ou_data_classifier::ner_model::{
     build_synthetic_test_model_files, load_name_address_recognizer_unverified, EntityRecognizer,
     ModelBudget, ModelStoreBudget, CONFIG_FILE_NAME, MODEL_FILE_NAME, VOCABULARY_FILE_NAME,
 };
 use ou_data_classifier::recognized_entity::RecognizedEntity;
+use ou_data_source_reader::search_cluster::{read_search_connection, ClusterTls};
 use parking_lot::Mutex;
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use url::Url;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const STORE_ID: &str = "66666666-6666-4666-8666-666666666666";
+const LOCATION_SEPARATOR: &str = " \u{203a} ";
 
 #[test]
 fn validates_env_var_names_and_normalizes_allowed_values() {
@@ -85,13 +90,13 @@ fn scrubs_database_and_search_api_key_secrets_from_errors() {
 }
 
 #[test]
-fn parses_search_connections_and_index_patterns_and_globs() -> TestResult {
+fn parses_search_connections() -> TestResult {
     let url_conn = read_search_connection(
         "https://reader:pw%21@search.internal:9200/es/?verify_certificate=false",
     )?;
     assert_eq!(url_conn.base_url, "https://search.internal:9200/es");
-    assert!(url_conn.is_https);
-    assert!(url_conn.danger_accept_invalid_certs);
+    assert!(url_conn.is_https());
+    assert_eq!(url_conn.tls, ClusterTls::Unverified);
     assert!(url_conn
         .authorization
         .as_deref()
@@ -105,12 +110,6 @@ fn parses_search_connections_and_index_patterns_and_globs() -> TestResult {
         .authorization
         .as_deref()
         .is_some_and(|a| a.starts_with("ApiKey ")));
-
-    assert_eq!(to_index_pattern("logstash-2026.11.27"), "logstash-*");
-    assert_eq!(to_index_pattern("orders"), "orders");
-    assert!(matches_glob("audit-2026-11", "audit-*"));
-    assert!(matches_glob("customers", "CUSTOMERS"));
-    assert!(!matches_glob("orders", "audit-*"));
     Ok(())
 }
 
@@ -178,7 +177,10 @@ async fn scans_mock_elasticsearch_with_get_only_posture_and_classification() -> 
         methods: Arc<Mutex<Vec<(String, String)>>>,
     }
     let state = MockEs::default();
-    let expected_auth = to_basic_authorization("reader", "EsSecretPassword!");
+    let expected_auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("reader:EsSecretPassword!")
+    );
     let expected_auth_c = expected_auth.clone();
 
     let app = Router::new()
