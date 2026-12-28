@@ -722,6 +722,38 @@ mod tests {
         assert!(validate_read_only_sql("SELECT * FROM url('http://x')").is_err());
         assert!(validate_read_only_sql("SELECT url, share FROM events").is_ok());
 
+        // Non-ASCII PostgreSQL dollar-quote tags must not hide stacked statements or blocked calls.
+        for refused in [
+            "SELECT $é$'$é$; DROP TABLE users; -- '",
+            "SELECT $é$'$é$, pg_read_file('/etc/passwd') -- '",
+            r#"SELECT $é$'$é$, "pg_read_file"('/etc/passwd') -- '"#,
+            "SELECT $α1$'$α1$; DELETE FROM users -- '",
+            "SELECT $tag_日本語$'$tag_日本語$; UPDATE users SET x = 1 -- '",
+            "SELECT $§$'$§$; DROP TABLE users -- '",
+            "SELECT $é$unterminated",
+        ] {
+            for dialect in [SqlReadOnlyDialect::Generic, SqlReadOnlyDialect::Postgres] {
+                assert!(
+                    validate_read_only_sql_for_dialect(refused, dialect).is_err(),
+                    "must refuse under {dialect:?}: {refused}"
+                );
+            }
+        }
+        for benign in [
+            "SELECT $é$hello$é$",
+            "SELECT $α1$a;b$α1$",
+            "SELECT $§$hello;world$§$",
+        ] {
+            assert!(
+                validate_read_only_sql_for_dialect(benign, SqlReadOnlyDialect::Postgres).is_ok(),
+                "Postgres dialect should allow benign dollar quote: {benign}"
+            );
+            assert!(
+                validate_read_only_sql_for_dialect(benign, SqlReadOnlyDialect::Generic).is_err(),
+                "Generic dialect rejects dollar quotes: {benign}"
+            );
+        }
+
         let start = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
             .map(|d| d.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now());

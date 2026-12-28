@@ -170,8 +170,9 @@ fn copy_quoted(chars: &mut Chars<'_>, out: &mut String, quote: char, backslash_e
 }
 
 /// The tag of a dollar quote starting at the beginning of `rest` (`$$` or
-/// `$name$`), if it starts one: a tag is an identifier that does not start
-/// with a digit, so `$1` is a parameter and not a quote.
+/// `$name$`), if it starts one: matches PostgreSQL `scan.l` (`dolq_start` /
+/// `dolq_cont`), so non-ASCII bytes are valid tag characters and `$1` is a
+/// parameter rather than a quote.
 fn dollar_tag(rest: &str) -> Option<String> {
     let body = rest.strip_prefix('$')?;
     let end = body.find('$')?;
@@ -179,8 +180,10 @@ fn dollar_tag(rest: &str) -> Option<String> {
     let valid = tag
         .chars()
         .next()
-        .is_none_or(|first| first.is_alphabetic() || first == '_')
-        && tag.chars().all(|c| c.is_alphanumeric() || c == '_');
+        .is_none_or(|first| first.is_ascii_alphabetic() || first == '_' || !first.is_ascii())
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii());
     valid.then(|| format!("${tag}$"))
 }
 
@@ -255,6 +258,15 @@ mod tests {
                 "DO $outer$ BEGIN EXECUTE $q$SELECT 1;$q$; END $outer$",
                 "SELECT 2"
             ]
+        );
+    }
+
+    #[test]
+    fn non_ascii_dollar_quote_tags_keep_semicolons() {
+        let sql = "SELECT $é$a;b$é$; SELECT $§$c;d$§$; SELECT 3";
+        assert_eq!(
+            split_statements(sql),
+            vec!["SELECT $é$a;b$é$", "SELECT $§$c;d$§$", "SELECT 3"]
         );
     }
 

@@ -135,7 +135,10 @@ fn scan_quoted(
 
 fn dollar_tag(chars: &[char], start: usize) -> Option<String> {
     let mut end = start + 1;
-    while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+    // PostgreSQL scan.l: dolq_start [A-Za-z\200-\377_], dolq_cont [A-Za-z\200-\377_0-9].
+    while end < chars.len()
+        && (chars[end].is_ascii_alphanumeric() || chars[end] == '_' || !chars[end].is_ascii())
+    {
         end += 1;
     }
     let tag_is_word = end == start + 1 || !chars[start + 1].is_ascii_digit();
@@ -363,6 +366,58 @@ mod tests {
         assert!(blank_strings.contains(r#""pg_read_file""#));
         assert!(!blank_strings.contains("/etc/passwd"));
         assert!(!blank_strings.contains("pg_read_file()"));
+        Ok(())
+    }
+
+    #[test]
+    fn non_ascii_dollar_quote_tags_prevent_parser_desync() -> Result<(), String> {
+        for smuggled in [
+            "SELECT $é$'$é$; DROP TABLE users; -- '",
+            "SELECT $α1$'$α1$; COMMIT; DELETE FROM users -- '",
+            "SELECT $tag_日本語$'$tag_日本語$; INSERT INTO users VALUES (1) -- '",
+            "SELECT $§$'$§$; DROP TABLE users -- '",
+        ] {
+            let stripped = strip_postgres_literals_and_comments(smuggled)?;
+            assert!(
+                stripped.contains(';'),
+                "non-ASCII dollar-quote tag must expose stacked semicolon: {smuggled} -> {stripped}"
+            );
+        }
+
+        // Quoted host-access function call after a non-ASCII dollar-quoted single quote is exposed.
+        let host_call = r#"SELECT $é$'$é$, "pg_read_file"('/etc/passwd') -- '"#;
+        let blank_strings = strip_postgres_comments_and_string_literals(host_call)?;
+        assert!(
+            blank_strings.contains(r#""pg_read_file""#),
+            "{blank_strings}"
+        );
+
+        // Benign non-ASCII dollar-quoted literals blank cleanly without leaking inner semicolons.
+        for benign in [
+            "SELECT $é$a;b$é$",
+            "SELECT $α1$COMMIT; DROP TABLE x;$α1$",
+            "SELECT $§$hello;world$§$",
+        ] {
+            let stripped = strip_postgres_literals_and_comments(benign)?;
+            assert!(!stripped.contains(';'), "{benign} -> {stripped}");
+        }
+
+        // Unterminated non-ASCII dollar quotes and adjacent identifiers fail closed.
+        for invalid in [
+            "SELECT $é$unterminated",
+            "SELECT $§$unterminated",
+            "SELECT a$é$x$é$",
+            "SELECT 1$é$x$é$",
+        ] {
+            assert!(
+                strip_postgres_literals_and_comments(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+
+        // Positional parameters beginning with an ASCII digit are never dollar-quote tags.
+        let param = strip_postgres_literals_and_comments("SELECT $1 + $2")?;
+        assert!(param.contains("$1") && param.contains("$2"), "{param}");
         Ok(())
     }
 }
