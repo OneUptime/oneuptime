@@ -16,7 +16,7 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{
@@ -552,7 +552,14 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
         )
         .await?;
 
-    // 3. Exchange authorization code for access + refresh tokens
+    // 3. Exchange authorization code for access + refresh tokens (and verify lastUsedAt renewed)
+    let client_uuid = Uuid::parse_str(&reg.client_id)?;
+    let aged_used_at = t0 - ChronoDuration::days(45);
+    sqlx::query(r#"UPDATE "McpOAuthClient" SET "lastUsedAt" = $2 WHERE _id = $1"#)
+        .bind(client_uuid)
+        .bind(aged_used_at)
+        .execute(&pool)
+        .await?;
     let tok1 = oauth
         .exchange_token(
             TokenEndpointParams {
@@ -566,6 +573,15 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
             t0,
         )
         .await?;
+    let auth_used_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "lastUsedAt" FROM "McpOAuthClient" WHERE _id = $1"#)
+            .bind(client_uuid)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        auth_used_at.is_some_and(|at| at >= t0 - ChronoDuration::seconds(1)),
+        "expected McpOAuthClient.lastUsedAt to be set on authorization_code exchange, got {auth_used_at:?}"
+    );
 
     // 4. Authenticate access token against live PG
     let principal = oauth
@@ -576,7 +592,15 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
     assert_eq!(principal.project_id, project_id.to_string());
     assert!(principal.can_write);
 
-    // 5. Refresh token rotation + reuse inside 60s grace window succeeds
+    // 5. Refresh token rotation + reuse inside 60s grace window succeeds, and renews
+    //    McpOAuthClient.lastUsedAt when older than a day (at most once per day).
+    let stale_used_at = t0 - ChronoDuration::days(80);
+    sqlx::query(r#"UPDATE "McpOAuthClient" SET "lastUsedAt" = $2 WHERE _id = $1"#)
+        .bind(client_uuid)
+        .bind(stale_used_at)
+        .execute(&pool)
+        .await?;
+    let refresh_t1 = t0 + ChronoDuration::seconds(10);
     let tok2 = oauth
         .exchange_token(
             TokenEndpointParams {
@@ -585,10 +609,19 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
                 ..TokenEndpointParams::default()
             },
             Some(&basic),
-            t0 + ChronoDuration::seconds(10),
+            refresh_t1,
         )
         .await?;
     assert_ne!(tok2.refresh_token, tok1.refresh_token);
+    let renewed_used_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "lastUsedAt" FROM "McpOAuthClient" WHERE _id = $1"#)
+            .bind(client_uuid)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        renewed_used_at.is_some_and(|at| at >= refresh_t1 - ChronoDuration::seconds(1)),
+        "expected McpOAuthClient.lastUsedAt to be renewed after refresh, got {renewed_used_at:?}"
+    );
 
     let tok2_grace = oauth
         .exchange_token(
@@ -602,6 +635,13 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
         )
         .await?;
     assert_ne!(tok2_grace.access_token, tok2.access_token);
+    // Within 24h, lastUsedAt is not rewritten on every refresh.
+    let kept_used_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "lastUsedAt" FROM "McpOAuthClient" WHERE _id = $1"#)
+            .bind(client_uuid)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept_used_at, renewed_used_at);
 
     // 6. Replay of consumed refresh token AFTER grace period revokes the entire grant family!
     let replay_time = t0 + ChronoDuration::seconds(10 + REFRESH_REUSE_GRACE_SECS + 5);

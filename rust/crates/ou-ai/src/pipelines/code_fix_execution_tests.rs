@@ -239,6 +239,27 @@ async fn covers_runner_llm_parsers_refusals_and_completion_helpers() -> TestResu
     let fb = parse_runner_llm_messages(&fallback_body);
     assert_eq!(fb.len(), 2);
 
+    // 1b. Source code in runner messages must reach the model verbatim (never redacted into code).
+    let source_fixture = concat!(
+        "const password = process.env.DB_PASSWORD;\n",
+        "interface LoginProps { password: string; contact: 'ops@acme.test'; }\n",
+        "uses: actions/checkout@0123456789abcdef0123456789abcdef01234567\n",
+        "const icon = \"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\";\n",
+        "const dsn = \"postgres://shop:${POSTGRES_PASSWORD}@db/shop\";\n",
+    );
+    let mut raw_body = Map::new();
+    raw_body.insert(
+        "messages".to_string(),
+        json!([
+            { "role": "tool", "toolCallId": "read-1", "content": source_fixture },
+            { "role": "user", "content": "secret=settings.SECRET_KEY)" }
+        ]),
+    );
+    let raw_msgs = parse_runner_llm_messages(&raw_body);
+    assert_eq!(raw_msgs.len(), 2);
+    assert_eq!(raw_msgs[0].content, source_fixture);
+    assert_eq!(raw_msgs[1].content, "secret=settings.SECRET_KEY)");
+
     // 2. parse_runner_llm_tools: global runner strips command tool, project agent keeps it
     let global_runner = AiAgentRecord {
         id: Uuid::new_v4().to_string(),

@@ -289,6 +289,23 @@ pub fn matches_code_owners_pattern(pattern: &str, file_path: &str) -> bool {
         .chain(trimmed.split('/').filter(|part| !part.is_empty()))
         .collect();
     let names: Vec<&str> = path.split('/').filter(|name| !name.is_empty()).collect();
+    // Patterns whose last segment holds a single-segment wildcard (`*` or `?`, not `**`),
+    // such as `docs/*` or `/infra/*.tf`, match only the whole file path so `docs/*` owns
+    // files directly in `docs/` without swallowing nested subdirectories (GitHub & GitLab
+    // CODEOWNERS rules). Patterns naming a folder (`docs/`, `/docs`, `docs/*/`) still own
+    // everything beneath that folder.
+    let whole_path_only = !only_folders
+        && parts
+            .last()
+            .is_some_and(|part| *part != "**" && (part.contains('*') || part.contains('?')));
+    if whole_path_only {
+        return matches_all(
+            &parts,
+            &names,
+            |part| *part == "**",
+            |part, name| matches_pattern_part(part, name),
+        );
+    }
     // The file itself, or a folder it is in: a pattern that names a folder owns everything in
     // it. One ending in "/" names only a folder.
     let longest = if only_folders {
@@ -503,7 +520,15 @@ mod tests {
             ("/docs", "src/docs/readme.md", false),
             ("/docs", "docs/deep/readme.md", true),
             ("src/*", "src/a.ts", true),
-            ("src/*", "src/deep/a.ts", true),
+            ("src/*", "src/deep/a.ts", false),
+            ("docs/*", "docs/getting-started.md", true),
+            ("docs/*", "docs/build-app/troubleshooting.md", false),
+            ("/app/*", "app/x.txt", true),
+            ("/app/*", "app/deep/x.txt", false),
+            ("docs/*/", "docs/build-app/troubleshooting.md", true),
+            ("docs/*/", "docs/getting-started.md", false),
+            ("*.ts", "foo.ts/bar.js", false),
+            ("docs/**", "docs/build-app/troubleshooting.md", true),
             ("src/**/a.ts", "src/x/y/a.ts", true),
             ("src/**/a.ts", "src/a.ts", true),
             ("src/?.ts", "src/a.ts", true),
@@ -536,6 +561,14 @@ mod tests {
         assert!(owners(file, "src/secret.ts").is_empty());
         assert_eq!(owners(file, "docs/with space.md"), vec!["@writer"]);
         assert_eq!(owners(file, "#hash.md"), vec!["@hasher"]);
+
+        // GitHub/GitLab CODEOWNERS precedence: `/app/*` and `docs/*` must not override
+        // nested subdirectories owned by `*` or `/docs/api/`.
+        let nested = "* @root\n/app/* @direct\n/docs/api/ @api-team\ndocs/* @docs-team\n";
+        assert_eq!(owners(nested, "app/x.txt"), vec!["@direct"]);
+        assert_eq!(owners(nested, "app/deep/x.txt"), vec!["@root"]);
+        assert_eq!(owners(nested, "docs/intro.md"), vec!["@docs-team"]);
+        assert_eq!(owners(nested, "docs/api/endpoints.md"), vec!["@api-team"]);
     }
 
     #[test]

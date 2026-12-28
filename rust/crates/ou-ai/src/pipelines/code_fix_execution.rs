@@ -691,8 +691,11 @@ pub(super) fn parse_runner_llm_messages(body: &Map<String, Value>) -> Vec<LLMMes
                 .unwrap_or("user")
                 .trim()
                 .to_ascii_lowercase();
-            let raw_content = obj.get("content").and_then(Value::as_str).unwrap_or("");
-            let content = sanitize_untrusted_code_fix_text(raw_content);
+            let content = obj
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             match role.as_str() {
                 "system" => parsed.push(LLMMessage::system(content)),
                 "assistant" => {
@@ -740,7 +743,7 @@ pub(super) fn parse_runner_llm_messages(body: &Map<String, Value>) -> Vec<LLMMes
     let prompt = opt_str(body, "prompt").unwrap_or("Continue code fix");
     vec![
         LLMMessage::system("You are OneUptime AI Code-Fix assistant."),
-        LLMMessage::user(sanitize_untrusted_code_fix_text(prompt)),
+        LLMMessage::user(prompt.to_string()),
     ]
 }
 

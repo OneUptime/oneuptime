@@ -367,6 +367,14 @@ pub trait McpOAuthStore: Send + Sync + std::fmt::Debug {
     /// Looks up a registered OAuth client by `client_id`.
     async fn find_client(&self, client_id: &str) -> Result<Option<RegisteredOAuthClient>, String>;
 
+    /// Updates `"McpOAuthClient"."lastUsedAt"` when it is missing or older than a day
+    /// (`McpOAuthClientService.touchLastUsed`), keeping active clients out of 90-day cleanup.
+    async fn touch_client_last_used(
+        &self,
+        client_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), String>;
+
     /// Atomically creates a pending grant (`"McpOAuthGrant"`) and its initial authorization
     /// code (`"McpOAuthToken"`).
     async fn create_grant_with_code(
@@ -431,6 +439,7 @@ pub trait McpOAuthStore: Send + Sync + std::fmt::Debug {
 #[derive(Debug, Default)]
 struct OAuthMemoryState {
     clients: HashMap<String, RegisteredOAuthClient>,
+    client_last_used_at: HashMap<String, DateTime<Utc>>,
     grants: HashMap<String, OAuthGrantRecord>,
     /// Keyed strictly by unkeyed SHA-256 hex digest of the token.
     tokens_by_hash: HashMap<String, StoredOAuthToken>,
@@ -449,6 +458,23 @@ impl InMemoryMcpOAuthStore {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Returns the last-used timestamp recorded for `client_id`, if present.
+    pub fn client_last_used_at(&self, client_id: &str) -> Option<DateTime<Utc>> {
+        self.inner
+            .read()
+            .client_last_used_at
+            .get(client_id)
+            .copied()
+    }
+
+    /// Sets the stored `lastUsedAt` timestamp for `client_id` in tests.
+    pub fn set_client_last_used_at(&self, client_id: &str, when: DateTime<Utc>) {
+        self.inner
+            .write()
+            .client_last_used_at
+            .insert(client_id.to_owned(), when);
+    }
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -457,17 +483,40 @@ impl McpOAuthStore for InMemoryMcpOAuthStore {
     async fn insert_client(
         &self,
         client: &RegisteredOAuthClient,
-        _now: DateTime<Utc>,
+        now: DateTime<Utc>,
     ) -> Result<(), String> {
-        self.inner
-            .write()
+        let mut store = self.inner.write();
+        store
             .clients
             .insert(client.client_id.clone(), client.clone());
+        store
+            .client_last_used_at
+            .insert(client.client_id.clone(), now);
         Ok(())
     }
 
     async fn find_client(&self, client_id: &str) -> Result<Option<RegisteredOAuthClient>, String> {
         Ok(self.inner.read().clients.get(client_id).cloned())
+    }
+
+    async fn touch_client_last_used(
+        &self,
+        client_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let mut store = self.inner.write();
+        if !store.clients.contains_key(client_id) {
+            return Ok(());
+        }
+        let threshold = now - ChronoDuration::days(1);
+        let should_update = store
+            .client_last_used_at
+            .get(client_id)
+            .is_none_or(|prev| *prev < threshold);
+        if should_update {
+            store.client_last_used_at.insert(client_id.to_owned(), now);
+        }
+        Ok(())
     }
 
     async fn create_grant_with_code(
@@ -1014,11 +1063,21 @@ impl McpOAuthServer {
                 params.client_secret.as_deref(),
             )
             .await?;
-        if is_authorization_code {
-            self.exchange_auth_code(&client, &params, now).await
+        let issued = if is_authorization_code {
+            self.exchange_auth_code(&client, &params, now).await?
         } else {
-            self.exchange_refresh_token(&client, &params, now).await
+            self.exchange_refresh_token(&client, &params, now).await?
+        };
+        if !client.is_cimd {
+            if let Err(error) = self
+                .store
+                .touch_client_last_used(&client.client_id, now)
+                .await
+            {
+                tracing::warn!(%error, "MCP OAuth: could not update client lastUsedAt.");
+            }
         }
+        Ok(issued)
     }
 
     async fn exchange_auth_code(

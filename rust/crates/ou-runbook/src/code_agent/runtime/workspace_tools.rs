@@ -169,21 +169,28 @@ impl WorkspaceToolRuntime {
         match res {
             Ok(done) => {
                 self.narration = done.narration;
-                let redacted = self.redactor.redact(&done.output, &[]);
+                // Only shell command output is redacted: workspace file tools (read_file,
+                // search_files, etc.) must pass source code to the model verbatim so edits
+                // never write "[redacted]" into the customer's repository.
+                let output = if name == "run_command" {
+                    self.redactor.redact(&done.output, &[])
+                } else {
+                    done.output
+                };
                 // These two show a window, which keeps to its size by itself and says where it
                 // ends. Shortened as well, it would lose its middle.
                 if matches!(name, "read_file" | "read_tool_output") {
-                    return (redacted, false);
+                    return (output, false);
                 }
                 // As Node: a long output shows its start and its end; the whole of it is
                 // kept for read_tool_output.
-                match shorten_tool_output(&self.saved_outputs.next_id(), &redacted) {
+                match shorten_tool_output(&self.saved_outputs.next_id(), &output) {
                     Some(shown) => {
                         let label = narration::label(&self.redactor, name, args);
-                        self.saved_outputs.keep(label, redacted);
+                        self.saved_outputs.keep(label, output);
                         (shown, false)
                     }
-                    None => (redacted, false),
+                    None => (output, false),
                 }
             }
             Err(err) => {

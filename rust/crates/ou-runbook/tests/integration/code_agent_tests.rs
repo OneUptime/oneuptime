@@ -609,6 +609,85 @@ async fn workspace_guard_traversal_symlink_git_and_all_thirteen_tools(
         .await;
     assert!(!err);
     assert!(content.contains("'new'"));
+    // 3b. read_file and search_files preserve source lines verbatim (never replacing code with
+    //     [redacted]), while run_command still redacts printed secrets.
+    let db_source = concat!(
+        "const dsn = \"postgres://shop:${POSTGRES_PASSWORD}@db/shop\";\n",
+        "const password = process.env.DB_PASSWORD;\n",
+        "const contact = \"ops@acme.test\";\n",
+        "const icon = \"data:image/png;base64,iVBORw0KGgo=\";\n",
+    );
+    fs::write(guard.root().join("src/db.js"), db_source)?;
+    let (db_read, err) = rt
+        .execute_tool(
+            "read_file",
+            &json!({ "path": "src/db.js" }),
+            true,
+            &mut repro,
+        )
+        .await;
+    assert!(!err);
+    assert!(
+        db_read.contains("postgres://shop:${POSTGRES_PASSWORD}@db/shop"),
+        "{db_read}"
+    );
+    assert!(db_read.contains("process.env.DB_PASSWORD"), "{db_read}");
+    assert!(db_read.contains("ops@acme.test"), "{db_read}");
+    assert!(
+        db_read.contains("data:image/png;base64,iVBORw0KGgo="),
+        "{db_read}"
+    );
+    assert!(!db_read.contains("[redacted"), "{db_read}");
+    let reconstructed: String = db_read
+        .lines()
+        .filter_map(|line| line.split_once('\t').map(|(_, text)| format!("{text}\n")))
+        .collect();
+    let (_, err) = rt
+        .execute_tool(
+            "write_file",
+            &json!({ "path": "src/db.js", "content": reconstructed }),
+            true,
+            &mut repro,
+        )
+        .await;
+    assert!(!err);
+    assert_eq!(
+        fs::read_to_string(guard.root().join("src/db.js"))?,
+        db_source
+    );
+    let (search_out, err) = rt
+        .execute_tool(
+            "search_files",
+            &json!({ "pattern": "POSTGRES_PASSWORD" }),
+            true,
+            &mut repro,
+        )
+        .await;
+    assert!(!err);
+    assert!(
+        search_out.contains("postgres://shop:${POSTGRES_PASSWORD}@db/shop"),
+        "{search_out}"
+    );
+    let (_, err) = rt
+        .execute_tool(
+            "delete_file",
+            &json!({ "path": "src/db.js" }),
+            true,
+            &mut repro,
+        )
+        .await;
+    assert!(!err);
+    let (cmd_out, err) = rt
+        .execute_tool(
+            "run_command",
+            &json!({ "command": "printf '%s\\n' 'postgres://shop:supersecret@db/shop'" }),
+            true,
+            &mut repro,
+        )
+        .await;
+    assert!(!err);
+    assert!(!cmd_out.contains("supersecret"), "{cmd_out}");
+    assert!(cmd_out.contains("[redacted]"), "{cmd_out}");
     // 4. list_directory
     let (ls, err) = rt
         .execute_tool("list_directory", &json!({ "path": "." }), true, &mut repro)

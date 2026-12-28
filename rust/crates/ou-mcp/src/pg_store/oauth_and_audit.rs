@@ -312,6 +312,34 @@ impl McpOAuthStore for PgMcpOAuthStore {
         }))
     }
 
+    async fn touch_client_last_used(
+        &self,
+        client_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let Ok(client_uuid) = Uuid::parse_str(client_id.trim()) else {
+            return Ok(());
+        };
+        let threshold = now - chrono::Duration::days(1);
+        sqlx::query(
+            r#"
+            UPDATE "McpOAuthClient"
+            SET "lastUsedAt" = $2,
+                "updatedAt" = $2
+            WHERE _id = $1
+              AND "deletedAt" IS NULL
+              AND ("lastUsedAt" IS NULL OR "lastUsedAt" < $3)
+            "#,
+        )
+        .bind(client_uuid)
+        .bind(now)
+        .bind(threshold)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("failed to touch McpOAuthClient.lastUsedAt: {e}"))?;
+        Ok(())
+    }
+
     /// The grant is pending until its client collects the tokens, so it lapses with the code
     /// (`createPendingGrant`); collecting them, and every refresh, moves its end on. Written
     /// through `PgService::create_with` so the project audit log records who approved the client,
