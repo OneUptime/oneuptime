@@ -347,16 +347,28 @@ impl PgService {
         )?;
 
         refuse_an_id_from_the_caller(&raw_data, &props)?;
-        let rbac_res =
-            self.config
-                .rbac
-                .check_create_permission(table, &raw_data, &props, fields_left_out)?;
+        let hooks = hooks.filter(|_| !props.ignore_hooks);
+        // A new project (`Project`, `tenant_column == Some("_id")`) resolves its own plan in
+        // `on_before_create` (`ProjectHooks`, matching Node's `ProjectService.getNewProjectProps`).
+        // Defer per-column billing checks until after `on_before_create` so settings are checked
+        // against the new project's plan rather than the request's prior project (or none).
+        let defer_column_billing = hooks.is_some() && table.tenant_column == Some("_id");
+        let pre_hook_plan = props.current_plan;
+        let rbac_res = self
+            .config
+            .rbac
+            .check_create_permission_with_column_billing(
+                table,
+                &raw_data,
+                &props,
+                fields_left_out,
+                !defer_column_billing,
+            )?;
         refuse_values_no_switch_stores(table, &raw_data)?;
         refuse_unknown_time_zones(table, &raw_data)?;
         let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
         // What is taken out of the create, or written over, may be anything.
         refuse_values_that_are_no_id(table, &rbac_res.data, &server_only_sent)?;
-        let hooks = hooks.filter(|_| !props.ignore_hooks);
         let mut data = rbac_res.data;
         // Read off what the caller sent, before anything is added to it.
         let picks = archived_picks::picks_of(table, &data, &props);
@@ -408,6 +420,13 @@ impl PgService {
                 // What a hook set, too, for everything that reads the write from here on.
                 make_switches_booleans(table, &mut on_create.create_by.data);
                 refuse_server_only_columns_sent(table, &server_only_sent, &on_create.create_by)?;
+                if defer_column_billing || on_create.create_by.props.current_plan != pre_hook_plan {
+                    self.config.rbac.check_create_column_billing_permissions(
+                        table,
+                        &on_create.create_by.data,
+                        &on_create.create_by.props,
+                    )?;
+                }
                 self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
                 // And after them, when they named another parent, or other records.
                 boxed(|| {

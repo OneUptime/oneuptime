@@ -8,7 +8,10 @@ use crate::hooks::{
     DeleteBy, FailedStatement, HookContext, OnCreate, OnDelete, OnFind, OnUpdate, UpdateBy,
 };
 use crate::metadata::find_table;
-use crate::props::{PermissionScope, PlanType, UserPermission, UserTenantAccessPermission};
+use crate::props::{
+    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
 use crate::query::{
     sanitize_select, validate_uuid, CompiledSql, SortDirection, SortItem, SqlParam, EXAMPLE_UUID,
 };
@@ -4544,5 +4547,202 @@ fn a_condition_keeps_its_parameters_in_a_statement_that_has_others() -> Result<(
             "{unknown}"
         );
     }
+    Ok(())
+}
+
+/// Hook mimicking `ProjectHooks::on_before_create` setting `create_by.props.current_plan`
+/// from `paymentProviderPlanId` (Node's `ProjectService.getNewProjectProps`, `#21240`).
+struct NewProjectPlanHook;
+
+#[async_trait]
+impl ModelHooks for NewProjectPlanHook {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if let Some(plan_name) = create_by
+            .data
+            .get("paymentProviderPlanId")
+            .and_then(Value::as_str)
+        {
+            if let Some(plan) = PlanType::parse(plan_name) {
+                create_by.props.current_plan = Some(plan);
+                create_by.props.is_subscription_unpaid = false;
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+#[tokio::test]
+async fn project_create_checks_plan_gated_columns_against_the_new_projects_plan(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let project = find_table("Project").ok_or("Project table")?;
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Project", Arc::new(NewProjectPlanHook))?;
+    let executor = Arc::new(InMemoryPgExecutor::new());
+    let service = PgService::new(
+        executor,
+        PgServiceConfig {
+            rbac: RbacEngine::new().with_billing_enabled(true),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    let make_row = |name: &str, plan: &str, extras: Value| -> PgRow {
+        let mut row = Map::new();
+        row.insert("name".to_string(), json!(name));
+        row.insert("paymentProviderPlanId".to_string(), json!(plan));
+        if let Some(map) = extras.as_object() {
+            for (k, v) in map {
+                row.insert(k.clone(), v.clone());
+            }
+        }
+        row
+    };
+
+    let signed_in_user = |tenant: Option<&str>, plan: Option<PlanType>| -> InteractionProps {
+        let mut props = InteractionProps::for_user(U1, tenant);
+        props.current_plan = plan;
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: tenant.into_iter().map(str::to_string).collect(),
+            global_permissions: vec!["User".to_string(), "CurrentUser".to_string()],
+        });
+        props
+    };
+
+    // 1. Free project with Enterprise-only column and NO tenantid (normal create): MUST fail 402.
+    let no_tenant = signed_in_user(None, None);
+    let err = service
+        .create(
+            project,
+            make_row("Free No Tenant", "Free", json!({ "enableAuditLogs": true })),
+            &no_tenant,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("Free project with enableAuditLogs must fail")?;
+    assert!(
+        matches!(err, DbError::PaymentRequired(_)),
+        "expected 402 PaymentRequired, got {err:?}"
+    );
+
+    // 2. Free project created from an Enterprise project's session: MUST fail 402 (no plan borrow).
+    let from_enterprise = signed_in_user(Some(P1), Some(PlanType::Enterprise));
+    let err = service
+        .create(
+            project,
+            make_row(
+                "Free From Ent",
+                "Free",
+                json!({ "enableAuditLogs": true, "storeSystemEventsInAuditLogs": true }),
+            ),
+            &from_enterprise,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("Free project from Enterprise session with enableAuditLogs must fail")?;
+    assert!(
+        matches!(err, DbError::PaymentRequired(_)),
+        "expected 402 PaymentRequired, got {err:?}"
+    );
+
+    // 3. Enterprise project created from a Free project's session: MUST succeed (no false 402).
+    let from_free = signed_in_user(Some(P1), Some(PlanType::Free));
+    service
+        .create(
+            project,
+            make_row(
+                "Ent From Free",
+                "Enterprise",
+                json!({ "enableAuditLogs": true, "auditLogsRetentionInDays": 90 }),
+            ),
+            &from_free,
+            Vec::new(),
+        )
+        .await?;
+
+    // 4. Enterprise project from a session whose existing project plan is unknown: MUST succeed.
+    let from_unknown_plan = signed_in_user(Some(P1), None);
+    service
+        .create(
+            project,
+            make_row(
+                "Ent Unknown Plan",
+                "Enterprise",
+                json!({ "enableAuditLogs": true }),
+            ),
+            &from_unknown_plan,
+            Vec::new(),
+        )
+        .await?;
+
+    // 5. Free project sending only default values (off): MUST succeed on every plan.
+    service
+        .create(
+            project,
+            make_row(
+                "Free Defaults",
+                "Free",
+                json!({
+                    "enableAuditLogs": false,
+                    "storeSystemEventsInAuditLogs": false
+                }),
+            ),
+            &no_tenant,
+            Vec::new(),
+        )
+        .await?;
+
+    // 6. Enterprise-only column refused on Growth and Scale, allowed on Enterprise (from Free).
+    for plan_name in ["Growth", "Scale"] {
+        let err = service
+            .create(
+                project,
+                make_row(
+                    &format!("{plan_name} Audit Retention"),
+                    plan_name,
+                    json!({ "auditLogsRetentionInDays": 90 }),
+                ),
+                &from_enterprise,
+                Vec::new(),
+            )
+            .await
+            .err()
+            .ok_or("non-Enterprise project with auditLogsRetentionInDays must fail")?;
+        assert!(
+            matches!(err, DbError::PaymentRequired(_)),
+            "expected 402 PaymentRequired for {plan_name}, got {err:?}"
+        );
+    }
+    service
+        .create(
+            project,
+            make_row(
+                "Ent Store System Events",
+                "Enterprise",
+                json!({ "storeSystemEventsInAuditLogs": true }),
+            ),
+            &from_free,
+            Vec::new(),
+        )
+        .await?;
+
+    // 7. Master admin bypasses plan gate on Free project.
+    let mut master = signed_in_user(None, None);
+    master.is_master_admin = true;
+    service
+        .create(
+            project,
+            make_row("Master Free", "Free", json!({ "enableAuditLogs": true })),
+            &master,
+            Vec::new(),
+        )
+        .await?;
+
     Ok(())
 }
