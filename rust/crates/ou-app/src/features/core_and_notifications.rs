@@ -30,10 +30,7 @@ use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, Do
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::site_links::DocsSiteLinksReader;
 use ou_frontend_host::spa::{InstallScriptHost, ProductBrandingProvider};
-use ou_notifications::email_service::MailService;
-use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::messaging_push::{ExpoPushClient, TelegramClient, WhatsAppClient};
-use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
 use ou_notifications::remediation_approval::{
     RemediationApprovalPresses, RemediationPress, RemediationPressOutcome,
 };
@@ -57,8 +54,6 @@ use ou_workers::queues::QueueName;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use crate::database::AppDatabase;
-use crate::datastores::Datastores;
 use crate::enterprise::{EnterpriseBranding, EnterpriseContext, EnterpriseModule};
 use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
@@ -284,29 +279,6 @@ const OLDER_SERVERS_ROUTER: &str = "ou_domain_incidents::live_notifications::old
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
-
-/// What a message the server sends for a project outside `ChannelDispatcher` - a workflow's text
-/// or call - is held to, and paid with (#15518): a master admin's block, the project's switch for
-/// a paid channel, its balance where the server bills, at the costs it is configured with; the
-/// owners told by `mail` once a channel off or a balance used up holds a message back.
-pub(crate) fn project_send_checks(
-    datastores: &Datastores,
-    database: &AppDatabase,
-    env: &EnvSource,
-    mail: Arc<MailService>,
-    public_base_url: String,
-) -> ProjectSendChecks {
-    ProjectSendChecks::new(
-        datastores.postgres.clone(),
-        Arc::new(
-            PgEmailStore::new(database.service())
-                .with_enterprise_features(database.enterprise_features()),
-        ),
-        crate::billing_enabled(env),
-        MessagingCostConfig::from_settings(|key| env.get_non_empty(key)),
-    )
-    .with_mail_service(mail, public_base_url)
-}
 
 pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Notification);

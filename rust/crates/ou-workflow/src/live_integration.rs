@@ -1,6 +1,6 @@
-//! Live [`IntegrationBackend`] delivering real workflow integration steps (Email, SMS, Voice
-//! Call, Slack, Microsoft Teams, Discord, Telegram, Mattermost, and signed Outgoing Webhooks)
-//! via `ou-notifications` and `ou-http-kit` with SSRF protection and IP pinning.
+//! Live [`IntegrationBackend`] delivering real workflow integration steps (Email,
+//! Slack, Microsoft Teams, Discord, Telegram, and Mattermost) via `ou-notifications` and
+//! `ou-http-kit` with SSRF protection and IP pinning.
 
 mod approval_messages;
 
@@ -17,7 +17,6 @@ use http::{HeaderMap, HeaderValue, Method};
 use ou_config::EnvSource;
 use ou_crypto::read_stored_value;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_http_kit::{
     outbound_user_agent, BoundedResponse, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy,
     TlsOptions,
@@ -26,19 +25,10 @@ use ou_markdown::{fit_text_to_length, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email::MailTransport;
 use ou_notifications::email_service::MailService;
-use ou_notifications::installation_brand;
-use ou_notifications::messaging_push::{
-    send_signed_webhook, TelegramClient, TelegramMessage, WEBHOOK_RETRY_DELAYS,
-};
-use ou_notifications::project_messaging::MessageForProject;
-use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
+use ou_notifications::messaging_push::{TelegramClient, TelegramMessage};
 use ou_notifications::slack::{incoming_webhook_sections, SlackClient, SlackPostResult};
 use ou_notifications::teams::{MicrosoftTeamsClient, NoGraphToken};
 use ou_notifications::tries::{NotDone, Tries, WayOut};
-use ou_notifications::voice_sms::{
-    build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
-    CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
-};
 use ou_notifications::webhook_target::{RefusedTarget, MATTERMOST_SERVER_ADDRESS};
 use ou_notifications::workspace_refusal::describe_teams_error;
 use ou_notifications::workspace_user_groups::teams::TeamsConnection;
@@ -54,7 +44,7 @@ use crate::approval::{NOTIFY, UPDATE};
 pub use crate::approval_cards::build_teams_workflow_adaptive_card;
 use crate::approval_cards::resolve_teams_service_url;
 
-use crate::chat_webhook::{clean_reason, refused, sent_in_time, NoAnswer, WebhookPost};
+use crate::chat_webhook::{refused, sent_in_time, NoAnswer, WebhookPost};
 use crate::components::{
     default_dns_lookup, ComponentRunContext, ComponentRunOutcome, IntegrationBackend,
 };
@@ -301,10 +291,10 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
     }
 }
 
-/// Production [`IntegrationBackend`] executing real outbound Email, SMS, Voice Call, Slack,
+/// Production [`IntegrationBackend`] executing real outbound Email, Slack,
 /// Microsoft Teams, Discord, Telegram, Mattermost, IRC, Zabbix, OpenStack, On-Call Paging,
 /// Runbooks, AI Generation, Production Health Verification, Record Files/Attachments,
-/// External-Tool Incident/Alert Sync, and Webhook workflow steps with SSRF checks.
+/// and External-Tool Incident/Alert Sync workflow steps with SSRF checks.
 #[derive(Clone)]
 pub struct LiveIntegrationBackend {
     /// Optional default mail transport used when a `send-email` step omits `smtp-host`.
@@ -315,10 +305,6 @@ pub struct LiveIntegrationBackend {
     /// Optional Dashboard base URL (`https://oneuptime.com`) used to link approval cards back
     /// to the Approval Inbox.
     dashboard_base_url: Option<String>,
-    /// Optional Twilio client for `send-sms` and `make-call` / `send-call` steps.
-    twilio_client: Option<Arc<TwilioClient>>,
-    /// Optional Call & SMS Gateway client used as fallback when `twilio_client` is absent.
-    gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
     /// Optional Slack API client for connected-workspace channel messages.
     slack_client: Option<Arc<SlackClient>>,
     /// Optional Microsoft Teams Bot Framework client for connected-workspace channel messages.
@@ -358,18 +344,11 @@ pub struct LiveIntegrationBackend {
     /// When `true` (default), enforces official provider webhook URL prefixes for Slack, Teams,
     /// and Discord (`hooks.slack.com`, `*.webhook.office.com`, `discord.com/api/webhooks`).
     enforce_provider_hosts: bool,
-    /// Retry delays for signed outgoing webhooks (`send-webhook`).
-    webhook_retry_delays: [Duration; 2],
     /// The least that is waited before a chat is asked a second time, where a test has not the
     /// time that the table of [`WayOut::tries`] gives it.
     chat_first_wait: Option<Duration>,
     /// What OneUptime says it is to a chat tool's webhook.
     user_agent: String,
-    /// What a `send-sms` or `make-call` step's text or call is held to for the workflow's
-    /// project - a master admin's block, its switch, its balance where the server bills - and
-    /// the charge once it went out on the server's account, as every message the server sends
-    /// for a project (#15518). Without them nothing is held back or paid.
-    project_sends: Option<Arc<ProjectSendChecks>>,
 }
 
 impl fmt::Debug for LiveIntegrationBackend {
@@ -378,8 +357,6 @@ impl fmt::Debug for LiveIntegrationBackend {
             .field("has_mail_transport", &self.mail_transport.is_some())
             .field("has_mail_service", &self.mail_service.is_some())
             .field("has_dashboard_base_url", &self.dashboard_base_url.is_some())
-            .field("has_twilio_client", &self.twilio_client.is_some())
-            .field("has_gateway_client", &self.gateway_client.is_some())
             .field("has_slack_client", &self.slack_client.is_some())
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_workspace_auth", &self.workspace_auth.is_some())
@@ -401,7 +378,6 @@ impl fmt::Debug for LiveIntegrationBackend {
             .field("has_irc_tls_connector", &self.irc_tls_connector.is_some())
             .field("has_smtp_ssrf_policy", &self.smtp_ssrf_policy.is_some())
             .field("enforce_provider_hosts", &self.enforce_provider_hosts)
-            .field("has_project_sends", &self.project_sends.is_some())
             .finish()
     }
 }
@@ -428,8 +404,6 @@ impl LiveIntegrationBackend {
             mail_transport: None,
             mail_service: None,
             dashboard_base_url: None,
-            twilio_client: None,
-            gateway_client: None,
             slack_client: Some(Arc::new(SlackClient::new("https://slack.com/api", true))),
             teams_client: Some(Arc::new(teams_client)),
             teams_app: TeamsAppCredentials::from_settings(|name| env.get_non_empty(name)),
@@ -449,18 +423,8 @@ impl LiveIntegrationBackend {
             smtp_ssrf_policy: None,
             dns_lookup: default_dns_lookup(),
             enforce_provider_hosts: true,
-            webhook_retry_delays: WEBHOOK_RETRY_DELAYS,
             user_agent: outbound_user_agent(&env.app_version()),
-            project_sends: None,
         }
-    }
-
-    /// Holds a `send-sms` or `make-call` step's text or call to `checks` for the workflow's
-    /// project, and pays for one that went out with them.
-    #[must_use]
-    pub fn with_project_send_checks(mut self, checks: Arc<ProjectSendChecks>) -> Self {
-        self.project_sends = Some(checks);
-        self
     }
 
     /// Configures the server [`MailService`] used for workflow approval email notifications
@@ -481,69 +445,6 @@ impl LiveIntegrationBackend {
             .to_owned();
         self.dashboard_base_url = (!trimmed.is_empty()).then_some(trimmed);
         self
-    }
-
-    /// What a text or call costs its project, as `cost_cents` prices it, and whether the server
-    /// bills the project's balance for it.
-    fn price(&self, cost_cents: impl FnOnce(&ProjectSendChecks) -> i32) -> (i32, bool) {
-        match &self.project_sends {
-            Some(checks) if checks.billing_enabled() => (cost_cents(checks), true),
-            _ => (0, false),
-        }
-    }
-
-    /// Why a text or call for `project_id` may not go out, counted as not sent (or, when the
-    /// project could not be read, failed): a master admin blocked the project, it turned the
-    /// channel off, or its balance cannot pay for `message`. `None` when it may go out.
-    async fn held_back(
-        &self,
-        project_id: &str,
-        message: &MessageForProject<'_>,
-        delivery: &mut DeliveryDispatch,
-    ) -> Option<WorkflowError> {
-        let checks = self.project_sends.as_ref()?;
-        let held = checks.hold(project_id, None, message).await?;
-        Some(match held {
-            SendHeld::Blocked(reason) => {
-                delivery.mark_not_sent();
-                delivery.end_as_sent(false);
-                WorkflowError::BadData(reason)
-            }
-            SendHeld::NotSent { reason, .. } => {
-                delivery.mark_not_sent();
-                delivery.end_as_sent(false);
-                let not_sent = message.channel.not_sent_words();
-                WorkflowError::BadData(format!("{not_sent}: {reason}"))
-            }
-            SendHeld::Unchecked(reason) => {
-                delivery.end_as_sent(false);
-                WorkflowError::ServiceUnavailable(reason)
-            }
-        })
-    }
-
-    /// Why nothing may go out on `channel` for `project_id`, a project a master admin blocked
-    /// (`BlockedProjectNotifications.getRefusal`), counted as not sent.
-    async fn refused_for_blocked_project(
-        &self,
-        project_id: &str,
-        channel: PaidMessagingChannel,
-        delivery: &mut DeliveryDispatch,
-    ) -> Option<WorkflowError> {
-        let checks = self.project_sends.as_ref()?;
-        let reason = checks
-            .blocked(channel.refusal_name(), Some(project_id), None)
-            .await?;
-        delivery.mark_not_sent();
-        delivery.end_as_sent(false);
-        Some(WorkflowError::BadData(reason))
-    }
-
-    /// Pays for a text or call of `project_id` that went out on the server's account.
-    async fn charge(&self, project_id: &str, cost_cents: i32, should_charge: bool) {
-        if let (Some(checks), true) = (&self.project_sends, should_charge) {
-            let _ = checks.charge(project_id, cost_cents).await;
-        }
     }
 
     /// Configures PostgreSQL workspace auth with explicit encryption secrets (`#14449` F2).
@@ -658,20 +559,6 @@ impl LiveIntegrationBackend {
         self
     }
 
-    /// Configures a Twilio client for `send-sms` and `make-call` steps.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn with_twilio_client(mut self, client: Arc<TwilioClient>) -> Self {
-        self.twilio_client = Some(client);
-        self
-    }
-
-    /// Configures a Call & SMS Gateway client for `send-sms` and `make-call` steps.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn with_gateway_client(mut self, client: Arc<CallAndSmsGatewayClient>) -> Self {
-        self.gateway_client = Some(client);
-        self
-    }
-
     /// Configures a Slack API client.
     pub fn with_slack_client(mut self, client: Arc<SlackClient>) -> Self {
         self.slack_client = Some(client);
@@ -725,13 +612,6 @@ impl LiveIntegrationBackend {
     #[cfg(any(test, feature = "testkit"))]
     pub fn with_enforce_provider_hosts(mut self, enforce: bool) -> Self {
         self.enforce_provider_hosts = enforce;
-        self
-    }
-
-    /// Overrides retry delays for signed outgoing webhooks.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn with_webhook_retry_delays(mut self, delays: [Duration; 2]) -> Self {
-        self.webhook_retry_delays = delays;
         self
     }
 
@@ -813,180 +693,6 @@ impl LiveIntegrationBackend {
             )));
         }
         Ok(json!({ "delivered": true, "statusCode": status }))
-    }
-
-    async fn execute_send_sms(
-        &self,
-        project_id: &str,
-        args: &Map<String, Value>,
-    ) -> Result<Value, WorkflowError> {
-        let to = required_str(args, &["to", "toNumber"])?;
-        let message = required_str(args, &["message", "body", "text"])?;
-        // As it is sent, so that its price is right.
-        let message = installation_brand().text(&message).into_owned();
-        // Counted for OneUptime Health > Delivery as every SMS the server sends, on its own
-        // account, for the workflow's project.
-        let mut delivery =
-            DeliveryDispatch::start(DeliveryChannel::Sms).for_project(Some(project_id));
-        // Held to the workflow's project as every SMS the server sends for one: refused for a
-        // project a master admin blocked, then - once there is something to send it with - none
-        // while the project has SMS off or too little balance, and paid for once it went out.
-        let channel = PaidMessagingChannel::Sms;
-        if let Some(refused) = self
-            .refused_for_blocked_project(project_id, channel, &mut delivery)
-            .await
-        {
-            return Err(refused);
-        }
-        let (cost_cents, should_charge) =
-            self.price(|checks| checks.costs().sms_cost_cents(&to, &message));
-        if self.twilio_client.is_some() || self.gateway_client.is_some() {
-            let held = MessageForProject {
-                channel,
-                cost_cents,
-                should_charge,
-                to: &to,
-                said: Some(&message),
-            };
-            if let Some(held) = self.held_back(project_id, &held, &mut delivery).await {
-                return Err(held);
-            }
-        }
-
-        if let Some(twilio) = &self.twilio_client {
-            delivery.set_provider(DeliveryProvider::Twilio);
-            let sent = twilio.send_sms(&to, &message, None).await;
-            if let Err(e) = &sent {
-                delivery.set_failure_reason(telephony_failure_reason(e));
-            }
-            delivery.end_as_sent(sent.is_ok());
-            let sid = sent.map_err(|e| {
-                WorkflowError::ServiceUnavailable(format!("Twilio SMS failed: {e}"))
-            })?;
-            self.charge(project_id, cost_cents, should_charge).await;
-            return Ok(json!({ "delivered": true, "provider": "twilio", "sid": sid }));
-        }
-
-        if let Some(gateway) = &self.gateway_client {
-            let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
-                event: CallAndSmsGatewayEvent::Sms,
-                id: Uuid::new_v4().to_string(),
-                sent_at: Utc::now(),
-                to: Some(to),
-                message,
-                is_sensitive: false,
-                project: Some((project_id.to_owned(), project_id.to_owned())),
-                actions: None,
-                in_language: None,
-                status_callback_url: None,
-            });
-            delivery.set_provider(DeliveryProvider::SmsAndCallGateway);
-            let outcome = gateway.send(CallAndSmsGatewayEvent::Sms, &payload).await;
-            if !outcome.delivered {
-                delivery.set_failure_reason(outcome.status_code.and_then(reason::of_http_status));
-            }
-            delivery.end_as_sent(outcome.delivered);
-            if outcome.delivered {
-                self.charge(project_id, cost_cents, should_charge).await;
-                return Ok(json!({ "delivered": true, "provider": "gateway" }));
-            }
-            return Err(WorkflowError::ServiceUnavailable(format!(
-                "SMS gateway delivery failed: {}",
-                outcome.message
-            )));
-        }
-
-        // Nothing to send it with: failed.
-        delivery.end_as_sent(false);
-        Err(WorkflowError::ServiceUnavailable(
-            "SMS transport is not configured".to_owned(),
-        ))
-    }
-
-    async fn execute_make_call(
-        &self,
-        project_id: &str,
-        args: &Map<String, Value>,
-    ) -> Result<Value, WorkflowError> {
-        let to = required_str(args, &["to", "toNumber"])?;
-        let message = required_str(args, &["message", "say", "text"])?;
-        // Counted as every call the server places, on its own account, for the project.
-        let mut delivery =
-            DeliveryDispatch::start(DeliveryChannel::Call).for_project(Some(project_id));
-        // Held to the workflow's project as every call the server places for one (see
-        // `execute_send_sms`), a minute paid for once it was placed.
-        let channel = PaidMessagingChannel::Call;
-        if let Some(refused) = self
-            .refused_for_blocked_project(project_id, channel, &mut delivery)
-            .await
-        {
-            return Err(refused);
-        }
-        let (cost_cents, should_charge) = self.price(|checks| checks.costs().call_cost_cents(&to));
-        if self.twilio_client.is_some() || self.gateway_client.is_some() {
-            let held = MessageForProject {
-                channel,
-                cost_cents,
-                should_charge,
-                to: &to,
-                said: None,
-            };
-            if let Some(held) = self.held_back(project_id, &held, &mut delivery).await {
-                return Err(held);
-            }
-        }
-
-        if let Some(twilio) = &self.twilio_client {
-            delivery.set_provider(DeliveryProvider::Twilio);
-            let steps = [TwimlStep::Say { message }];
-            let placed = twilio
-                .make_call(&to, &steps, "en-US", None, None, None)
-                .await;
-            if let Err(e) = &placed {
-                delivery.set_failure_reason(telephony_failure_reason(e));
-            }
-            delivery.end_as_sent(placed.is_ok());
-            let sid = placed.map_err(|e| {
-                WorkflowError::ServiceUnavailable(format!("Twilio call failed: {e}"))
-            })?;
-            self.charge(project_id, cost_cents, should_charge).await;
-            return Ok(json!({ "delivered": true, "provider": "twilio", "sid": sid }));
-        }
-
-        if let Some(gateway) = &self.gateway_client {
-            let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
-                event: CallAndSmsGatewayEvent::Call,
-                id: Uuid::new_v4().to_string(),
-                sent_at: Utc::now(),
-                to: Some(to),
-                message,
-                is_sensitive: false,
-                project: Some((project_id.to_owned(), project_id.to_owned())),
-                actions: None,
-                in_language: None,
-                status_callback_url: None,
-            });
-            delivery.set_provider(DeliveryProvider::SmsAndCallGateway);
-            let outcome = gateway.send(CallAndSmsGatewayEvent::Call, &payload).await;
-            if !outcome.delivered {
-                delivery.set_failure_reason(outcome.status_code.and_then(reason::of_http_status));
-            }
-            delivery.end_as_sent(outcome.delivered);
-            if outcome.delivered {
-                self.charge(project_id, cost_cents, should_charge).await;
-                return Ok(json!({ "delivered": true, "provider": "gateway" }));
-            }
-            return Err(WorkflowError::ServiceUnavailable(format!(
-                "Call gateway delivery failed: {}",
-                outcome.message
-            )));
-        }
-
-        // Nothing to call with: failed.
-        delivery.end_as_sent(false);
-        Err(WorkflowError::ServiceUnavailable(
-            "Voice call transport is not configured".to_owned(),
-        ))
     }
 
     /// Sends what a step says. `time_left` is as [`Self::post_to_chat_webhook`] takes it.
@@ -1267,44 +973,6 @@ impl LiveIntegrationBackend {
         Ok(json!({ "delivered": true, "messageId": msg_id }))
     }
 
-    async fn execute_webhook(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
-        let url = required_str(args, &["url", "webhook-url", "webhookUrl"])?;
-        let (parsed_url, ips) = self
-            .checked_url("Webhook URL", &url)
-            .await
-            .map_err(|refused| WorkflowError::BadData(refused.words))?;
-        let secret = optional_str(args, &["secret", "signing-secret", "signingSecret"]);
-        let event_type = optional_str(args, &["event-type", "eventType"]);
-        let payload = args
-            .get("payload")
-            .or_else(|| args.get("body"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-
-        let delivery = send_signed_webhook(
-            &self.ssrf_policy,
-            &url,
-            ips,
-            secret.as_deref(),
-            event_type.as_deref(),
-            &payload,
-            self.webhook_retry_delays,
-        )
-        .await
-        .map_err(|err| {
-            WorkflowError::ServiceUnavailable(format!(
-                "Webhook delivery failed: {}",
-                clean_reason(&err.to_string(), &parsed_url)
-            ))
-        })?;
-
-        Ok(json!({
-            "delivered": delivery.delivered,
-            "statusCode": delivery.status_code,
-            "attempts": delivery.attempts,
-        }))
-    }
-
     /// Calls the API of a project's connected Mattermost server as its bot, once. What it says of
     /// a call that got no answer names neither the address nor the bot's token.
     async fn call_mattermost_server(
@@ -1364,11 +1032,6 @@ impl IntegrationBackend for LiveIntegrationBackend {
             return self.send_message(project_id, &message, None, logs).await;
         }
         match component_id {
-            "send-sms" => self.execute_send_sms(project_id, args).await,
-            "make-call" | "send-call" => self.execute_make_call(project_id, args).await,
-            "send-webhook" | "outgoing-webhook" | "webhook-send" => {
-                self.execute_webhook(args).await
-            }
             NOTIFY => self.send_approval_message(project_id, args).await,
             UPDATE => self.redraw_approval_messages(project_id, args).await,
             "page-users"
@@ -1571,5 +1234,28 @@ mod tests {
             decrypt_workspace_auth_token(None, Some(current), None),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn removed_sms_call_and_webhook_ids_are_rejected_as_unsupported() {
+        let backend = LiveIntegrationBackend::new();
+        let empty = Map::new();
+        for component_id in [
+            "send-sms",
+            "make-call",
+            "send-call",
+            "send-webhook",
+            "outgoing-webhook",
+            "webhook-send",
+        ] {
+            let err = backend
+                .execute_integration(component_id, "proj-1", &empty)
+                .await
+                .err();
+            assert!(
+                matches!(err, Some(WorkflowError::ServiceUnavailable(ref msg)) if msg.contains("is not supported by LiveIntegrationBackend")),
+                "expected ServiceUnavailable for removed component '{component_id}', got {err:?}"
+            );
+        }
     }
 }

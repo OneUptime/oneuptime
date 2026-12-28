@@ -168,18 +168,18 @@ pub use email::{
     SmtpTlsMode, SmtpTransport,
 };
 pub use installation_brand::{installation_brand, set_installation_brand, InstallationBrand};
-#[cfg(any(test, feature = "testkit"))]
-pub use messaging_push::UnifiedPushDeviceKeys;
 pub use messaging_push::{
     build_expo_message_json, build_vapid_authorization, can_transition_whatsapp_status,
     encrypt_rfc8291_aes128gcm, is_allowed_web_push_endpoint, is_valid_discord_webhook_url,
     is_valid_telegram_secret_token, parse_unified_push_subscription, scrub_expo_push_tokens,
-    scrub_telegram_bot_token, send_signed_webhook, send_unified_push, send_web_push,
-    verify_whatsapp_signature, ExpoPlatform, ExpoPushClient, ExpoPushReceipt, ExpoPushTarget,
-    ExpoPushTicket, MessagingError, PushDeliveryLevel, PushEndpointOutcome, SignedWebhookDelivery,
-    TelegramClient, TelegramMessage, UnifiedPushSubscription, WhatsAppClient,
-    WhatsAppDeliveryStatus, WHATSAPP_AUTHENTICATION_TEMPLATES,
+    scrub_telegram_bot_token, send_unified_push, send_web_push, verify_whatsapp_signature,
+    ExpoPlatform, ExpoPushClient, ExpoPushReceipt, ExpoPushTarget, ExpoPushTicket, MessagingError,
+    PushDeliveryLevel, PushEndpointOutcome, SignedWebhookDelivery, TelegramClient, TelegramMessage,
+    UnifiedPushSubscription, WhatsAppClient, WhatsAppDeliveryStatus,
+    WHATSAPP_AUTHENTICATION_TEMPLATES,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use messaging_push::{send_signed_webhook, UnifiedPushDeviceKeys};
 pub use no_answer::WhyNoAnswer;
 pub use ou_auth::user_notification_rule_defaults;
 pub use own_branding_gate::set_own_branding_gate;

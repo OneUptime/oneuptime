@@ -11,8 +11,7 @@
 //!
 //! `ChannelDispatcher` (`ou-workers`) holds every message the server sends itself to
 //! [`check_project_channel_gate_with_notice`] and pays with [`pay_for_message`], in the write
-//! that says in the message's log what became of it. [`ProjectSendChecks`] makes the same
-//! checks, and the same charge, for a workflow's texts and calls, which are sent outside it.
+//! that says in the message's log what became of it.
 
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -23,9 +22,7 @@ use uuid::Uuid;
 
 pub use self::owners_notice::channels_switched;
 use self::owners_notice::{HeldFor, OwnersNotice};
-use crate::blocked_projects::{not_sent_reason, refusal, BlockedProjectCache};
 use crate::email_service::MailService;
-use crate::notification_records::NotificationRecords;
 use crate::sms_or_call_auto_recharge::AutoRechargeSettings;
 use crate::telephony_config::{count_sms_segments, is_high_risk_phone_number};
 
@@ -128,28 +125,6 @@ impl PaidMessagingChannel {
             Self::Call => "Call",
             Self::WhatsApp => "WhatsApp",
             Self::Telegram => "Telegram",
-        }
-    }
-
-    /// What a message on this channel is called in a blocked project's refusal
-    /// (`BlockedProjectNotifications.getRefusal`'s `channel`): "SMS not sent: ...".
-    pub fn refusal_name(self) -> &'static str {
-        match self {
-            Self::Sms => "SMS",
-            Self::Call => "Call",
-            Self::WhatsApp => "WhatsApp message",
-            Self::Telegram => "Telegram message",
-        }
-    }
-
-    /// What a message on this channel held back for its project is said to be when its sender
-    /// asked to be told (`failIfNotSent`): "SMS not sent", "Call not placed".
-    pub fn not_sent_words(self) -> &'static str {
-        match self {
-            Self::Sms => "SMS not sent",
-            Self::Call => "Call not placed",
-            Self::WhatsApp => "WhatsApp message not sent",
-            Self::Telegram => "Telegram message not sent",
         }
     }
 
@@ -486,192 +461,6 @@ pub async fn deduct_project_messaging_balance(
     }
 }
 
-/// Why a message for a project did not go out, past the checks of [`ProjectSendChecks`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SendHeld {
-    /// A master admin blocked the project: refused with this reason, and logged nowhere, as
-    /// Node's senders refused it before the Notification service (`getRefusal`).
-    Blocked(String),
-    /// Deliberately not sent - the project turned the channel off, its balance cannot pay for
-    /// the message, the project is not there - and logged with `log_status` (`Error`,
-    /// `Low Balance`) and `reason`.
-    NotSent {
-        /// The status its log is given.
-        log_status: &'static str,
-        /// Why, as its log and the on-call page's notification say it.
-        reason: String,
-    },
-    /// The project's settings could not be read: the message failed.
-    Unchecked(String),
-}
-
-/// The checks a message for a project is held to before it goes out, and its charge once it
-/// went, for the senders outside `ChannelDispatcher` (see the top of this file).
-#[derive(Clone)]
-pub struct ProjectSendChecks {
-    pool: PgPool,
-    records: Arc<dyn NotificationRecords>,
-    blocked_projects: Arc<BlockedProjectCache>,
-    billing_enabled: bool,
-    costs: MessagingCostConfig,
-    mail_service: Option<Arc<MailService>>,
-    public_base_url: String,
-}
-
-impl fmt::Debug for ProjectSendChecks {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProjectSendChecks")
-            .field("billing_enabled", &self.billing_enabled)
-            .field("costs", &self.costs)
-            .field("has_mail_service", &self.mail_service.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-impl ProjectSendChecks {
-    /// The checks on the projects in `pool`, an on-call page's notification written through
-    /// `records`, billed when `billing_enabled` at `costs`.
-    pub fn new(
-        pool: PgPool,
-        records: Arc<dyn NotificationRecords>,
-        billing_enabled: bool,
-        costs: MessagingCostConfig,
-    ) -> Self {
-        Self {
-            pool,
-            records,
-            blocked_projects: Arc::default(),
-            billing_enabled,
-            costs,
-            mail_service: None,
-            public_base_url: String::new(),
-        }
-    }
-
-    /// The project's owners told by `mail_service` once a channel off or a balance used up holds
-    /// a message back, with a link to the project's settings at `public_base_url`.
-    #[must_use]
-    pub fn with_mail_service(
-        mut self,
-        mail_service: Arc<MailService>,
-        public_base_url: impl Into<String>,
-    ) -> Self {
-        self.mail_service = Some(mail_service);
-        self.public_base_url = public_base_url.into();
-        self
-    }
-
-    /// Whether this server bills its projects for their messages (OneUptime Cloud).
-    pub fn billing_enabled(&self) -> bool {
-        self.billing_enabled
-    }
-
-    /// What each message costs.
-    pub fn costs(&self) -> &MessagingCostConfig {
-        &self.costs
-    }
-
-    /// Why nothing may be sent as `channel` for `project_id`, a project a master admin blocked
-    /// (`BlockedProjectNotifications.getRefusal`): the on-call page's notification
-    /// `user_on_call_log_timeline_id` is told why. `None` when it may send, when no project is
-    /// named, or when whether it is blocked cannot be told.
-    pub async fn blocked(
-        &self,
-        channel: &str,
-        project_id: Option<&str>,
-        user_on_call_log_timeline_id: Option<&str>,
-    ) -> Option<String> {
-        refusal(
-            &self.blocked_projects,
-            self.records.as_ref(),
-            channel,
-            project_id,
-            user_on_call_log_timeline_id,
-        )
-        .await
-    }
-
-    /// Why `message` may not go out for `project_id`: the project blocked, the channel turned
-    /// off, its balance - when that pays for it - too low, or the project not there; the owners
-    /// told once, and the on-call page's notification `user_on_call_log_timeline_id` told why.
-    /// `None` when it may go out.
-    pub async fn hold(
-        &self,
-        project_id: &str,
-        user_on_call_log_timeline_id: Option<&str>,
-        message: &MessageForProject<'_>,
-    ) -> Option<SendHeld> {
-        let channel = message.channel;
-        let held = match Uuid::try_parse(project_id.trim()) {
-            Err(_) => SendHeld::NotSent {
-                log_status: "Error",
-                reason: "Project not found.".to_string(),
-            },
-            Ok(project) => match check_project_channel_gate_with_notice(
-                &self.pool,
-                project,
-                message,
-                self.mail_service.as_ref(),
-                &self.public_base_url,
-            )
-            .await
-            {
-                Ok(ChannelGateOutcome::Allowed) => return None,
-                Ok(ChannelGateOutcome::ProjectBlocked) => {
-                    SendHeld::Blocked(not_sent_reason(channel.refusal_name()))
-                }
-                Ok(ChannelGateOutcome::ChannelDisabled(reason)) => SendHeld::NotSent {
-                    log_status: "Error",
-                    reason,
-                },
-                Ok(ChannelGateOutcome::LowBalance {
-                    current_cents,
-                    required_cents,
-                }) => SendHeld::NotSent {
-                    log_status: "Low Balance",
-                    reason: channel.low_balance_message(current_cents, required_cents),
-                },
-                Err(err) => SendHeld::Unchecked(format!(
-                    "Could not verify project {} settings: {err}",
-                    channel.label()
-                )),
-            },
-        };
-        let reason = match &held {
-            SendHeld::Blocked(reason)
-            | SendHeld::NotSent { reason, .. }
-            | SendHeld::Unchecked(reason) => reason.as_str(),
-        };
-        self.mark_not_sent(user_on_call_log_timeline_id, reason)
-            .await;
-        Some(held)
-    }
-
-    /// Tells the on-call page's notification `user_on_call_log_timeline_id`, when there is one,
-    /// that it was not sent, and why (`UserOnCallLogTimelineService.markNotSent`): never failing
-    /// what called it.
-    pub async fn mark_not_sent(&self, user_on_call_log_timeline_id: Option<&str>, reason: &str) {
-        let Some(timeline) = user_on_call_log_timeline_id else {
-            return;
-        };
-        if let Err(error) = self
-            .records
-            .record_send_result(timeline, false, reason)
-            .await
-        {
-            tracing::error!("On-call timeline {timeline}: could not record that a notification was not sent ({reason}): {error}");
-        }
-    }
-
-    /// Pays for a message of `project_id` that went out on the server's account: `cost_cents`
-    /// off its balance in one statement (`MessagingBalance.payForSentMessage`). The balance it
-    /// left, or `None` when there was nothing to pay or it could not be written.
-    pub async fn charge(&self, project_id: &str, cost_cents: i32) -> Option<i32> {
-        let project = Uuid::try_parse(project_id.trim()).ok()?;
-        deduct_project_messaging_balance(&self.pool, project, cost_cents).await
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{json, Map, Value};
@@ -769,33 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_message_is_called_what_node_called_it() {
-        assert_eq!(PaidMessagingChannel::Sms.refusal_name(), "SMS");
-        assert_eq!(PaidMessagingChannel::Call.refusal_name(), "Call");
-        assert_eq!(
-            PaidMessagingChannel::WhatsApp.refusal_name(),
-            "WhatsApp message"
-        );
-        assert_eq!(
-            PaidMessagingChannel::Telegram.refusal_name(),
-            "Telegram message"
-        );
-        assert_eq!(
-            not_sent_reason(PaidMessagingChannel::Sms.refusal_name()),
-            "SMS not sent: This project has been blocked. Please contact your administrator."
-        );
-        assert_eq!(
-            PaidMessagingChannel::Call.not_sent_words(),
-            "Call not placed"
-        );
-        assert_eq!(
-            PaidMessagingChannel::WhatsApp.not_sent_words(),
-            "WhatsApp message not sent"
-        );
-        assert_eq!(
-            PaidMessagingChannel::Telegram.not_sent_words(),
-            "Telegram message not sent"
-        );
+    fn high_risk_call_cost_uses_configured_rate() {
         let high_call_costs = MessagingCostConfig {
             call_default_cents_per_min: 7,
             call_high_risk_cents_per_min: 25,
@@ -805,23 +568,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn project_send_checks_debug_missing_blocked_and_closed_pool_paths(
+    async fn channel_gate_handles_missing_blocked_and_closed_pool_paths(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
-        let svc = Arc::new(ou_db_pg::PgService::new(
-            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-            ou_db_pg::PgServiceConfig::default(),
-        ));
-        let records: Arc<dyn NotificationRecords> =
-            Arc::new(crate::email_store::PgEmailStore::new(svc));
-        let checks =
-            ProjectSendChecks::new(pool.clone(), records, true, MessagingCostConfig::default());
-        let dbg = format!("{checks:?}");
-        assert!(dbg.contains("ProjectSendChecks"));
 
-        // 1. Missing project -> NotSent("Project not found.") & check_project_channel_gate_with_notice -> ChannelDisabled
+        // 1. Missing project -> ChannelDisabled
         let missing_pid = Uuid::new_v4();
         assert!(matches!(
             check_project_channel_gate_with_notice(
@@ -834,24 +587,8 @@ mod tests {
             .await?,
             ChannelGateOutcome::ChannelDisabled(_)
         ));
-        assert!(matches!(
-            checks
-                .hold(
-                    &missing_pid.to_string(),
-                    None,
-                    &message(PaidMessagingChannel::Sms),
-                )
-                .await,
-            Some(SendHeld::NotSent { .. })
-        ));
-        assert!(matches!(
-            checks
-                .hold("not-a-uuid", None, &message(PaidMessagingChannel::Sms))
-                .await,
-            Some(SendHeld::NotSent { .. })
-        ));
 
-        // 2. Blocked project -> ProjectBlocked / SendHeld::Blocked
+        // 2. Blocked project -> ProjectBlocked
         let blocked_pid = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "name", "slug", "isBlocked", "createdAt", "updatedAt", "version")
@@ -872,35 +609,12 @@ mod tests {
             .await?,
             ChannelGateOutcome::ProjectBlocked
         ));
-        assert!(matches!(
-            checks
-                .hold(
-                    &blocked_pid.to_string(),
-                    None,
-                    &message(PaidMessagingChannel::Call),
-                )
-                .await,
-            Some(SendHeld::Blocked(_))
-        ));
 
-        // 3. Closed pool -> Unchecked + deduct error None + timeline report error logged
+        // 3. Closed pool -> deduct error returns None
         pool.close().await;
-        assert!(matches!(
-            checks
-                .hold(
-                    &blocked_pid.to_string(),
-                    None,
-                    &message(PaidMessagingChannel::Sms),
-                )
-                .await,
-            Some(SendHeld::Unchecked(_))
-        ));
         assert!(deduct_project_messaging_balance(&pool, blocked_pid, 5)
             .await
             .is_none());
-        checks
-            .mark_not_sent(Some(&Uuid::new_v4().to_string()), "held")
-            .await;
 
         Ok(())
     }
