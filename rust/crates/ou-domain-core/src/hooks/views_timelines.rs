@@ -73,12 +73,15 @@ impl ModelHooks for TableViewHooks {
         mut find_by: FindBy,
     ) -> Result<OnFind, DbError> {
         if let Some(person) = reading_person(&find_by.props) {
-            find_by.narrowed_by.push(ScopePredicate::MadeByOrShared {
+            let predicate = ScopePredicate::MadeByOrShared {
                 // An id that is none made no view.
                 person: Uuid::parse_str(person).unwrap_or_default(),
                 said_in: "facets".to_string(),
                 shared: SHARED_WITH_PROJECT.to_string(),
-            });
+            };
+            if !find_by.narrowed_by.contains(&predicate) {
+                find_by.narrowed_by.push(predicate);
+            }
         }
         Ok(OnFind::new(find_by))
     }

@@ -950,6 +950,9 @@ pub fn reads_every_record_in_project(table: &PgTableDescriptor, props: &Interact
     let Some(tenant_col) = table.tenant_column else {
         return false;
     };
+    if table.table_name == "TableView" && !props.is_root && !props.is_master_admin {
+        return false;
+    }
     if !service_narrowing(table.table_name, props, ServiceRequest::Find).is_empty() {
         return false;
     }
@@ -1180,5 +1183,47 @@ mod tests {
         assert!(shown(InteractionProps::root())
             .await
             .contains("Salaries API"));
+    }
+
+    #[test]
+    fn table_view_never_reads_every_record_in_project_for_non_admin_callers() {
+        let Some(tv_tbl) = find_pg_table("TableView") else {
+            return;
+        };
+        let project = "00000000-0000-0000-0000-000000000001";
+        let mut member = InteractionProps {
+            tenant_id: Some(project.to_string()),
+            user_id: Some("00000000-0000-0000-0000-000000000002".to_string()),
+            user_type: UserType::User,
+            ..InteractionProps::default()
+        };
+        member.user_tenant_access_permission.insert(
+            project.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![
+                    UserPermission::allow("ProjectMember"),
+                    UserPermission::allow("ReadAuditLog"),
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        assert!(!reads_every_record_in_project(tv_tbl, &member));
+
+        let mut api_key = InteractionProps::for_api_key(
+            project,
+            "00000000-0000-0000-0000-000000000003",
+            Some("Key"),
+        );
+        api_key.user_tenant_access_permission.insert(
+            project.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![
+                    UserPermission::allow("ReadTableView"),
+                    UserPermission::allow("ReadAuditLog"),
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        assert!(!reads_every_record_in_project(tv_tbl, &api_key));
     }
 }
