@@ -406,3 +406,90 @@ async fn what_oneuptime_found_out_is_written_with_the_job_of_its_workflows() -> 
     assert_eq!(world.name_of(label).await?, "Unused");
     Ok(())
 }
+
+/// Regression test for `#21714`: creating a record on a plain table with `workflow_create` (such
+/// as `Label`, which has no create follow-up job of its own) queues `WorkflowsOfChange` in the
+/// same transaction as the `INSERT` when workflows are listening, takes it back once workflows
+/// start inline, leaves it queued when workflows cannot start right away, and rolls back the
+/// `INSERT` if the job cannot be written.
+#[tokio::test]
+async fn a_create_of_a_plain_table_queues_its_workflows_in_the_same_transaction() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool).await?;
+    let root = InteractionProps::root();
+    let new_label = |name: &str| {
+        json!({
+            "projectId": ACME.to_string(),
+            "name": name,
+            "color": "#ff0000",
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+    };
+
+    // 1. Normal create: workflows start inline and the transactionally queued job is taken back.
+    let first = world
+        .service
+        .create(world.labels, new_label("Alpha"), &root, Vec::new())
+        .await?;
+    let first_id = first
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("first _id")?
+        .to_string();
+    let started = world.workflows.take();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0].event.trigger, "on-create");
+    assert_eq!(started[0].event.record_id, first_id);
+    assert_eq!(world.waiting().await?, NONE);
+
+    // 2. When workflows cannot start after commit, the durable WorkflowsOfChange job stays queued.
+    world.workflows.is_away.store(true, Ordering::SeqCst);
+    let second = world
+        .service
+        .create(world.labels, new_label("Beta"), &root, Vec::new())
+        .await?;
+    let second_id = second
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("second _id")?
+        .to_string();
+    assert_eq!(world.workflows.take(), NONE);
+    let waiting = world.waiting().await?;
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0].event.table_name, "Label");
+    assert_eq!(waiting[0].event.trigger, "on-create");
+    assert_eq!(waiting[0].event.record_id, second_id);
+
+    // 3. The INSERT and its WorkflowsOfChange job are atomic: if ou_jobs rejects the write, the
+    // Label row is rolled back too.
+    world.workflows.is_away.store(false, Ordering::SeqCst);
+    sqlx::query(r#"ALTER TABLE "ou_jobs" ADD CONSTRAINT "takes_none" CHECK (FALSE) NOT VALID"#)
+        .execute(&world.pool)
+        .await?;
+    let refused = world
+        .service
+        .create(world.labels, new_label("Gamma"), &root, Vec::new())
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+    let gamma_count: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Label" WHERE name = 'Gamma'"#)
+            .fetch_one(&world.pool)
+            .await?;
+    assert_eq!(gamma_count, 0);
+
+    // 4. When nobody waits for the create, no job is queued so the create still succeeds.
+    world
+        .workflows
+        .is_nobody_waiting
+        .store(true, Ordering::SeqCst);
+    let fourth = world
+        .service
+        .create(world.labels, new_label("Delta"), &root, Vec::new())
+        .await?;
+    assert_eq!(fourth.record.get("name"), Some(&json!("Delta")));
+    Ok(())
+}

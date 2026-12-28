@@ -407,12 +407,17 @@ impl WorkflowEngine {
         let run_only_component_id = log
             .as_ref()
             .and_then(|log| log.step_trace.single_step_component_id.clone());
-        let record_trigger_chain = log
+        let resume_state = log
             .as_ref()
             .and_then(|log| log.resume_data.as_ref())
-            .and_then(|data| ResumeState::try_from(data.clone()).ok())
-            .map(|state| state.record_trigger_chain)
+            .and_then(|data| ResumeState::try_from(data.clone()).ok());
+        let record_trigger_chain = resume_state
+            .as_ref()
+            .map(|state| state.record_trigger_chain.clone())
             .unwrap_or_default();
+        let fail_on_unresolved_references = resume_state
+            .as_ref()
+            .is_some_and(|state| state.fail_on_unresolved_references);
         let status = match record.status {
             ApprovalStatus::Dismissed => "dismissed",
             _ => "approved",
@@ -433,7 +438,7 @@ impl WorkflowEngine {
                     started_by_user_id: None,
                     caller_run_as: None,
                     timeout_ms: None,
-                    fail_on_unresolved_references: false,
+                    fail_on_unresolved_references,
                 },
                 delay_ms: 0,
                 idempotency_key: Some(format!(

@@ -237,6 +237,19 @@ impl PgService {
         id: Uuid,
         tenant_id: Option<String>,
     ) -> Option<WorkflowChange> {
+        self.awaited_create_of_insert(table, id, tenant_id, Vec::new())
+            .await
+    }
+
+    /// Like [`Self::awaited_create`], carrying the workflow record-trigger chain from `props` for
+    /// a plain `INSERT` on a table without its own follow-up job (#21714).
+    pub(super) async fn awaited_create_of_insert(
+        &self,
+        table: &PgTableDescriptor,
+        id: Uuid,
+        tenant_id: Option<String>,
+        trigger_chain: Vec<String>,
+    ) -> Option<WorkflowChange> {
         let emitter = self.workflow_emitter().filter(|_| table.workflow_create)?;
         let event = WorkflowTriggerEvent::of_write(
             table,
@@ -244,9 +257,26 @@ impl PgService {
             &id.to_string(),
             tenant_id,
             PgRow::new(),
-        );
+        )
+        .with_trigger_chain(trigger_chain);
         let is_awaited = emitter.is_awaited(&event).await;
         is_awaited.then(|| WorkflowChange::new(event))
+    }
+
+    /// Removes the queued `WorkflowsOfChange` job of a create once its workflows have started
+    /// inline or the create was undone / suppressed (#21714).
+    pub(super) async fn take_back_awaited_create(&self, change: Option<&WorkflowChange>) {
+        let (Some(change), Some(pool)) = (change, self.primary_pool()) else {
+            return;
+        };
+        if let Err(error) = change.job().take_back(pool).await {
+            tracing::debug!(
+                table = %change.event.table_name,
+                record_id = %change.event.record_id,
+                %error,
+                "The job of a create whose workflows are handled stays, and finds nothing left to start"
+            );
+        }
     }
 
     /// Starts the workflows that wait for `change`, but for those that somebody started for it
