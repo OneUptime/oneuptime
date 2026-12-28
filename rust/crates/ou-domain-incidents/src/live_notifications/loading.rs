@@ -67,10 +67,8 @@ async fn load_push_methods(
             project_id: ctx.project_id.to_string(),
             user_id: ctx.user_id.to_string(),
             channel: NotificationChannel::Push,
-            destination: token.clone(),
             is_verified,
             added_by_admin: false,
-            is_critical_alert_enabled: is_critical,
         };
         if is_method_eligible_for_delivery(&method, ctx.policy) {
             out.usable.push(DispatchTargetMethod {
@@ -130,10 +128,8 @@ async fn load_admin_capable_methods(
             project_id: ctx.project_id.to_string(),
             user_id: ctx.user_id.to_string(),
             channel: channel.to_notification_channel(),
-            destination: destination.clone(),
             is_verified,
             added_by_admin,
-            is_critical_alert_enabled: false,
         };
         if is_method_eligible_for_delivery(&method, ctx.policy) {
             out.usable.push(DispatchTargetMethod {
@@ -190,10 +186,8 @@ async fn load_optional_dest_methods(
             project_id: ctx.project_id.to_string(),
             user_id: ctx.user_id.to_string(),
             channel: channel.to_notification_channel(),
-            destination: destination.clone(),
             is_verified,
             added_by_admin: false,
-            is_critical_alert_enabled: false,
         };
         if !destination.trim().is_empty() && is_method_eligible_for_delivery(&method, ctx.policy) {
             out.usable.push(DispatchTargetMethod {
@@ -778,10 +772,8 @@ impl LiveNotificationDispatcher {
                 project_id: project_id.to_string(),
                 user_id: user_id.to_string(),
                 channel: m.channel.to_notification_channel(),
-                destination: m.destination.clone(),
                 is_verified: m.is_verified,
                 added_by_admin: m.added_by_admin,
-                is_critical_alert_enabled: m.is_critical,
             })
             .collect();
 

@@ -7,10 +7,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_notifications::rules::{
     evaluate_merged_page_standing, find_cover_page, get_on_call_page_cover_name,
     get_on_call_page_merge_taken_over_message, get_on_call_page_merged_line,
-    is_on_call_page_a_cover, is_on_call_page_mergeable, take_over_merged_page,
-    OnCallMergedPageStanding, OnCallPageCoverKind, OnCallPageCoverName, OnCallRuleClaimStore,
-    OnCallRunDescriptor, PolicyRunStatus, UserNotificationEventType, UserOnCallPageRecord,
-    UserOnCallPageStatus,
+    is_on_call_page_a_cover, is_on_call_page_mergeable, OnCallMergedPageStanding,
+    OnCallPageCoverKind, OnCallPageCoverName, OnCallRunDescriptor, PolicyRunStatus,
+    UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus,
 };
 use std::collections::HashMap;
 
@@ -126,12 +125,17 @@ fn a_page_a_person_sent_from_a_chat_is_never_merged() {
     assert!(!run.is_started_by_hand());
     assert!(!is_on_call_page_mergeable(&run));
     assert!(is_on_call_page_a_cover(&run));
+    let cover = get_on_call_page_cover_name(&run);
     assert_eq!(
-        get_on_call_page_cover_name(&run),
+        cover,
         OnCallPageCoverName {
             kind: OnCallPageCoverKind::PersonPage,
             name: Some("Jane Doe".to_owned()),
         }
+    );
+    assert_eq!(
+        get_on_call_page_merged_line(&cover),
+        "Already paged directly about this by Jane Doe, so not paged again."
     );
 }
 
@@ -496,35 +500,6 @@ fn a_page_merged_into_another_is_no_open_cover() -> TestResult {
     assert_eq!(
         evaluate_merged_page_standing(Some(&merged), false).standing,
         OnCallMergedPageStanding::TakesOver
-    );
-    Ok(())
-}
-
-#[test]
-fn only_a_page_that_takes_over_imports_its_covers_claims() -> TestResult {
-    let t0 = t0()?;
-    let store = OnCallRuleClaimStore::new(None);
-    assert!(store.try_claim("log-merged", "rule-b", t0));
-
-    let open = page("log-a", policy_run("run-a"), t0);
-    let waiting = evaluate_merged_page_standing(Some(&open), false);
-    assert!(!take_over_merged_page(&store, "log-merged", &waiting));
-    assert_eq!(store.claims_map("log-merged").len(), 1);
-
-    let over = UserOnCallPageRecord {
-        status: UserOnCallPageStatus::Escalated,
-        run_status: PolicyRunStatus::Completed,
-        executed_claims: HashMap::from([("rule-a".to_owned(), 1), ("rule-b".to_owned(), 2)]),
-        ..open
-    };
-    let taking_over = evaluate_merged_page_standing(Some(&over), false);
-    assert!(take_over_merged_page(&store, "log-merged", &taking_over));
-    assert_eq!(
-        store.claims_map("log-merged"),
-        HashMap::from([
-            ("rule-a".to_owned(), 1),
-            ("rule-b".to_owned(), t0.timestamp_millis()),
-        ])
     );
     Ok(())
 }

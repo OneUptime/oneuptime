@@ -494,7 +494,10 @@ pub(super) async fn process_single_user_on_call_log(
     report: &mut UserOnCallPendingReport,
 ) {
     // What earlier tries came to, and what a server that stopped part way left, read at once.
-    let (failure_key, claim_key) = (failure_key(log_id), in_flight_claim_key(log_id));
+    let (failure_key, claim_key) = (
+        failure_key(log_id),
+        OnCallRuleClaimInFlight::cache_key(log_id),
+    );
     let (failed, claim) = tokio::join!(deps.cache.get(&failure_key), deps.cache.get(&claim_key));
     let failed: Option<FailedTries> = failed
         .ok()

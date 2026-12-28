@@ -1,13 +1,10 @@
-//! A push rule's repeat schedule and push level, as Node's
-//! `Common/Types/NotificationRule/NotificationRepeat.ts` and `PushNotificationLevel.ts`
-//! define them.
+//! A push rule's repeat schedule, as Node's `Common/Types/NotificationRule/NotificationRepeat.ts`
+//! defines it.
 
 use ou_notifications::rules::{
     get_due_repeat_number, get_due_rule_execution, get_first_owed_rule_execution,
     get_repeat_claim_key, get_repeat_every_minutes, get_rule_execution_due_after_minutes,
-    is_critical_push_notification, is_opted_out, is_rule_fully_executed,
-    validate_repeat_for_channel, NotificationChannel, PushNotificationLevel, RuleError,
-    MAX_NOTIFICATION_REPEATS, REPEAT_EVERY_MINUTES_OPTIONS,
+    is_opted_out, is_rule_fully_executed, MAX_NOTIFICATION_REPEATS, REPEAT_EVERY_MINUTES_OPTIONS,
 };
 use std::collections::HashSet;
 
@@ -126,40 +123,6 @@ fn a_delivery_comes_due_after_its_first_push_and_its_repeats() {
     // Never past the last repeat, and an unknown interval does not repeat.
     assert_eq!(get_rule_execution_due_after_minutes(5, 10, 99), 105);
     assert_eq!(get_rule_execution_due_after_minutes(5, 4, 3), 5);
-}
-
-#[test]
-fn repeats_are_offered_on_push_rules_only() -> Result<(), RuleError> {
-    validate_repeat_for_channel(0, NotificationChannel::Email)?;
-    validate_repeat_for_channel(5, NotificationChannel::Push)?;
-    assert!(matches!(
-        validate_repeat_for_channel(4, NotificationChannel::Push),
-        Err(RuleError::Validation(msg)) if msg.contains("unsupported repeat_every_minutes: 4")
-    ));
-    assert!(matches!(
-        validate_repeat_for_channel(5, NotificationChannel::Sms),
-        Err(RuleError::Validation(msg)) if msg.contains("only supported for Push")
-    ));
-    Ok(())
-}
-
-#[test]
-fn a_push_is_critical_only_on_a_device_that_opted_in() {
-    assert!(!is_critical_push_notification(
-        Some(PushNotificationLevel::Critical),
-        false
-    ));
-    assert!(!is_critical_push_notification(None, false));
-    assert!(is_critical_push_notification(
-        Some(PushNotificationLevel::Critical),
-        true
-    ));
-    // A rule written before the level existed pages at the default, Critical.
-    assert!(is_critical_push_notification(None, true));
-    assert!(!is_critical_push_notification(
-        Some(PushNotificationLevel::Standard),
-        true
-    ));
 }
 
 #[test]
