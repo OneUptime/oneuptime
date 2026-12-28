@@ -29,7 +29,7 @@ use ou_schema_ir::PgRelationDescriptor;
 use ou_schema_ir::PgTableDescriptor;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 mod json_columns;
@@ -815,6 +815,97 @@ fn push_sort_items(
 const WORDS_IN_ORDER: [(&str, &str, &str); 1] =
     [("AIInsight", "severity", "'Low', 'Medium', 'High'")];
 
+/// Column value expression for a leaf sort column on `alias` (either `t0` or a `LEFT JOIN`ed
+/// `srtN` alias). When `via_left_join` is true, `WORDS_IN_ORDER` preserves `NULL` when the
+/// `LEFT JOIN` did not match a row (`alias."_id" IS NULL`), matching a scalar subquery's `NULL`.
+fn sort_leaf_value_sql(
+    table: &PgTableDescriptor,
+    alias: &str,
+    column: &str,
+    via_left_join: bool,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    if via_left_join
+        && table.table_name == crate::pending_invitee_profiles::USER_TABLE_NAME
+        && crate::pending_invitee_profiles::COLUMNS_ORDERED_AS_SHOWN.contains(&column)
+        && !crate::pending_invitee_profiles::sees_every_profile(props)
+    {
+        if let Some(reader) = crate::pending_invitee_profiles::profile_reader(props, None, None) {
+            let preferred_project_id =
+                crate::pending_invitee_profiles::reader_project_id(props, None, None);
+            return crate::pending_invitee_profiles::ordered_value_sql(
+                alias,
+                column,
+                reader,
+                preferred_project_id,
+                binder,
+            );
+        }
+    }
+    let value = column_expr_sql(table.table_name, column, alias)?;
+    let words = WORDS_IN_ORDER
+        .iter()
+        .find(|(of, ordered, _)| *of == table.table_name && *ordered == column);
+    Ok(match words {
+        Some((_, _, words)) if via_left_join => format!(
+            "CASE WHEN {alias}.\"_id\" IS NOT NULL THEN COALESCE(array_position(ARRAY[{words}], {value}::text), 0) END"
+        ),
+        Some((_, _, words)) => {
+            format!("COALESCE(array_position(ARRAY[{words}], {value}::text), 0)")
+        }
+        None => value,
+    })
+}
+
+/// Join/filter conditions for walking relation `rel_name` (`join_column`) from `table` (`alias`)
+/// to `target` (`sub`) during a sort, including soft-delete filtering, record privacy, and
+/// leaf-column reach when `leaf_column` is `Some`.
+#[allow(clippy::too_many_arguments)]
+fn sort_relation_conditions(
+    table: &PgTableDescriptor,
+    alias: &str,
+    rel_name: &str,
+    join_column: &str,
+    target: &PgTableDescriptor,
+    sub: &str,
+    leaf_column: Option<&str>,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<Vec<String>, DbError> {
+    let mut conditions = vec![format!(
+        "{sub}.\"_id\" = {alias}.{}",
+        quote_ident(join_column)?
+    )];
+    if find_column(target, "deletedAt").is_some() {
+        conditions.push(format!("{sub}.\"deletedAt\" IS NULL"));
+    }
+    let mut held = crate::record_privacy::relation_conditions(table, rel_name, props, true);
+    if let Some(column) = leaf_column {
+        let mut read = Map::new();
+        read.insert(column.to_string(), Value::Bool(true));
+        if props.is_multi_tenant_request
+            && props.normalized_tenant_id().is_none()
+            && !props.is_root
+            && !props.is_master_admin
+        {
+            if let Some(expr) = multi_tenant_related_sort_condition(
+                table, alias, target, sub, &read, props, binder,
+            )? {
+                conditions.push(expr);
+            }
+        } else {
+            held.extend(crate::related_columns::filter_conditions(
+                target, &read, props, None,
+            ));
+        }
+    }
+    for condition in &held {
+        conditions.push(condition.compile(sub, binder)?);
+    }
+    Ok(conditions)
+}
+
 /// What a sort item orders by, as SQL: a column of the listed row, or of the record its
 /// relations reach - each related record only while it is not deleted, as TypeORM joins one -
 /// and through a relation, only a related record `props` sees and reads the column on: any other
@@ -828,16 +919,7 @@ fn sort_value_sql(
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let Some((first, rest)) = relations.split_first() else {
-        let value = column_expr_sql(table.table_name, column, alias)?;
-        let words = WORDS_IN_ORDER
-            .iter()
-            .find(|(of, ordered, _)| *of == table.table_name && *ordered == column);
-        return Ok(match words {
-            Some((_, _, words)) => {
-                format!("COALESCE(array_position(ARRAY[{words}], {value}::text), 0)")
-            }
-            None => value,
-        });
+        return sort_leaf_value_sql(table, alias, column, false, props, binder);
     };
     let unknown = || {
         DbError::BadData(format!(
@@ -849,62 +931,94 @@ fn sort_value_sql(
     let join_column = rel.join_column.ok_or_else(unknown)?;
     let target = relation_target(rel)?;
     let sub = binder.next_alias("srt");
-    let value = if rest.is_empty()
-        && target.table_name == crate::pending_invitee_profiles::USER_TABLE_NAME
-        && crate::pending_invitee_profiles::COLUMNS_ORDERED_AS_SHOWN.contains(&column)
-        && !crate::pending_invitee_profiles::sees_every_profile(props)
-    {
-        if let Some(reader) = crate::pending_invitee_profiles::profile_reader(props, None, None) {
-            let preferred_project_id =
-                crate::pending_invitee_profiles::reader_project_id(props, None, None);
-            crate::pending_invitee_profiles::ordered_value_sql(
-                &sub,
-                column,
-                reader,
-                preferred_project_id,
-                binder,
-            )?
-        } else {
-            sort_value_sql(target, &sub, rest, column, props, binder)?
-        }
+    let value = if rest.is_empty() {
+        sort_leaf_value_sql(target, &sub, column, true, props, binder)?
     } else {
         sort_value_sql(target, &sub, rest, column, props, binder)?
     };
-    let mut conditions = vec![format!(
-        "{sub}.\"_id\" = {alias}.{}",
-        quote_ident(join_column)?
-    )];
-    if find_column(target, "deletedAt").is_some() {
-        conditions.push(format!("{sub}.\"deletedAt\" IS NULL"));
-    }
-    let mut held = crate::record_privacy::relation_conditions(table, first, props, true);
-    if rest.is_empty() {
-        let mut read = Map::new();
-        read.insert(column.to_string(), Value::Bool(true));
-        if props.is_multi_tenant_request
-            && props.normalized_tenant_id().is_none()
-            && !props.is_root
-            && !props.is_master_admin
-        {
-            if let Some(expr) = multi_tenant_related_sort_condition(
-                table, alias, target, &sub, &read, props, binder,
-            )? {
-                conditions.push(expr);
-            }
-        } else {
-            held.extend(crate::related_columns::filter_conditions(
-                target, &read, props, None,
-            ));
-        }
-    }
-    for condition in &held {
-        conditions.push(condition.compile(&sub, binder)?);
-    }
+    let conditions = sort_relation_conditions(
+        table,
+        alias,
+        first,
+        join_column,
+        target,
+        &sub,
+        rest.is_empty().then_some(column),
+        props,
+        binder,
+    )?;
     Ok(format!(
         "(SELECT {value} FROM {} {sub} WHERE {})",
         quote_table_ident(target.table_name)?,
         conditions.join(" AND ")
     ))
+}
+
+/// Compiles a sort item by appending any needed `LEFT JOIN`s (deduplicated when identical reach
+/// conditions apply) so PostgreSQL joins each related table once instead of running a correlated
+/// scalar subquery per row.
+#[allow(clippy::too_many_arguments)]
+fn sort_item_with_joins(
+    table: &PgTableDescriptor,
+    alias: &str,
+    item: &SortItem,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+    joins: &mut Vec<String>,
+    joined_aliases: &mut HashMap<(String, String, Option<String>), String>,
+) -> Result<String, DbError> {
+    if item.relations.is_empty() {
+        return sort_leaf_value_sql(table, alias, &item.column, false, props, binder);
+    }
+    let mut cur_table = table;
+    let mut cur_alias = alias.to_string();
+    for (idx, rel_name) in item.relations.iter().enumerate() {
+        let is_last = idx + 1 == item.relations.len();
+        let unknown = || {
+            DbError::BadData(format!(
+                "Unknown sort column '{rel_name}' on '{}'.",
+                cur_table.table_name
+            ))
+        };
+        let rel = find_relation(cur_table, rel_name).ok_or_else(unknown)?;
+        let join_column = rel.join_column.ok_or_else(unknown)?;
+        let target = relation_target(rel)?;
+        let leaf_filter_key = if is_last {
+            let mut read = Map::new();
+            read.insert(item.column.clone(), Value::Bool(true));
+            crate::related_columns::needs_filter_conditions(target, &read, props)
+                .then(|| item.column.clone())
+        } else {
+            None
+        };
+        let key = (cur_alias.clone(), rel_name.clone(), leaf_filter_key);
+        let next_alias = if let Some(existing) = joined_aliases.get(&key) {
+            existing.clone()
+        } else {
+            let sub = binder.next_alias("srt");
+            let conditions = sort_relation_conditions(
+                cur_table,
+                &cur_alias,
+                rel_name,
+                join_column,
+                target,
+                &sub,
+                is_last.then_some(item.column.as_str()),
+                props,
+                binder,
+            )?;
+            joins.push(format!(
+                "LEFT JOIN {} {sub} ON {}",
+                quote_table_ident(target.table_name)?,
+                conditions.join(" AND ")
+            ));
+            joined_aliases.insert(key, sub.clone());
+            sub
+        };
+        cur_table = target;
+        cur_alias = next_alias;
+    }
+    sort_leaf_value_sql(cur_table, &cur_alias, &item.column, true, props, binder)
 }
 
 /// Evaluates related-column reach per authorized (non-SSO-awaited) project for a multi-tenant
@@ -1001,16 +1115,12 @@ pub fn compile_sort_with_order(
     )
 }
 
-/// Like [`compile_sort_with_order`], for a read of `props`: an order through a relation reads only
-/// the related records they see and read the column on, its parameters bound in `binder`.
-pub fn compile_sort_for(
+fn resolve_sort_items(
     table: &PgTableDescriptor,
-    alias: &str,
     raw_sort: Option<&Map<String, Value>>,
     sort_keys: Option<&[String]>,
     props: &InteractionProps,
-    binder: &mut ParamBinder,
-) -> Result<(Vec<SortItem>, String), DbError> {
+) -> Result<Vec<SortItem>, DbError> {
     let empty = Map::new();
     let cleaned = sanitize_retired_sort(table, raw_sort.unwrap_or(&empty));
 
@@ -1085,7 +1195,20 @@ pub fn compile_sort_for(
             nulls: None,
         });
     }
+    Ok(items)
+}
 
+/// Like [`compile_sort_with_order`], for a read of `props`: an order through a relation reads only
+/// the related records they see and read the column on, its parameters bound in `binder`.
+pub fn compile_sort_for(
+    table: &PgTableDescriptor,
+    alias: &str,
+    raw_sort: Option<&Map<String, Value>>,
+    sort_keys: Option<&[String]>,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<(Vec<SortItem>, String), DbError> {
+    let items = resolve_sort_items(table, raw_sort, sort_keys, props)?;
     let mut parts = Vec::with_capacity(items.len());
     for item in &items {
         let expr = sort_value_sql(table, alias, &item.relations, &item.column, props, binder)?;
@@ -1093,6 +1216,36 @@ pub fn compile_sort_for(
         parts.push(format!("{expr} {}{nulls}", item.direction.as_sql()));
     }
     Ok((items, parts.join(", ")))
+}
+
+/// Like [`compile_sort_for`], emitting `LEFT JOIN` clauses for relation sorts so `SELECT` queries
+/// join each linked table once instead of running a correlated scalar subquery per row.
+fn compile_sort_with_joins(
+    table: &PgTableDescriptor,
+    alias: &str,
+    raw_sort: Option<&Map<String, Value>>,
+    sort_keys: Option<&[String]>,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<(Vec<SortItem>, Vec<String>, String), DbError> {
+    let items = resolve_sort_items(table, raw_sort, sort_keys, props)?;
+    let mut joins = Vec::new();
+    let mut joined_aliases = HashMap::new();
+    let mut parts = Vec::with_capacity(items.len());
+    for item in &items {
+        let expr = sort_item_with_joins(
+            table,
+            alias,
+            item,
+            props,
+            binder,
+            &mut joins,
+            &mut joined_aliases,
+        )?;
+        let nulls = item.nulls.map_or("", SortNulls::as_sql);
+        parts.push(format!("{expr} {}{nulls}", item.direction.as_sql()));
+    }
+    Ok((items, joins, parts.join(", ")))
 }
 
 /// Puts two rows at one number of a list in the order the list shows them, for a sort that ends on
@@ -1210,10 +1363,12 @@ pub fn compile_paged_find_with_sort_keys(
 
     let mut binder = ParamBinder::new();
     // One row by its id reads no order: its sort is checked, and binds nothing.
-    let (sort_items, order_by_sql) = if strategy == FindStrategy::SinglePrimaryKeyLookup {
-        compile_sort_with_order(table, "t0", raw_sort, sort_keys)?
+    let (sort_items, sort_joins, order_by_sql) = if strategy == FindStrategy::SinglePrimaryKeyLookup
+    {
+        let (items, order_by) = compile_sort_with_order(table, "t0", raw_sort, sort_keys)?;
+        (items, Vec::new(), order_by)
     } else {
-        compile_sort_for(table, "t0", raw_sort, sort_keys, props, &mut binder)?
+        compile_sort_with_joins(table, "t0", raw_sort, sort_keys, props, &mut binder)?
     };
     let q_table = quote_table_ident(table.table_name)?;
 
@@ -1227,6 +1382,11 @@ pub fn compile_paged_find_with_sort_keys(
     let p_limit = binder.push(SqlParam::I64(i64::from(limit)));
     let p_offset = binder.push(SqlParam::I64(i64::try_from(skip).unwrap_or(i64::MAX)));
 
+    let join_clause = if sort_joins.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", sort_joins.join(" "))
+    };
     // Never empty: the sort always ends on `_id`.
     let order_clause = format!(" ORDER BY {order_by_sql}");
 
@@ -1237,7 +1397,7 @@ pub fn compile_paged_find_with_sort_keys(
         )
     } else {
         format!(
-            "SELECT {} FROM {q_table} t0 WHERE {where_sql}{order_clause} LIMIT {p_limit} OFFSET {p_offset}",
+            "SELECT {} FROM {q_table} t0{join_clause} WHERE {where_sql}{order_clause} LIMIT {p_limit} OFFSET {p_offset}",
             select_exprs.join(", ")
         )
     };
@@ -3252,7 +3412,7 @@ mod tests {
         );
         assert_eq!(
             in_project.compile("t0", &mut binder)?,
-            "(EXISTS (SELECT 1 FROM \"MonitorOwnerUser\" io1 WHERE io1.\"monitorId\" = t0.\"monitorId\" AND io1.\"deletedAt\" IS NULL AND io1.\"userId\" = $1 AND io1.\"projectId\" = $3) OR EXISTS (SELECT 1 FROM \"MonitorOwnerTeam\" io2 WHERE io2.\"monitorId\" = t0.\"monitorId\" AND io2.\"deletedAt\" IS NULL AND io2.\"teamId\" = ANY($2::uuid[]) AND io2.\"projectId\" = $4))"
+            "t0.\"monitorId\" IN (SELECT io1.\"monitorId\" FROM \"MonitorOwnerUser\" io1 WHERE io1.\"deletedAt\" IS NULL AND io1.\"userId\" = $1 AND io1.\"projectId\" = $3 UNION ALL SELECT io2.\"monitorId\" FROM \"MonitorOwnerTeam\" io2 WHERE io2.\"deletedAt\" IS NULL AND io2.\"teamId\" = ANY($2::uuid[]) AND io2.\"projectId\" = $4)"
         );
         assert_eq!(
             binder.into_params(),
@@ -3269,7 +3429,7 @@ mod tests {
         let anywhere = owned("monitorId", vec![monitor.clone()], None, None);
         assert_eq!(
             anywhere.compile("t0", &mut binder)?,
-            "(EXISTS (SELECT 1 FROM \"MonitorOwnerTeam\" io1 WHERE io1.\"monitorId\" = t0.\"monitorId\" AND io1.\"deletedAt\" IS NULL AND io1.\"teamId\" = ANY($1::uuid[])))"
+            "t0.\"monitorId\" IN (SELECT io1.\"monitorId\" FROM \"MonitorOwnerTeam\" io1 WHERE io1.\"deletedAt\" IS NULL AND io1.\"teamId\" = ANY($1::uuid[]))"
         );
         // A grant of no team: the records the caller owns, alone.
         let mut binder = ParamBinder::new();
@@ -3284,7 +3444,20 @@ mod tests {
         };
         assert_eq!(
             alone.compile("t0", &mut binder)?,
-            "(EXISTS (SELECT 1 FROM \"MonitorOwnerUser\" io1 WHERE io1.\"monitorId\" = t0.\"monitorId\" AND io1.\"deletedAt\" IS NULL AND io1.\"userId\" = $1))"
+            "t0.\"monitorId\" IN (SELECT io1.\"monitorId\" FROM \"MonitorOwnerUser\" io1 WHERE io1.\"deletedAt\" IS NULL AND io1.\"userId\" = $1)"
+        );
+        let mut binder = ParamBinder::new();
+        let grant_sql = ScopePredicate::OwnedByGrant {
+            owner_user_table: "IncidentOwnerUser".into(),
+            owner_team_table: "IncidentOwnerTeam".into(),
+            fk_column: "incidentId".into(),
+            user_id: Some(user),
+            grant_team_ids: vec![team],
+        }
+        .compile("t0", &mut binder)?;
+        assert_eq!(
+            grant_sql,
+            "t0.\"_id\" IN (SELECT ou1.\"incidentId\" FROM \"IncidentOwnerUser\" ou1 WHERE ou1.\"deletedAt\" IS NULL AND ou1.\"userId\" = $1 UNION ALL SELECT ot2.\"incidentId\" FROM \"IncidentOwnerTeam\" ot2 WHERE ot2.\"deletedAt\" IS NULL AND ot2.\"teamId\" = ANY($2::uuid[]))"
         );
         let kept = ScopePredicate::InOwnedRecords {
             column: "telemetryServiceId".into(),
@@ -3786,10 +3959,72 @@ mod tests {
         )?;
         assert!(
             plan.primary_sql.sql.contains(
-                "ORDER BY (SELECT srt1.\"order\" FROM \"IncidentState\" srt1 WHERE srt1.\"_id\" = t0.\"currentIncidentStateId\" AND srt1.\"deletedAt\" IS NULL) DESC NULLS LAST, t0.\"_id\" ASC"
+                "LEFT JOIN \"IncidentState\" srt1 ON srt1.\"_id\" = t0.\"currentIncidentStateId\" AND srt1.\"deletedAt\" IS NULL"
             ),
             "{}",
             plan.primary_sql.sql
+        );
+        assert!(
+            plan.primary_sql
+                .sql
+                .contains("ORDER BY srt1.\"order\" DESC NULLS LAST, t0.\"_id\" ASC"),
+            "{}",
+            plan.primary_sql.sql
+        );
+        assert!(
+            !plan.primary_sql.sql.contains("ORDER BY (SELECT"),
+            "relation sort must use LEFT JOIN rather than correlated subquery: {}",
+            plan.primary_sql.sql
+        );
+        // Sorting by two columns on the same relation shares a single LEFT JOIN.
+        let multi_col_sort = json!({"currentIncidentState": {"order": "DESC", "name": "ASC"}});
+        let multi_plan = compile_paged_find(
+            incident,
+            &[branch(json!({}))],
+            None,
+            multi_col_sort.as_object(),
+            0,
+            10,
+            &InteractionProps::root(),
+            false,
+        )?;
+        assert_eq!(
+            multi_plan
+                .primary_sql
+                .sql
+                .matches("LEFT JOIN \"IncidentState\"")
+                .count(),
+            1,
+            "{}",
+            multi_plan.primary_sql.sql
+        );
+        // Two-hop nested relation sort chains two LEFT JOINs without nested subqueries.
+        let timeline = find_pg_table("IncidentStateTimeline").ok_or("timeline")?;
+        let nested_sort = json!({"incident": {"currentIncidentState": {"order": "ASC"}}});
+        let nested_plan = compile_paged_find(
+            timeline,
+            &[branch(json!({}))],
+            None,
+            nested_sort.as_object(),
+            0,
+            10,
+            &InteractionProps::root(),
+            false,
+        )?;
+        assert!(
+            nested_plan.primary_sql.sql.contains(
+                "LEFT JOIN \"Incident\" srt1 ON srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL LEFT JOIN \"IncidentState\" srt2 ON srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL"
+            ),
+            "{}",
+            nested_plan.primary_sql.sql
+        );
+        assert!(
+            nested_plan
+                .primary_sql
+                .sql
+                .contains("ORDER BY srt2.\"order\" ASC, t0.\"_id\" ASC"),
+            "{}",
+            nested_plan.primary_sql.sql
         );
         let by_id = compile_paged_find(
             incident,
