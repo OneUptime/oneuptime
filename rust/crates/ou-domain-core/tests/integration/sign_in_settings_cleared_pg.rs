@@ -1039,3 +1039,281 @@ async fn whoever_s_sessions_could_not_be_ended_is_cleared_by_the_next_clear() ->
     assert_eq!(queued_emails(&pool).await?.len(), 5);
     Ok(())
 }
+
+/// Counting and listing clearable people batches PostgreSQL reads instead of issuing per-member
+/// lookups across `User`, `UserTotpAuth`, `UserWebAuthn`, `UserTwoFactorBackupCode`, and
+/// `TeamMember`.
+#[tokio::test]
+async fn saved_sign_in_settings_batches_reads_instead_of_querying_per_member() -> TestResult {
+    let (db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+
+    let mut extra_with_pw = Vec::new();
+    for idx in 0..30 {
+        let uid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "password",
+                   "isMasterAdmin", "isBlocked", "isEmailVerified")
+               VALUES ($1, 1, $2, $3, $4, 'hashed-pw', false, false, true)"#,
+        )
+        .bind(uid)
+        .bind(format!("Batch User {idx}"))
+        .bind(format!("batch-pw-{idx}@acme.test"))
+        .bind(format!("batch-pw-{idx}-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                   "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(id(PROJECT_A)?)
+        .bind(id(TEAM_A)?)
+        .bind(uid)
+        .execute(&pool)
+        .await?;
+        extra_with_pw.push(uid);
+    }
+
+    for idx in 0..25 {
+        let uid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug",
+                   "isMasterAdmin", "isBlocked", "isEmailVerified")
+               VALUES ($1, 1, $2, $3, $4, false, false, true)"#,
+        )
+        .bind(uid)
+        .bind(format!("Empty User {idx}"))
+        .bind(format!("batch-empty-{idx}@acme.test"))
+        .bind(format!("batch-empty-{idx}-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                   "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(id(PROJECT_A)?)
+        .bind(id(TEAM_A)?)
+        .bind(uid)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Active reset link -> included.
+    let reset_ok = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug",
+               "resetPasswordToken", "resetPasswordExpires", "isMasterAdmin", "isBlocked", "isEmailVerified")
+           VALUES ($1, 1, 'Reset Ok', 'reset-ok@acme.test', $2, 'tok', now() + interval '1 hour', false, false, true)"#,
+    )
+    .bind(reset_ok)
+    .bind(format!("reset-ok-{}", reset_ok.simple()))
+    .execute(&pool)
+    .await?;
+    // Expired reset link -> excluded.
+    let reset_expired = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug",
+               "resetPasswordToken", "resetPasswordExpires", "isMasterAdmin", "isBlocked", "isEmailVerified")
+           VALUES ($1, 1, 'Reset Expired', 'reset-exp@acme.test', $2, 'tok', now() - interval '1 hour', false, false, true)"#,
+    )
+    .bind(reset_expired)
+    .bind(format!("reset-exp-{}", reset_expired.simple()))
+    .execute(&pool)
+    .await?;
+    // Only spent backup code -> excluded.
+    let spent_code_user = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug",
+               "isMasterAdmin", "isBlocked", "isEmailVerified")
+           VALUES ($1, 1, 'Spent Code', 'spent-code@acme.test', $2, false, false, true)"#,
+    )
+    .bind(spent_code_user)
+    .bind(format!("spent-code-{}", spent_code_user.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserTwoFactorBackupCode" ("_id", "version", "userId", "codeHash", "usedAt")
+           VALUES ($1, 1, $2, 'spent-hash', now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(spent_code_user)
+    .execute(&pool)
+    .await?;
+    // Unused backup code -> included.
+    let unused_code_user = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug",
+               "isMasterAdmin", "isBlocked", "isEmailVerified")
+           VALUES ($1, 1, 'Unused Code', 'unused-code@acme.test', $2, false, false, true)"#,
+    )
+    .bind(unused_code_user)
+    .bind(format!("unused-code-{}", unused_code_user.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserTwoFactorBackupCode" ("_id", "version", "userId", "codeHash")
+           VALUES ($1, 1, $2, 'unused-hash')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(unused_code_user)
+    .execute(&pool)
+    .await?;
+    // Master admin with password -> excluded.
+    let extra_master = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "password",
+               "isMasterAdmin", "isBlocked", "isEmailVerified")
+           VALUES ($1, 1, 'Extra Master', 'extra-master@acme.test', $2, 'hashed-pw', true, false, true)"#,
+    )
+    .bind(extra_master)
+    .bind(format!("extra-master-{}", extra_master.simple()))
+    .execute(&pool)
+    .await?;
+    for uid in [
+        reset_ok,
+        reset_expired,
+        spent_code_user,
+        unused_code_user,
+        extra_master,
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                   "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(id(PROJECT_A)?)
+        .bind(id(TEAM_A)?)
+        .bind(uid)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Close the seeding pool so every seeding backend flushes its FK-check stats before we reset,
+    // then reset on a fresh check pool and measure on a dedicated pool that closes right after.
+    pool.close().await;
+    let check_pool = PgPool::connect(db.url()).await?;
+    sqlx::query("SELECT pg_stat_reset()")
+        .execute(&check_pool)
+        .await?;
+
+    let measure_pool = PgPool::connect(db.url()).await?;
+    let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: PROJECT_A.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_tenant_permissions(
+        OWNER,
+        PROJECT_A,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let owner_token = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: OWNER.to_string(),
+        session_id: Some(Uuid::new_v4().to_string()),
+        is_master_admin: false,
+        exp: Some(Utc::now().timestamp() + 3600),
+    })?;
+    let store =
+        Arc::new(PgCoreStore::new(measure_pool.clone()).with_encryption_secret(ENCRYPTION_SECRET));
+    let state = Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            ..CoreDomainConfig::default()
+        },
+        resolver,
+        store,
+    ));
+    let app = build_router(state);
+    let base = format!("/api/project/{PROJECT_A}/saved-sign-in-settings");
+
+    // 2 original (MEMBER + SHARED) + 30 password users + reset_ok + unused_code_user = 34.
+    let (status, body) = send(
+        &app,
+        Method::GET,
+        &base,
+        &owner_token,
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCount": 34 }));
+
+    let (status, people_body) = send(
+        &app,
+        Method::POST,
+        &format!("{base}/people"),
+        &owner_token,
+        Some(PROJECT_A),
+        Some(json!({
+            "userIds": [
+                reset_ok.to_string(),
+                reset_expired.to_string(),
+                spent_code_user.to_string(),
+                unused_code_user.to_string(),
+                extra_master.to_string(),
+                extra_with_pw[0].to_string(),
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{people_body}");
+    let listed_ids: Vec<String> = people_body["people"]
+        .as_array()
+        .ok_or("people array")?
+        .iter()
+        .filter_map(|p| p["userId"].as_str().map(ToString::to_string))
+        .collect();
+    assert!(listed_ids.contains(&reset_ok.to_string()), "{people_body}");
+    assert!(
+        listed_ids.contains(&unused_code_user.to_string()),
+        "{people_body}"
+    );
+    assert!(
+        listed_ids.contains(&extra_with_pw[0].to_string()),
+        "{people_body}"
+    );
+    assert!(
+        !listed_ids.contains(&reset_expired.to_string()),
+        "{people_body}"
+    );
+    assert!(
+        !listed_ids.contains(&spent_code_user.to_string()),
+        "{people_body}"
+    );
+    assert!(
+        !listed_ids.contains(&extra_master.to_string()),
+        "{people_body}"
+    );
+
+    measure_pool.close().await;
+    sqlx::query("SELECT pg_stat_clear_snapshot()")
+        .execute(&check_pool)
+        .await?;
+    let user_scans: i64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(seq_scan + idx_scan, 0)::bigint
+           FROM pg_stat_user_tables
+           WHERE relname = 'User'"#,
+    )
+    .fetch_one(&check_pool)
+    .await?;
+    check_pool.close().await;
+    // Two requests across 60+ members must take O(batches) scans of `User`, never O(members).
+    assert!(
+        user_scans < 15,
+        "expected batched User scans (< 15), got {user_scans}"
+    );
+    Ok(())
+}

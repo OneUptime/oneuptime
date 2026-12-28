@@ -24,7 +24,7 @@ pub(super) use crate::reauthentication;
 pub(super) use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid};
 pub(super) use crate::sign_in_clearing;
 pub(super) use crate::state::{
-    CoreDomainState, MemberOnboardingState, ProjectRecord, TeamMemberRecord, UserRecord,
+    CoreDomainState, MemberOnboardingState, ProjectRecord, TeamMemberRecord,
 };
 pub(super) use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -906,7 +906,7 @@ pub(super) async fn clear_for_owner(
     state: &CoreDomainState,
     project_id: &str,
     owner_id: &str,
-    people: Vec<(UserRecord, LocalSignInSettings)>,
+    people: Vec<(String, LocalSignInSettings)>,
 ) -> Result<usize, DomainError> {
     let clearer = sign_in_clearing::Clearer {
         user_id: owner_id.to_string(),
@@ -915,7 +915,7 @@ pub(super) async fn clear_for_owner(
                 .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?,
         },
     };
-    let mut user_ids: Vec<String> = people.into_iter().map(|(user, _)| user.id).collect();
+    let mut user_ids: Vec<String> = people.into_iter().map(|(user_id, _)| user_id).collect();
     user_ids.sort();
     sign_in_clearing::clear_people(state, &user_ids, &clearer).await
 }
@@ -1044,9 +1044,9 @@ pub(super) async fn get_saved_sign_in_settings_people(
         sign_in_clearing::find_clearable(&state, &props, &owner_id, &members)
             .await?
             .into_iter()
-            .map(|(user, settings)| {
+            .map(|(user_id, settings)| {
                 json!({
-                    "userId": user.id.to_ascii_lowercase(),
+                    "userId": user_id.to_ascii_lowercase(),
                     "settings": settings.to_json(),
                 })
             })

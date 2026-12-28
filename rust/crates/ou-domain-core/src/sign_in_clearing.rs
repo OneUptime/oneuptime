@@ -49,6 +49,7 @@ use ou_workers::executors::sign_in_settings_cleared::{
     LocalSignInSettings, SignInSettingsClearedBy, SignInSettingsClearedEmail,
 };
 use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::state::{CoreDomainState, UserRecord};
@@ -413,6 +414,9 @@ pub(crate) async fn members_of(
     asked: Option<&HashSet<String>>,
 ) -> Result<Vec<String>, DomainError> {
     let owner = owner_id.trim().to_ascii_lowercase();
+    if let Some(pool) = state.store.pg_pool() {
+        return members_of_pg(pool, project_id, &owner, asked).await;
+    }
     let mut seen = HashSet::new();
     let mut members = Vec::new();
     for member in state.store.list_team_members_in_project(project_id).await? {
@@ -431,6 +435,59 @@ pub(crate) async fn members_of(
     Ok(members)
 }
 
+async fn members_of_pg(
+    pool: &PgPool,
+    project_id: &str,
+    owner: &str,
+    asked: Option<&HashSet<String>>,
+) -> Result<Vec<String>, DomainError> {
+    let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+        return Ok(Vec::new());
+    };
+    let owner_uuid = Uuid::parse_str(owner).ok();
+    let rows: Vec<Uuid> = if let Some(asked) = asked {
+        let asked_uuids: Vec<Uuid> = asked
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id.trim()).ok())
+            .filter(|id| Some(*id) != owner_uuid)
+            .collect();
+        if asked_uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_scalar(
+            r#"SELECT DISTINCT "userId"
+               FROM "TeamMember"
+               WHERE "projectId" = $1
+                 AND "hasAcceptedInvitation" = true
+                 AND "deletedAt" IS NULL
+                 AND "userId" = ANY($2::uuid[])"#,
+        )
+        .bind(project_uuid)
+        .bind(&asked_uuids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(format!("Failed reading project members: {e}")))?
+    } else {
+        sqlx::query_scalar(
+            r#"SELECT DISTINCT "userId"
+               FROM "TeamMember"
+               WHERE "projectId" = $1
+                 AND "hasAcceptedInvitation" = true
+                 AND "deletedAt" IS NULL
+                 AND "userId" IS NOT NULL"#,
+        )
+        .bind(project_uuid)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(format!("Failed reading project members: {e}")))?
+    };
+    Ok(rows
+        .into_iter()
+        .filter(|uid| Some(*uid) != owner_uuid)
+        .map(|uid| uid.to_string())
+        .collect())
+}
+
 /// Of `candidates`, the people `owner_id` may clear (`ProjectSignInClearing.findClearable`),
 /// each with what they have saved: not the owner, not a master admin, not a deleted account,
 /// with something saved, and every project of theirs - an invitation not accepted yet
@@ -442,9 +499,12 @@ pub(crate) async fn find_clearable(
     props: &InteractionProps,
     owner_id: &str,
     candidates: &[String],
-) -> Result<Vec<(UserRecord, LocalSignInSettings)>, DomainError> {
+) -> Result<Vec<(String, LocalSignInSettings)>, DomainError> {
     let owner = owner_id.trim().to_ascii_lowercase();
     let now_ms = state.now_ms();
+    if let Some(pool) = state.store.pg_pool() {
+        return find_clearable_pg(state, pool, props, &owner, candidates, now_ms).await;
+    }
     // Each project's answer, read once for every candidate.
     let mut counts: HashMap<String, bool> = HashMap::new();
     let mut clearable = Vec::new();
@@ -487,7 +547,203 @@ pub(crate) async fn find_clearable(
             }
         }
         if is_every_project_the_owners {
-            clearable.push((user, settings));
+            clearable.push((user.id.to_ascii_lowercase(), settings));
+        }
+    }
+    Ok(clearable)
+}
+
+/// Batched PostgreSQL path for [`find_clearable`]: reads saved sign-in settings in chunks of
+/// [`CLEAR_BATCH_SIZE`], then fetches team memberships and project SSO flags only for people who
+/// actually have settings saved, so query count scales with batch count rather than member count.
+async fn find_clearable_pg(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    props: &InteractionProps,
+    owner: &str,
+    candidates: &[String],
+    now_ms: i64,
+) -> Result<Vec<(String, LocalSignInSettings)>, DomainError> {
+    let owner_uuid = Uuid::parse_str(owner).ok();
+    let mut seen = HashSet::new();
+    let mut candidate_uuids = Vec::new();
+    for candidate in candidates {
+        let Ok(uid) = Uuid::parse_str(candidate.trim()) else {
+            continue;
+        };
+        if Some(uid) == owner_uuid || !seen.insert(uid) {
+            continue;
+        }
+        candidate_uuids.push(uid);
+    }
+    if candidate_uuids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let now_ts = DateTime::<Utc>::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now);
+    let mut settings_by_user: HashMap<Uuid, LocalSignInSettings> = HashMap::new();
+    for chunk in candidate_uuids.chunks(CLEAR_BATCH_SIZE) {
+        let rows = sqlx::query(
+            r#"SELECT
+                   u."_id" AS user_id,
+                   (u."password" IS NOT NULL AND u."password" <> '') AS has_password,
+                   (u."resetPasswordToken" IS NOT NULL
+                       AND u."resetPasswordExpires" IS NOT NULL
+                       AND u."resetPasswordExpires" > $2) AS has_reset_link,
+                   COALESCE(u."enableTwoFactorAuth", false) AS is_2fa,
+                   COALESCE(totp.cnt, 0)::bigint AS totp_count,
+                   COALESCE(wa.cnt, 0)::bigint AS webauthn_count,
+                   COALESCE(bc.cnt, 0)::bigint AS backup_code_count
+               FROM "User" u
+               LEFT JOIN (
+                   SELECT "userId", COUNT(*)::bigint AS cnt
+                   FROM "UserTotpAuth"
+                   WHERE "userId" = ANY($1::uuid[]) AND "deletedAt" IS NULL
+                   GROUP BY "userId"
+               ) totp ON totp."userId" = u."_id"
+               LEFT JOIN (
+                   SELECT "userId", COUNT(*)::bigint AS cnt
+                   FROM "UserWebAuthn"
+                   WHERE "userId" = ANY($1::uuid[]) AND "deletedAt" IS NULL
+                   GROUP BY "userId"
+               ) wa ON wa."userId" = u."_id"
+               LEFT JOIN (
+                   SELECT "userId", COUNT(*)::bigint AS cnt
+                   FROM "UserTwoFactorBackupCode"
+                   WHERE "userId" = ANY($1::uuid[])
+                     AND "usedAt" IS NULL
+                     AND "deletedAt" IS NULL
+                   GROUP BY "userId"
+               ) bc ON bc."userId" = u."_id"
+               WHERE u."_id" = ANY($1::uuid[])
+                 AND u."deletedAt" IS NULL
+                 AND COALESCE(u."isMasterAdmin", false) = false
+                 AND (
+                     (u."password" IS NOT NULL AND u."password" <> '')
+                     OR (u."resetPasswordToken" IS NOT NULL
+                         AND u."resetPasswordExpires" IS NOT NULL
+                         AND u."resetPasswordExpires" > $2)
+                     OR COALESCE(u."enableTwoFactorAuth", false) = true
+                     OR COALESCE(totp.cnt, 0) > 0
+                     OR COALESCE(wa.cnt, 0) > 0
+                     OR COALESCE(bc.cnt, 0) > 0
+                 )"#,
+        )
+        .bind(chunk)
+        .bind(now_ts)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| {
+            DomainError::Internal(format!("Failed reading saved sign-in settings batch: {e}"))
+        })?;
+        for row in rows {
+            let uid: Uuid = row
+                .try_get("user_id")
+                .map_err(|e| DomainError::Internal(format!("Failed reading user_id: {e}")))?;
+            let count = |col: &str| -> Result<u64, DomainError> {
+                let n: i64 = row
+                    .try_get(col)
+                    .map_err(|e| DomainError::Internal(format!("Failed reading {col}: {e}")))?;
+                Ok(u64::try_from(n).unwrap_or(0))
+            };
+            let settings = LocalSignInSettings {
+                has_password: row.try_get("has_password").map_err(|e| {
+                    DomainError::Internal(format!("Failed reading has_password: {e}"))
+                })?,
+                has_password_reset_link: row.try_get("has_reset_link").map_err(|e| {
+                    DomainError::Internal(format!("Failed reading has_reset_link: {e}"))
+                })?,
+                is_two_factor_auth_enabled: row
+                    .try_get("is_2fa")
+                    .map_err(|e| DomainError::Internal(format!("Failed reading is_2fa: {e}")))?,
+                authenticator_app_count: count("totp_count")?,
+                passkey_and_security_key_count: count("webauthn_count")?,
+                backup_code_count: count("backup_code_count")?,
+            };
+            if settings.has_any() {
+                settings_by_user.insert(uid, settings);
+            }
+        }
+    }
+
+    if settings_by_user.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let matched_ids: Vec<Uuid> = candidate_uuids
+        .into_iter()
+        .filter(|uid| settings_by_user.contains_key(uid))
+        .collect();
+    let mut projects_by_user: HashMap<Uuid, Vec<Option<Uuid>>> = HashMap::new();
+    let mut distinct_projects: HashSet<Uuid> = HashSet::new();
+    for chunk in matched_ids.chunks(CLEAR_BATCH_SIZE) {
+        let rows = sqlx::query(
+            r#"SELECT DISTINCT "userId", "projectId"
+               FROM "TeamMember"
+               WHERE "userId" = ANY($1::uuid[])
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(chunk)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| {
+            DomainError::Internal(format!("Failed reading team memberships batch: {e}"))
+        })?;
+        for row in rows {
+            let uid: Uuid = row
+                .try_get("userId")
+                .map_err(|e| DomainError::Internal(format!("Failed reading userId: {e}")))?;
+            let pid: Option<Uuid> = row
+                .try_get("projectId")
+                .map_err(|e| DomainError::Internal(format!("Failed reading projectId: {e}")))?;
+            if let Some(pid) = pid {
+                distinct_projects.insert(pid);
+            }
+            projects_by_user.entry(uid).or_default().push(pid);
+        }
+    }
+
+    let distinct_list: Vec<Uuid> = distinct_projects.into_iter().collect();
+    let mut managed_projects: HashSet<Uuid> = HashSet::new();
+    for chunk in distinct_list.chunks(CLEAR_BATCH_SIZE) {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id"
+               FROM "Project"
+               WHERE "_id" = ANY($1::uuid[])
+                 AND "deletedAt" IS NULL
+                 AND COALESCE("requireSsoForLogin", false) = true
+                 AND COALESCE("manageSignInWithSso", false) = true"#,
+        )
+        .bind(chunk)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| {
+            DomainError::Internal(format!("Failed reading project SSO flags batch: {e}"))
+        })?;
+        managed_projects.extend(ids);
+    }
+
+    let mut allowed_projects: HashSet<Uuid> = HashSet::new();
+    for pid in managed_projects {
+        if is_owned_by(state, props, owner, &pid.to_string()).await? {
+            allowed_projects.insert(pid);
+        }
+    }
+
+    let mut clearable = Vec::new();
+    for uid in matched_ids {
+        let Some(projects) = projects_by_user.get(&uid) else {
+            continue;
+        };
+        if projects.is_empty()
+            || !projects
+                .iter()
+                .all(|pid| pid.is_some_and(|id| allowed_projects.contains(&id)))
+        {
+            continue;
+        }
+        if let Some(settings) = settings_by_user.remove(&uid) {
+            clearable.push((uid.to_string(), settings));
         }
     }
     Ok(clearable)

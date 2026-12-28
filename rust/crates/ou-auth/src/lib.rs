@@ -42,6 +42,7 @@ pub mod set_up_problems;
 pub mod sign_up_attempt;
 mod sso_change_lock;
 pub mod sso_hooks;
+mod sso_hooks_world;
 pub mod sso_provider_writes;
 pub mod store;
 #[cfg(feature = "testing")]
