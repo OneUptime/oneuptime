@@ -62,6 +62,7 @@ Deze bestemmingen vallen eronder, omdat het doel een URL is die een geauthentice
 - Webhookmeldingen van projecten (incidenten, waarschuwingen, monitors, dienst, gepland onderhoud, gebeurtenissen van statuspagina's)
 - **Gebruikerswebhooks** voor de dienst
 - Webhook-abonnees van statuspagina's die uw team toevoegt, vanuit het dashboard, met een API-sleutel of door een workflow
+- Form **On Submit** webhooks
 
 **Niet** gedekt, en dat blijft zo: **webhook-abonnees die zich op een statuspagina aanmelden**. Elke bezoeker van een openbare statuspagina kan er een aanmelden, dus die bestemming versoepelen zou iedereen op internet uw server in uw privénetwerk laten POSTen. Hun webhooks bereiken alleen openbare adressen, ook nadat iemand van uw team er een heeft bewerkt. Dit is niet instelbaar.
 

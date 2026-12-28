@@ -824,7 +824,9 @@ pub(crate) async fn incident_episode_public_note_attachment(
     }
     let only_show_scoped = flag(&page_row, "onlyShowScopedIncidents");
 
-    // Episode must have at least one shown, non-private, in-scope member incident on page monitors.
+    // Episode must have at least one non-private, in-scope member incident on page monitors.
+    // Matches `lists.rs`: item links keep episodes whose incidents are hidden on the status page,
+    // and the episode's own visibility is checked right below.
     let members = state
         .store
         .read_content(&ContentRead::of(
@@ -846,7 +848,6 @@ pub(crate) async fn incident_episode_public_note_attachment(
             Filter::IsAnyOf("_id", member_inc_ids),
             Filter::Is("projectId", project_uuid),
             Filter::IsNotTrue("isPrivate"),
-            Filter::Flag("isVisibleOnStatusPage", true),
             Filter::IncidentScope {
                 status_page_id: page_uuid,
                 only_show_scoped,

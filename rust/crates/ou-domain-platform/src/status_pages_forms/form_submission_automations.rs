@@ -32,8 +32,8 @@ const WEBHOOK_PATIENCE: Patience = Patience {
 pub struct FormAutomations {
     /// The queue a form's workflow is started on; `None` where no server composed it.
     pub workflow_runs: Option<Arc<PgRunQueue>>,
-    /// Where a form's webhook may be sent: to public addresses only, unless a test's own server
-    /// is to be reached.
+    /// Where a form's webhook may be sent: follows the installation's webhook policy
+    /// (`ALLOW_PRIVATE_NETWORK_WEBHOOKS`, `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`).
     pub webhook_policy: SsrfPolicy,
 }
 
@@ -203,7 +203,9 @@ async fn start_submission_workflow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_config::EnvSource;
     use ou_http_kit::AllowlistEntry;
+    use ou_notifications::custom_channel::webhook_ssrf_policy;
     use ou_testkit::CapturedLog;
     use tokio::net::TcpListener;
 
@@ -231,5 +233,40 @@ mod tests {
             ["WARN Could not send a form's submission to its webhook. form_id=the-form error=connect ECONNREFUSED"]
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_private_network_webhook_refusal_names_the_installation_settings() {
+        let log = CapturedLog::default();
+        let listening = log.listen();
+        send_submission_webhook(
+            &SsrfPolicy::default(),
+            "the-form",
+            "http://10.1.2.3:8080/form?token=s3cr3t",
+            &json!({ "ok": true }),
+        )
+        .await;
+        drop(listening);
+        let warned: Vec<String> = (log.lines().into_iter())
+            .filter(|line| line.starts_with("WARN"))
+            .collect();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].contains("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
+                && warned[0].contains("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"),
+            "refusal should tell the operator how to allow it: {:?}",
+            warned[0]
+        );
+        assert!(
+            !warned[0].contains("s3cr3t"),
+            "refusal must not leak url secret: {:?}",
+            warned[0]
+        );
+
+        let allowed = webhook_ssrf_policy(&EnvSource::from_pairs([(
+            "ALLOW_PRIVATE_NETWORK_WEBHOOKS",
+            "true",
+        )]));
+        assert!(allowed.allow_private_networks);
     }
 }

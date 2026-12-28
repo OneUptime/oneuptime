@@ -34,6 +34,7 @@ use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_model_hooks::monitor_rules::slos::SloMonitors;
 use ou_model_hooks::DashboardUrl;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::public_note_approval::PublicNoteApprovalPresses;
 use ou_notifications::workflow_approval::WorkflowApprovalPresses;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
@@ -180,6 +181,7 @@ pub(crate) fn build_state(
     .with_auth_resolver(parts.resolver())
     .with_trial_gate(database.trial_gate())
     .with_form_workflow_runs(database.workflow_runs())
+    .with_form_webhook_policy(webhook_ssrf_policy(env))
     .with_shared_status_page_reads(database.status_page_generations())
     .with_watched_table_billing(crate::data_observability_desk::watched_table_billing(
         env, database,

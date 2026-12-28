@@ -11,6 +11,8 @@ use ou_http_kit::client::{backoff_delay, parse_retry_after, unanswered_reason};
 use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
 use ou_http_kit::trusting_process_roots;
 use ou_notifications::another_try::{AnotherTry, NotSent};
+use ou_notifications::smtp_egress::SystemResolver;
+use ou_notifications::webhook_target::allowed_webhook_target;
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
 use reqwest::redirect;
@@ -106,7 +108,7 @@ async fn post_subscriber_webhook(
         .via(DeliveryProvider::Webhook)
         .to_destination(DeliveryDestination::StatusPageSubscriber)
         .on_settings(DeliveryConfig::Project);
-    let posted = post(policy, url, body, &WITH_A_SUBSCRIBER).await;
+    let posted = post(policy, url, body, &WITH_A_SUBSCRIBER, false).await;
     dispatch.end_as_sent(posted.is_ok());
     posted
 }
@@ -114,6 +116,10 @@ async fn post_subscriber_webhook(
 /// Posts `body` to the endpoint at `url`, which `policy` must let OneUptime call: at the
 /// addresses that were checked, and following no redirect. An endpoint that does not answer, or
 /// that answers that it cannot take it now, is asked again, as `patience` says.
+///
+/// Refusals of private-network addresses name the installation settings
+/// (`ALLOW_PRIVATE_NETWORK_WEBHOOKS` and `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`) so operators know
+/// how to allow a team-configured webhook target.
 ///
 /// # Errors
 ///
@@ -124,7 +130,7 @@ pub async fn post_to_webhook(
     body: &Value,
     patience: &Patience,
 ) -> Result<(), String> {
-    let posted = post(policy, url, body, patience).await;
+    let posted = post(policy, url, body, patience, true).await;
     posted.map_err(|refusal| refusal.problem)
 }
 
@@ -133,11 +139,12 @@ async fn post(
     url: &str,
     body: &Value,
     patience: &Patience,
+    use_webhook_target: bool,
 ) -> Result<(), Refusal> {
     let begun = Instant::now();
     let mut retries = 0;
     loop {
-        let Err(refusal) = post_once(policy, url, body, patience).await else {
+        let Err(refusal) = post_once(policy, url, body, patience, use_webhook_target).await else {
             return Ok(());
         };
         // Up to twice as long, at random: what an endpoint missed together is not all sent to it
@@ -161,14 +168,29 @@ async fn post_once(
     url: &str,
     body: &Value,
     patience: &Patience,
+    use_webhook_target: bool,
 ) -> Result<(), Refusal> {
-    // A name the policy refuses is not even looked up.
-    policy.validate_url(url).map_err(Refusal::for_good)?;
-    let addresses = resolve_url_ips(url).outside().await;
-    let addresses = addresses.map_err(Refusal::for_now)?;
-    let endpoint = policy
-        .validate_url_and_ips(url, &addresses)
-        .map_err(Refusal::for_good)?;
+    let (endpoint, addresses) = if use_webhook_target {
+        allowed_webhook_target(policy, &SystemResolver, "Webhook URL", url)
+            .outside()
+            .await
+            .map_err(|refused| {
+                if refused.may_pass {
+                    Refusal::for_now(refused.words)
+                } else {
+                    Refusal::for_good(refused.words)
+                }
+            })?
+    } else {
+        // A name the policy refuses is not even looked up.
+        policy.validate_url(url).map_err(Refusal::for_good)?;
+        let addresses = resolve_url_ips(url).outside().await;
+        let addresses = addresses.map_err(Refusal::for_now)?;
+        let endpoint = policy
+            .validate_url_and_ips(url, &addresses)
+            .map_err(Refusal::for_good)?;
+        (endpoint, addresses)
+    };
     let client = trusting_process_roots(reqwest::Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(patience.answer_timeout)
@@ -350,6 +372,31 @@ mod tests {
             assert!(not_sent.another_try.is_due(), "{not_sent:?}");
         }
         assert_eq!(endpoint.asked().len(), 4);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn post_to_webhook_private_refusal_names_the_webhook_settings() -> TestResult {
+        let patience = Patience {
+            retries: 1,
+            answer_timeout: Duration::from_secs(5),
+            gives_up_after: Duration::from_secs(10),
+        };
+        let err = post_to_webhook(
+            &SsrfPolicy::default(),
+            "http://10.1.2.3:8080/form?token=s3cr3t",
+            &json!({ "ok": true }),
+            &patience,
+        )
+        .await
+        .err()
+        .ok_or("private address should be refused")?;
+        assert!(
+            err.contains("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
+                && err.contains("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"),
+            "refusal should name webhook settings: {err}"
+        );
+        assert!(!err.contains("s3cr3t"), "refusal must not leak url: {err}");
         Ok(())
     }
 }

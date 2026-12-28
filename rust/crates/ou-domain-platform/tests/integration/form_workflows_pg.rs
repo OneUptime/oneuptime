@@ -9,9 +9,14 @@ use axum::Router;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
-use ou_db_pg::{find_table, InteractionProps};
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::{find_table, InteractionProps, ModelEventEmitters};
+use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::state::{PlatformConfig, PlatformDomainState};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
+use ou_security::InMemoryRateLimitStore;
 use ou_testkit::CapturedLog;
 use ou_workers::queues::QueueName;
 use ou_workers::PgQueueBackend;
@@ -480,8 +485,88 @@ async fn a_webhook_that_does_not_take_a_submission_is_in_the_log_with_its_form()
         assert!(warning.starts_with("WARN "), "{warning}");
         assert!(warning.contains(&form_id.to_string()), "{warning}");
         assert!(!warning.contains("s3cret"), "{warning}");
+        if url.contains("10.0.0.1") {
+            assert!(
+                warning.contains("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
+                    && warning.contains("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"),
+                "private refusal should name the webhook settings: {warning}"
+            );
+        }
     }
     assert_eq!(desk.posts().len(), 1);
+    Ok(())
+}
+
+/// Regression (#21744): a server wired from `EnvSource` applies `ALLOW_PRIVATE_NETWORK_WEBHOOKS`
+/// and `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` to form On Submit webhooks, and logs how to allow
+/// private targets when refused.
+#[tokio::test]
+async fn a_form_webhook_follows_the_installations_webhook_policy() -> TestResult {
+    let Some(project) = FormProject::start().await? else {
+        return Ok(());
+    };
+    let desk = Desk::that(Does::Answers(200), Does::Answers(200)).await?;
+    let form = project
+        .add_form(
+            "Internal Desk",
+            Target::Incident,
+            &[],
+            json!({ "webhookUrl": desk.url }),
+        )
+        .await?;
+
+    let build_router = |env: &EnvSource| -> TestResult<(SsrfPolicy, Router)> {
+        let mk_cfg = || PlatformConfig {
+            is_billing_enabled: false,
+            ..PlatformConfig::default()
+        };
+        let cfg = mk_cfg();
+        let store = Arc::new(PgPlatformStore::new(project.pool.clone(), &cfg));
+        let state = PlatformDomainState::for_server(
+            cfg,
+            store,
+            Arc::new(InMemoryRateLimitStore::new()),
+            Arc::new(LocalCacheBackend::new(256)),
+            ModelEventEmitters::recording(),
+            env,
+        )
+        .with_hooked_service(project.service()?);
+        let policy = state.form_automations.webhook_policy.clone();
+        Ok((policy, router(Arc::new(state))))
+    };
+
+    // Without the settings, private addresses are blocked and loopback is not called.
+    let (closed_policy, closed_router) = build_router(&EnvSource::new())?;
+    assert!(!closed_policy.allow_private_networks);
+    let submitted = form
+        .submit(&closed_router, WayIn::Link, &answers(Target::Incident))
+        .await?;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.text()?);
+    assert!(
+        desk.posts().is_empty(),
+        "strict policy must not post to loopback"
+    );
+
+    // With the installation webhook settings enabled, private networks are allowed and the
+    // allowlisted local listener receives the submission.
+    let open_env = EnvSource::from_pairs([
+        ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"),
+        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
+    ]);
+    let (open_policy, open_router) = build_router(&open_env)?;
+    assert!(open_policy.allow_private_networks);
+    let submitted = form
+        .submit(&open_router, WayIn::Link, &answers(Target::Incident))
+        .await?;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.text()?);
+    let posts = desk.posts();
+    assert_eq!(
+        posts.len(),
+        1,
+        "expected 1 delivered webhook post: {posts:?}"
+    );
+    let body: Value = serde_json::from_str(&posts[0].1)?;
+    assert_eq!(body["title"], "Printer is on fire");
     Ok(())
 }
 

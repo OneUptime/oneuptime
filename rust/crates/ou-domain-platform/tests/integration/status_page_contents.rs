@@ -1224,6 +1224,75 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
         assert_eq!(ok_ep_att.status, StatusCode::OK);
         assert_eq!(ok_ep_att.body, b"ep-body");
 
+        // Regression (#21745): hiding the episode's member incidents removes the episode from the
+        // list, but its direct item link and public-note attachments stay served while the episode
+        // itself is visible and the member incident is not private.
+        sqlx::query(
+            r#"UPDATE "Incident" SET "isVisibleOnStatusPage" = false WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&shown_inc)
+        .execute(&pool)
+        .await?;
+        let hidden_ep_list = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/episodes/{page_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(hidden_ep_list.status, StatusCode::OK);
+        assert_eq!(
+            hidden_ep_list.json()?["episodes"].as_array().map(Vec::len),
+            Some(0)
+        );
+        let hidden_ep_item = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/episodes/{page_id}/{ep_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(hidden_ep_item.status, StatusCode::OK);
+        assert_eq!(
+            hidden_ep_item.json()?["episodePublicNotes"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        let hidden_inc_ep_att = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/incident-episode-public-note/attachment/{page_id}/{ep_id}/{ep_pub_note}/{ep_file}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(hidden_inc_ep_att.status, StatusCode::OK);
+        assert_eq!(hidden_inc_ep_att.body, b"ep-body");
+
+        // Private member incidents must still block the episode's attachment.
+        sqlx::query(r#"UPDATE "Incident" SET "isPrivate" = true WHERE "_id" = $1::uuid"#)
+            .bind(&shown_inc)
+            .execute(&pool)
+            .await?;
+        let private_inc_ep_att = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/incident-episode-public-note/attachment/{page_id}/{ep_id}/{ep_pub_note}/{ep_file}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(private_inc_ep_att.status, StatusCode::NOT_FOUND);
+        sqlx::query(
+            r#"UPDATE "Incident" SET "isVisibleOnStatusPage" = true, "isPrivate" = false WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&shown_inc)
+        .execute(&pool)
+        .await?;
+
         let ok_pm_att = send(
             &router,
             Method::GET,
