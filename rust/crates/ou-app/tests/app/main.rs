@@ -59,6 +59,7 @@ mod mcp_challenge;
 mod mcp_docs;
 mod monitor_this_oneuptime;
 mod network_devices;
+mod not_in_the_project;
 mod not_ported;
 mod old_addresses;
 mod owner_channels;

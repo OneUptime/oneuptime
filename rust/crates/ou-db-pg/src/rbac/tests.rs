@@ -3586,13 +3586,40 @@ fn a_request_in_one_project_reads_that_project_whatever_project_its_query_names(
         }
     }
 
-    // 4. A project asked for by its own id is that project or none, never the request's instead.
+    // 4. A project asked for by its own id is that project or none, never the request's instead:
+    //    whoever asks, a server admin and OneUptime itself too, and for a change as for a read.
     let project = find_table("Project").ok_or("Project")?;
-    for (id, kept) in [(P1, vec![]), (P2, vec![ScopePredicate::False])] {
-        let q = object(json!({ "_id": id }));
-        let read = DatabaseRequestType::Read;
-        let res = rbac.check_query_permissions(project, &q, None, None, &owner, read, None)?;
-        assert_eq!(res.branches[0].scope_predicates, kept, "{id}");
+    let mut admin = InteractionProps::master_admin(Some(U1));
+    admin.tenant_id = Some(P1.to_string());
+    let mut oneuptime = InteractionProps::root();
+    oneuptime.tenant_id = Some(P1.to_string());
+    let (read, update, delete) = (
+        DatabaseRequestType::Read,
+        DatabaseRequestType::Update,
+        DatabaseRequestType::Delete,
+    );
+    for (caller, ops) in [
+        (&owner, vec![read]),
+        (&admin, vec![read, update, delete]),
+        (&oneuptime, vec![read, update, delete]),
+    ] {
+        for op in ops {
+            for (id, kept) in [
+                (json!(P1), vec![]),
+                (json!({ "_type": "Includes", "value": [P1, P2] }), vec![]),
+                (json!(P2), vec![ScopePredicate::False]),
+                (
+                    json!({ "_type": "NotEqual", "value": P1 }),
+                    vec![ScopePredicate::False],
+                ),
+            ] {
+                let q = object(json!({ "_id": id }));
+                let res =
+                    rbac.check_query_permissions(project, &q, None, None, caller, op, None)?;
+                let predicates: Vec<_> = res.branches.iter().map(|b| &b.scope_predicates).collect();
+                assert_eq!(predicates, [&kept], "{op:?} {id}");
+            }
+        }
     }
 
     Ok(())
@@ -3620,6 +3647,63 @@ fn who_reads_an_owner_table_reads_whose_each_record_is() -> Result<(), Box<dyn s
             }
         }
     }
+    Ok(())
+}
+
+/// Who is in no project has none to read, and is refused the one they name as somebody in another
+/// project is: neither reads with more rights than they have.
+#[test]
+fn who_is_in_no_project_reads_none() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let project = find_table("Project").ok_or("Project")?;
+    let asks = |caller: &InteractionProps, query: &Value| {
+        let select = object(json!({ "name": true, "createdByUser": { "email": true } }));
+        let (query, read) = (object(query.clone()), DatabaseRequestType::Read);
+        rbac.check_query_permissions(project, &query, Some(&select), None, caller, read, None)
+    };
+    let queries = [
+        json!({}),
+        json!({ "_id": P1 }),
+        json!({ "_id": { "_type": "Includes", "value": [P1, P2] } }),
+        json!({ "name": "Shop" }),
+    ];
+    let in_none = |named: Option<&str>| {
+        let mut props = InteractionProps::for_user(U1, named);
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: Vec::new(),
+            global_permissions: ["Public", "User", "CurrentUser"].map(String::from).to_vec(),
+        });
+        props
+    };
+
+    let mut across = in_none(None);
+    across.is_multi_tenant_request = true;
+    for caller in [in_none(None), across] {
+        for query in &queries {
+            let none = asks(&caller, query)?;
+            let predicates: Vec<_> = none.branches.iter().map(|b| &b.scope_predicates).collect();
+            assert_eq!(predicates, [&vec![ScopePredicate::False]], "{query}");
+        }
+    }
+
+    let mut in_another = user_with_perms(P2, vec![UserPermission::allow("ProjectOwner")]);
+    in_another.tenant_id = Some(P1.to_string());
+    for query in &queries {
+        let of_none = asks(&in_none(Some(P1)), query).err().ok_or("answered")?;
+        let of_another = asks(&in_another, query).err().ok_or("answered")?;
+        assert_eq!(of_none.http_status(), 422, "{query}: {of_none}");
+        assert_eq!(of_none.to_string(), of_another.to_string(), "{query}");
+    }
+
+    // Of anything else that is a project's, whoever names no project is refused as before.
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
+    let (all, read) = (Map::new(), DatabaseRequestType::Read);
+    let refused = rbac
+        .check_query_permissions(monitor, &all, None, None, &in_none(None), read, None)
+        .err()
+        .ok_or("answered")?;
+    let why = "A tenant/project ID is required to read Monitor.";
+    assert_eq!(refused.to_string(), why);
     Ok(())
 }
 

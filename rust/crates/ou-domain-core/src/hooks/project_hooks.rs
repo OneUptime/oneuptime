@@ -485,28 +485,6 @@ impl ModelHooks for ProjectHooks {
         Ok(())
     }
 
-    /// A caller who belongs to no project reads none, unless OneUptime
-    /// itself or a master admin: the read goes on as OneUptime's, for the
-    /// project no ID names (`ProjectService.onBeforeFind`).
-    async fn on_before_find(
-        &self,
-        _ctx: HookContext<'_>,
-        mut find_by: FindBy,
-    ) -> Result<OnFind, DbError> {
-        let props = &find_by.props;
-        let in_no_project = props
-            .user_global_access_permission
-            .as_ref()
-            .is_none_or(|global| global.project_ids.is_empty());
-        if !props.is_root && !props.is_master_admin && in_no_project {
-            find_by.props.is_root = true;
-            find_by
-                .query
-                .insert("_id".to_string(), Value::String(ZERO_ID.to_string()));
-        }
-        Ok(OnFind::new(find_by))
-    }
-
     /// Checks and tidies the project's settings, and refuses a plan written directly on a
     /// server that bills its projects (`ProjectService.onBeforeUpdate`).
     async fn on_before_update(

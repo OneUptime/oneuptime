@@ -90,9 +90,6 @@ pub(super) use std::sync::{Arc, OnceLock};
 pub(super) use tracing::warn;
 pub(super) use uuid::Uuid;
 
-/// The ID that names no record (Node's `ObjectID.getZeroObjectID()`).
-pub(super) const ZERO_ID: &str = "00000000-0000-0000-0000-000000000000";
-
 /// The facet of a view shared with its project (`TABLE_VIEW_SHARED_KEY`).
 pub(super) const SHARED_WITH_PROJECT: &str = "_isSharedWithProject";
 
