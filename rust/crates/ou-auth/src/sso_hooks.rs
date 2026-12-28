@@ -11,6 +11,11 @@
 use crate::saml::is_usable_single_logout_url;
 use crate::session_length::validate_session_length_settings;
 use crate::sso_change_lock::{SsoChange, SsoChangeLock, SERVER_RULES};
+use crate::sso_hooks_world::{
+    attached_project_ids_for_providers, connect, fetch_project_page, find_newly_stranded,
+    read_server_rule, AttachmentRow, ProjectPageFilter, SsoGlobalFacts, SsoWorld,
+    PROJECT_PAGE_SIZE,
+};
 use async_trait::async_trait;
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::typed_values::stored_url;
@@ -19,9 +24,8 @@ use ou_db_pg::{
     OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use serde_json::{Map, Value};
-use sqlx::pool::PoolConnection;
-use sqlx::{AssertSqlSafe, PgConnection, PgExecutor, PgPool, Postgres, Row};
-use std::collections::{HashMap, HashSet};
+use sqlx::{PgConnection, PgPool, Row};
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -137,7 +141,7 @@ pub struct StrandedProjectList {
 }
 
 impl StrandedProjectList {
-    fn push(&mut self, project: StrandedProject) {
+    pub(crate) fn push(&mut self, project: StrandedProject) {
         self.count += 1;
         if self.first_projects.len() < STRANDED_PROJECTS_NAMED {
             self.first_projects.push(project);
@@ -160,7 +164,7 @@ impl StrandedProjects {
         self.required_provider.count + self.no_provider.count
     }
 
-    fn push(&mut self, project: StrandedProject) {
+    pub(crate) fn push(&mut self, project: StrandedProject) {
         match project.reason {
             StrandReason::RequiredProvider => self.required_provider.push(project),
             StrandReason::NoProvider => self.no_provider.push(project),
@@ -466,330 +470,6 @@ pub fn validate_saml_sign_out_on_create(row: &PgRow) -> Result<(), DbError> {
     Ok(())
 }
 
-// ============================================================================
-// Database snapshot & simulation for anti-lockout checks (#14488 Finding 1)
-// ============================================================================
-
-#[derive(Debug, Clone)]
-struct ProjectRow {
-    id: Uuid,
-    name: String,
-    require_sso_for_login: bool,
-    required_provider_id: Option<Uuid>,
-}
-
-#[derive(Debug, Clone)]
-struct GlobalProviderRow {
-    id: Uuid,
-    kind: GlobalProviderKind,
-    is_enabled: bool,
-    restrict_to_attached: bool,
-}
-
-#[derive(Debug, Clone)]
-struct AttachmentRow {
-    id: Uuid,
-    provider_id: Uuid,
-    kind: GlobalProviderKind,
-    project_id: Uuid,
-    is_enabled: bool,
-}
-
-#[derive(Debug, Clone)]
-struct SsoWorld {
-    server_requires_sso: bool,
-    projects: Vec<ProjectRow>,
-    /// Enabled project-scoped SAML/OIDC providers: `(provider_id, project_id)`.
-    project_providers: Vec<(Uuid, ProjectProviderKind, Uuid)>,
-    global_providers: Vec<GlobalProviderRow>,
-    attachments: Vec<AttachmentRow>,
-}
-
-/// Whether the server requires single sign-on of everybody.
-async fn read_server_rule(executor: impl PgExecutor<'_>) -> Result<bool, DbError> {
-    let is_required: Option<bool> = sqlx::query_scalar(
-        r#"SELECT COALESCE("requireSsoForLogin", false)
-           FROM "GlobalConfig"
-           WHERE "_id" = '00000000-0000-0000-0000-000000000000'
-             AND "deletedAt" IS NULL"#,
-    )
-    .fetch_optional(executor)
-    .await
-    .map_err(|e| DbError::Database(format!("Failed reading GlobalConfig SSO setting: {e}")))?;
-    Ok(is_required.unwrap_or(false))
-}
-
-/// A connection to read the rules with.
-async fn connect(pool: &PgPool) -> Result<PoolConnection<Postgres>, DbError> {
-    pool.acquire()
-        .await
-        .map_err(|e| DbError::Database(format!("Failed reading the SSO rules: {e}")))
-}
-
-impl SsoWorld {
-    /// What every project of the server is judged by.
-    async fn load(pool: &PgPool) -> Result<Self, DbError> {
-        let mut connection = connect(pool).await?;
-        let mut world = Self::load_for_new_project(&mut connection).await?;
-
-        let proj_rows = sqlx::query(
-            r#"SELECT _id, COALESCE(name, '') AS name,
-                      COALESCE("requireSsoForLogin", false) AS require_sso,
-                      "requireSsoWithSsoProviderId"
-               FROM "Project"
-               WHERE "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC, _id ASC"#,
-        )
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(|e| DbError::Database(format!("Failed reading projects for SSO check: {e}")))?;
-        world.projects = proj_rows
-            .into_iter()
-            .map(|r| {
-                let col_err = |col: &'static str| {
-                    move |e: sqlx::Error| {
-                        DbError::Database(format!(
-                            "Failed reading Project.{col} for SSO check: {e}"
-                        ))
-                    }
-                };
-                Ok(ProjectRow {
-                    id: r.try_get("_id").map_err(col_err("_id"))?,
-                    name: r.try_get("name").map_err(col_err("name"))?,
-                    require_sso_for_login: r
-                        .try_get("require_sso")
-                        .map_err(col_err("requireSsoForLogin"))?,
-                    required_provider_id: r
-                        .try_get("requireSsoWithSsoProviderId")
-                        .map_err(col_err("requireSsoWithSsoProviderId"))?,
-                })
-            })
-            .collect::<Result<Vec<_>, DbError>>()?;
-
-        for (table, kind) in [
-            (PROJECT_SSO_TABLE, ProjectProviderKind::Saml),
-            (PROJECT_OIDC_TABLE, ProjectProviderKind::Oidc),
-        ] {
-            let sql = format!(
-                r#"SELECT _id, "projectId" FROM "{table}"
-                   WHERE COALESCE("isEnabled", false) = true AND "deletedAt" IS NULL"#
-            );
-            let rows = sqlx::query(AssertSqlSafe(sql))
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(|e| {
-                    DbError::Database(format!("Failed reading {table} for SSO check: {e}"))
-                })?;
-            for r in rows {
-                let id: Uuid = r.try_get("_id").map_err(|e| {
-                    DbError::Database(format!("Failed reading {table}._id for SSO check: {e}"))
-                })?;
-                let project_id: Uuid = r.try_get("projectId").map_err(|e| {
-                    DbError::Database(format!(
-                        "Failed reading {table}.projectId for SSO check: {e}"
-                    ))
-                })?;
-                world.project_providers.push((id, kind, project_id));
-            }
-        }
-        Ok(world)
-    }
-
-    /// What a project that is being created is judged by: it has no provider of its own yet, so
-    /// only the server's can sign people in to it.
-    async fn load_for_new_project(connection: &mut PgConnection) -> Result<Self, DbError> {
-        let server_requires_sso = read_server_rule(&mut *connection).await?;
-
-        let mut global_providers = Vec::new();
-        for (table, kind) in [
-            (GLOBAL_SSO_TABLE, GlobalProviderKind::Saml),
-            (GLOBAL_OIDC_TABLE, GlobalProviderKind::Oidc),
-        ] {
-            let sql = format!(
-                r#"SELECT _id,
-                          COALESCE("isEnabled", false) AS is_enabled,
-                          COALESCE("restrictToAttachedProjects", false) AS restrict_to_attached
-                   FROM "{table}"
-                   WHERE "deletedAt" IS NULL"#
-            );
-            let rows = sqlx::query(AssertSqlSafe(sql))
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(|e| {
-                    DbError::Database(format!("Failed reading {table} for SSO check: {e}"))
-                })?;
-            for r in rows {
-                let col_err = |col: &'static str| {
-                    move |e: sqlx::Error| {
-                        DbError::Database(format!(
-                            "Failed reading {table}.{col} for SSO check: {e}"
-                        ))
-                    }
-                };
-                global_providers.push(GlobalProviderRow {
-                    id: r.try_get("_id").map_err(col_err("_id"))?,
-                    kind,
-                    is_enabled: r.try_get("is_enabled").map_err(col_err("isEnabled"))?,
-                    restrict_to_attached: r
-                        .try_get("restrict_to_attached")
-                        .map_err(col_err("restrictToAttachedProjects"))?,
-                });
-            }
-        }
-
-        let mut attachments = Vec::new();
-        for (table, fk, kind) in [
-            (
-                GLOBAL_SSO_PROJECT_TABLE,
-                "globalSsoId",
-                GlobalProviderKind::Saml,
-            ),
-            (
-                GLOBAL_OIDC_PROJECT_TABLE,
-                "globalOidcId",
-                GlobalProviderKind::Oidc,
-            ),
-        ] {
-            let sql = format!(
-                r#"SELECT _id, "{fk}" AS provider_id, "projectId",
-                          COALESCE("isEnabled", true) AS is_enabled
-                   FROM "{table}"
-                   WHERE "deletedAt" IS NULL"#
-            );
-            let rows = sqlx::query(AssertSqlSafe(sql))
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(|e| {
-                    DbError::Database(format!("Failed reading {table} for SSO check: {e}"))
-                })?;
-            for r in rows {
-                let col_err = |col: &'static str| {
-                    move |e: sqlx::Error| {
-                        DbError::Database(format!(
-                            "Failed reading {table}.{col} for SSO check: {e}"
-                        ))
-                    }
-                };
-                attachments.push(AttachmentRow {
-                    id: r.try_get("_id").map_err(col_err("_id"))?,
-                    provider_id: r.try_get("provider_id").map_err(col_err(fk))?,
-                    kind,
-                    project_id: r.try_get("projectId").map_err(col_err("projectId"))?,
-                    is_enabled: r.try_get("is_enabled").map_err(col_err("isEnabled"))?,
-                });
-            }
-        }
-
-        Ok(Self {
-            server_requires_sso,
-            projects: Vec::new(),
-            project_providers: Vec::new(),
-            global_providers,
-            attachments,
-        })
-    }
-
-    /// Computes whether a global provider reaches `project_id` under Node's `SsoSignInWays` rule:
-    /// - must be enabled;
-    /// - if `restrict_to_attached == false`, reaches every project;
-    /// - if `restrict_to_attached == true` and it has zero non-deleted attachments, reaches every project;
-    /// - if `restrict_to_attached == true` and it has at least one attachment, reaches only projects
-    ///   with an enabled attachment.
-    fn global_provider_reaches(&self, gp: &GlobalProviderRow, project_id: Uuid) -> bool {
-        if !gp.is_enabled {
-            return false;
-        }
-        if !gp.restrict_to_attached {
-            return true;
-        }
-        let mut has_any_attachment = false;
-        let mut reaches_project = false;
-        for att in &self.attachments {
-            if att.provider_id == gp.id && att.kind == gp.kind {
-                has_any_attachment = true;
-                if att.is_enabled && att.project_id == project_id {
-                    reaches_project = true;
-                }
-            }
-        }
-        !has_any_attachment || reaches_project
-    }
-
-    /// The enabled global providers that sign people in to a project as soon as it is created.
-    fn ways_into_new_project(&self) -> HashSet<Uuid> {
-        let is_attached = |gp: &GlobalProviderRow| {
-            self.attachments
-                .iter()
-                .any(|att| att.provider_id == gp.id && att.kind == gp.kind)
-        };
-        self.global_providers
-            .iter()
-            .filter(|gp| gp.is_enabled && (!gp.restrict_to_attached || !is_attached(gp)))
-            .map(|gp| gp.id)
-            .collect()
-    }
-
-    /// Returns all enabled provider IDs that currently reach `project_id`.
-    fn ways_into_project(&self, project_id: Uuid) -> HashSet<Uuid> {
-        let mut ways = HashSet::new();
-        for (pid, _kind, proj_id) in &self.project_providers {
-            if *proj_id == project_id {
-                ways.insert(*pid);
-            }
-        }
-        for gp in &self.global_providers {
-            if self.global_provider_reaches(gp, project_id) {
-                ways.insert(gp.id);
-            }
-        }
-        ways
-    }
-
-    fn strand_reason_for_project(&self, proj: &ProjectRow) -> Option<StrandReason> {
-        let requires = proj.require_sso_for_login || self.server_requires_sso;
-        if !requires {
-            return None;
-        }
-        let ways = self.ways_into_project(proj.id);
-        if let Some(required_id) = proj.required_provider_id {
-            if !ways.contains(&required_id) {
-                return Some(StrandReason::RequiredProvider);
-            }
-            return None;
-        }
-        if ways.is_empty() {
-            return Some(StrandReason::NoProvider);
-        }
-        None
-    }
-
-    /// Projects newly stranded in `after` that were NOT already stranded in `self`
-    /// (for subtractive changes: turning off/deleting/restricting providers or attachments).
-    fn newly_stranded_projects(&self, after: &SsoWorld) -> StrandedProjects {
-        let before_by_id: HashMap<Uuid, &ProjectRow> =
-            self.projects.iter().map(|p| (p.id, p)).collect();
-        let mut stranded = StrandedProjects::default();
-        for proj in &after.projects {
-            let Some(reason) = after.strand_reason_for_project(proj) else {
-                continue;
-            };
-            // Do not blame this change for a project that was already broken beforehand.
-            if let Some(before_proj) = before_by_id.get(&proj.id) {
-                if self.strand_reason_for_project(before_proj).is_some() {
-                    continue;
-                }
-            }
-            stranded.push(StrandedProject {
-                project_id: proj.id,
-                name: proj.name.clone(),
-                reason,
-                requires_sso_itself: proj.require_sso_for_login,
-            });
-        }
-        stranded
-    }
-}
-
 /// What a project that is being created asks of single sign-on
 /// (`SsoRequirementChanges.beforeProjectCreate`).
 #[derive(Debug)]
@@ -847,8 +527,8 @@ impl CreateLimit for NewProjectRule {
         if !self.requires_sso && !read_server_rule(&mut *connection).await? {
             return Ok(());
         }
-        let world = SsoWorld::load_for_new_project(connection).await?;
-        let ways = world.ways_into_new_project();
+        let facts = SsoGlobalFacts::load(connection).await?;
+        let ways = facts.ways_into_new_project();
         let refusal = match self.required_provider_id {
             Some(required_id) if ways.contains(&required_id) => return Ok(()),
             Some(_) => REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE,
@@ -860,20 +540,52 @@ impl CreateLimit for NewProjectRule {
     }
 }
 
-/// Checks whether turning on server-wide `GlobalConfig.requireSsoForLogin` would lock out any project.
+/// Checks whether turning on server-wide `GlobalConfig.requireSsoForLogin` would lock out any
+/// project that does not already require SSO itself, scanning in keyset pages of
+/// [`PROJECT_PAGE_SIZE`].
 pub async fn assert_server_require_sso_valid(pool: &PgPool) -> Result<(), DbError> {
-    let world = SsoWorld::load(pool).await?;
-    let mut after = world.clone();
-    after.server_requires_sso = true;
+    assert_server_require_sso_valid_with_page_size(pool, PROJECT_PAGE_SIZE).await
+}
+
+async fn assert_server_require_sso_valid_with_page_size(
+    pool: &PgPool,
+    page_size: usize,
+) -> Result<(), DbError> {
+    let mut connection = connect(pool).await?;
+    let facts = SsoGlobalFacts::load(&mut connection).await?;
+    // Only projects that do not already require SSO themselves are newly governed by turning on
+    // the server-wide rule (Node's `SsoSignInWays`: `{ requireSsoForLogin: false }`).
     let mut stranded = StrandedProjects::default();
-    for proj in &after.projects {
-        if let Some(reason) = after.strand_reason_for_project(proj) {
-            stranded.push(StrandedProject {
-                project_id: proj.id,
-                name: proj.name.clone(),
-                reason,
-                requires_sso_itself: proj.require_sso_for_login,
-            });
+    let mut cursor = None;
+    let page_size = page_size.max(1);
+    loop {
+        let page = fetch_project_page(
+            &mut connection,
+            ProjectPageFilter::OnlyNotRequiringSso,
+            cursor,
+            page_size,
+        )
+        .await?;
+        if page.is_empty() {
+            break;
+        }
+        let fetched = page.len();
+        cursor = page.last().map(|(ts, proj)| (*ts, proj.id));
+        let projects = page.into_iter().map(|(_, proj)| proj).collect();
+        let mut after = SsoWorld::from_projects(&mut connection, &facts, projects).await?;
+        after.server_requires_sso = true;
+        for proj in &after.projects {
+            if let Some(reason) = after.strand_reason_for_project(proj) {
+                stranded.push(StrandedProject {
+                    project_id: proj.id,
+                    name: proj.name.clone(),
+                    reason,
+                    requires_sso_itself: proj.require_sso_for_login,
+                });
+            }
+        }
+        if fetched < page_size {
+            break;
         }
     }
     if stranded.total() > 0 {
@@ -1019,28 +731,30 @@ impl ModelHooks for ProjectSsoLockoutHooks {
         }
         let ids = ids_in(&rows, "_id");
         let held = self.lock.hold(pool, SsoChange::Projects(&ids)).await?;
-        let world = SsoWorld::load(pool).await?;
-        for pid in ids {
-            let Some(proj) = world.projects.iter().find(|p| p.id == pid) else {
-                continue;
-            };
-            let effective_require = new_require_opt.unwrap_or(proj.require_sso_for_login);
-            let effective_provider = new_provider_opt.unwrap_or(proj.required_provider_id);
-            let requires_sso = effective_require || world.server_requires_sso;
-            if !requires_sso {
-                continue;
-            }
-            let ways = world.ways_into_project(pid);
-            if let Some(req_id) = effective_provider {
-                if !ways.contains(&req_id) {
+        let id_list: Vec<Uuid> = ids.into_iter().collect();
+        let mut connection = connect(pool).await?;
+        let facts = SsoGlobalFacts::load(&mut connection).await?;
+        for chunk in id_list.chunks(PROJECT_PAGE_SIZE) {
+            let world = SsoWorld::load_projects_by_ids(&mut connection, &facts, chunk).await?;
+            for proj in &world.projects {
+                let effective_require = new_require_opt.unwrap_or(proj.require_sso_for_login);
+                let effective_provider = new_provider_opt.unwrap_or(proj.required_provider_id);
+                let requires_sso = effective_require || world.server_requires_sso;
+                if !requires_sso {
+                    continue;
+                }
+                let ways = world.ways_into_project(proj.id);
+                if let Some(req_id) = effective_provider {
+                    if !ways.contains(&req_id) {
+                        return Err(DbError::BadData(
+                            REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE.to_string(),
+                        ));
+                    }
+                } else if ways.is_empty() {
                     return Err(DbError::BadData(
-                        REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE.to_string(),
+                        NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string(),
                     ));
                 }
-            } else if ways.is_empty() {
-                return Err(DbError::BadData(
-                    NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string(),
-                ));
             }
         }
         Ok(OnUpdate::with_carry_forward(
@@ -1109,39 +823,48 @@ impl ProjectSsoProviderHooks {
         &self,
         pool: &PgPool,
         removing_ids: &HashSet<Uuid>,
+        affected_project_ids: &HashSet<Uuid>,
     ) -> Result<(), DbError> {
-        let world = SsoWorld::load(pool).await?;
-        let mut after = world.clone();
-        after
-            .project_providers
-            .retain(|(id, kind, _)| !(*kind == self.kind && removing_ids.contains(id)));
-
-        let mut affected_projects = Vec::new();
-        for (id, kind, proj_id) in &world.project_providers {
-            if *kind == self.kind && removing_ids.contains(id) {
-                affected_projects.push((*id, *proj_id));
-            }
+        let project_ids: Vec<Uuid> = affected_project_ids.iter().copied().collect();
+        if project_ids.is_empty() {
+            return Ok(());
         }
-        for (removed_id, proj_id) in affected_projects {
-            let Some(proj) = world.projects.iter().find(|p| p.id == proj_id) else {
-                continue;
-            };
-            if world.strand_reason_for_project(proj).is_some() {
-                continue;
+        let mut connection = connect(pool).await?;
+        let facts = SsoGlobalFacts::load(&mut connection).await?;
+        for chunk in project_ids.chunks(PROJECT_PAGE_SIZE) {
+            let world = SsoWorld::load_projects_by_ids(&mut connection, &facts, chunk).await?;
+            let mut after = world.clone();
+            after
+                .project_providers
+                .retain(|(id, kind, _)| !(*kind == self.kind && removing_ids.contains(id)));
+
+            let mut affected_projects = Vec::new();
+            for (id, kind, proj_id) in &world.project_providers {
+                if *kind == self.kind && removing_ids.contains(id) {
+                    affected_projects.push((*id, *proj_id));
+                }
             }
-            if let Some(reason) = after.strand_reason_for_project(proj) {
-                return Err(DbError::BadData(match reason {
-                    StrandReason::RequiredProvider
-                        if proj.required_provider_id == Some(removed_id) =>
-                    {
-                        REQUIRED_SSO_PROVIDER_MESSAGE.to_string()
-                    }
-                    StrandReason::RequiredProvider => REQUIRED_SSO_PROVIDER_MESSAGE.to_string(),
-                    StrandReason::NoProvider if proj.require_sso_for_login => {
-                        LAST_SSO_PROVIDER_MESSAGE.to_string()
-                    }
-                    StrandReason::NoProvider => SERVER_LAST_SSO_PROVIDER_MESSAGE.to_string(),
-                }));
+            for (removed_id, proj_id) in affected_projects {
+                let Some(proj) = world.projects.iter().find(|p| p.id == proj_id) else {
+                    continue;
+                };
+                if world.strand_reason_for_project(proj).is_some() {
+                    continue;
+                }
+                if let Some(reason) = after.strand_reason_for_project(proj) {
+                    return Err(DbError::BadData(match reason {
+                        StrandReason::RequiredProvider
+                            if proj.required_provider_id == Some(removed_id) =>
+                        {
+                            REQUIRED_SSO_PROVIDER_MESSAGE.to_string()
+                        }
+                        StrandReason::RequiredProvider => REQUIRED_SSO_PROVIDER_MESSAGE.to_string(),
+                        StrandReason::NoProvider if proj.require_sso_for_login => {
+                            LAST_SSO_PROVIDER_MESSAGE.to_string()
+                        }
+                        StrandReason::NoProvider => SERVER_LAST_SSO_PROVIDER_MESSAGE.to_string(),
+                    }));
+                }
             }
         }
         Ok(())
@@ -1242,7 +965,7 @@ impl ModelHooks for ProjectSsoProviderHooks {
         }
 
         if turns_off {
-            self.check_removing_providers(pool, &ids).await?;
+            self.check_removing_providers(pool, &ids, &projects).await?;
         }
 
         Ok(OnUpdate::with_carry_forward(
@@ -1265,7 +988,7 @@ impl ModelHooks for ProjectSsoProviderHooks {
         }
         let projects = ids_in(&rows, "projectId");
         let held = self.lock.hold(pool, SsoChange::Projects(&projects)).await?;
-        self.check_removing_providers(pool, &ids_in(&rows, "_id"))
+        self.check_removing_providers(pool, &ids_in(&rows, "_id"), &projects)
             .await?;
         Ok(OnDelete::with_carry_forward(
             delete_by,
@@ -1279,6 +1002,54 @@ impl ModelHooks for ProjectSsoProviderHooks {
 pub struct GlobalSsoProviderHooks {
     kind: GlobalProviderKind,
     lock: SsoChangeLock,
+}
+
+impl GlobalSsoProviderHooks {
+    async fn check_provider_change(
+        &self,
+        pool: &PgPool,
+        ids: &HashSet<Uuid>,
+        mut mutate_after: impl FnMut(&mut SsoGlobalFacts),
+    ) -> Result<(), DbError> {
+        let mut connection = connect(pool).await?;
+        let facts = SsoGlobalFacts::load(&mut connection).await?;
+        let mut after_facts = facts.clone();
+        mutate_after(&mut after_facts);
+        let (scan_filter, explicit_ids) =
+            if facts.any_provider_loses_server_wide_reach(&after_facts) {
+                let filter = if facts.server_requires_sso {
+                    ProjectPageFilter::All
+                } else {
+                    ProjectPageFilter::OnlyRequiringSso
+                };
+                (Some(filter), Vec::new())
+            } else {
+                let id_vec: Vec<Uuid> = ids.iter().copied().collect();
+                let attached =
+                    attached_project_ids_for_providers(&mut connection, self.kind, &id_vec).await?;
+                (None, attached)
+            };
+        let stranded = find_newly_stranded(
+            &mut connection,
+            &facts,
+            scan_filter,
+            &explicit_ids,
+            PROJECT_PAGE_SIZE,
+            |before| {
+                let mut after = before.clone();
+                after.global_providers = after_facts.global_providers.clone();
+                after.attachment_counts = after_facts.attachment_counts.clone();
+                after
+            },
+        )
+        .await?;
+        if stranded.total() > 0 {
+            return Err(DbError::BadData(format_global_change_refusal_message(
+                &stranded,
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -1379,24 +1150,19 @@ impl ModelHooks for GlobalSsoProviderHooks {
         }
 
         if turns_off || restricts {
-            let world = SsoWorld::load(pool).await?;
-            let mut after = world.clone();
-            for gp in &mut after.global_providers {
-                if gp.kind == self.kind && ids.contains(&gp.id) {
-                    if turns_off {
-                        gp.is_enabled = false;
-                    }
-                    if restricts {
-                        gp.restrict_to_attached = true;
+            self.check_provider_change(pool, &ids, |after_facts| {
+                for gp in &mut after_facts.global_providers {
+                    if gp.kind == self.kind && ids.contains(&gp.id) {
+                        if turns_off {
+                            gp.is_enabled = false;
+                        }
+                        if restricts {
+                            gp.restrict_to_attached = true;
+                        }
                     }
                 }
-            }
-            let stranded = world.newly_stranded_projects(&after);
-            if stranded.total() > 0 {
-                return Err(DbError::BadData(format_global_change_refusal_message(
-                    &stranded,
-                )));
-            }
+            })
+            .await?;
         }
 
         Ok(OnUpdate::with_carry_forward(
@@ -1419,17 +1185,12 @@ impl ModelHooks for GlobalSsoProviderHooks {
         }
         let ids = ids_in(&rows, "_id");
         let held = self.lock.hold(pool, SsoChange::Server).await?;
-        let world = SsoWorld::load(pool).await?;
-        let mut after = world.clone();
-        after
-            .global_providers
-            .retain(|gp| !(gp.kind == self.kind && ids.contains(&gp.id)));
-        let stranded = world.newly_stranded_projects(&after);
-        if stranded.total() > 0 {
-            return Err(DbError::BadData(format_global_change_refusal_message(
-                &stranded,
-            )));
-        }
+        self.check_provider_change(pool, &ids, |after_facts| {
+            after_facts
+                .global_providers
+                .retain(|gp| !(gp.kind == self.kind && ids.contains(&gp.id)));
+        })
+        .await?;
         Ok(OnDelete::with_carry_forward(
             delete_by,
             CarryForward::new(held),
@@ -1479,16 +1240,45 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
                 .get("isEnabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let world = SsoWorld::load(pool).await?;
-            let mut after = world.clone();
-            after.attachments.push(AttachmentRow {
+            let mut connection = connect(pool).await?;
+            let facts = SsoGlobalFacts::load(&mut connection).await?;
+            let mut after_facts = facts.clone();
+            *after_facts
+                .attachment_counts
+                .entry((self.kind, provider_id))
+                .or_insert(0) += 1;
+            let scan_filter = if facts.any_provider_loses_server_wide_reach(&after_facts) {
+                Some(if facts.server_requires_sso {
+                    ProjectPageFilter::All
+                } else {
+                    ProjectPageFilter::OnlyRequiringSso
+                })
+            } else {
+                None
+            };
+            let new_att = AttachmentRow {
                 id: Uuid::new_v4(),
                 provider_id,
                 kind: self.kind,
                 project_id,
                 is_enabled,
-            });
-            let stranded = world.newly_stranded_projects(&after);
+            };
+            let stranded = find_newly_stranded(
+                &mut connection,
+                &facts,
+                scan_filter,
+                &[project_id],
+                PROJECT_PAGE_SIZE,
+                |before| {
+                    let mut after = before.clone();
+                    after.attachment_counts = after_facts.attachment_counts.clone();
+                    if before.projects.iter().any(|p| p.id == project_id) {
+                        after.attachments.push(new_att.clone());
+                    }
+                    after
+                },
+            )
+            .await?;
             if stranded.total() > 0 {
                 return Err(DbError::BadData(format_global_change_refusal_message(
                     &stranded,
@@ -1517,14 +1307,29 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnUpdate::new(update_by));
         };
-        let rows = rows_to_update(ctx, &mut update_by, &["_id"]).await?;
+        let rows =
+            rows_to_update(ctx, &mut update_by, &["_id", "projectId", fk, "isEnabled"]).await?;
         if rows.is_empty() {
             return Ok(OnUpdate::new(update_by));
         }
-        let ids = ids_in(&rows, "_id");
+        let touched: Vec<AttachmentRow> = rows
+            .iter()
+            .filter_map(|row| {
+                Some(AttachmentRow {
+                    id: row.get("_id").and_then(extract_uuid_value)?,
+                    provider_id: row.get(fk).and_then(extract_uuid_value)?,
+                    kind: self.kind,
+                    project_id: row.get("projectId").and_then(extract_uuid_value)?,
+                    is_enabled: row
+                        .get("isEnabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                })
+            })
+            .collect();
+        let ids: HashSet<Uuid> = touched.iter().map(|att| att.id).collect();
         let held = self.lock.hold(pool, SsoChange::Server).await?;
 
-        let world = SsoWorld::load(pool).await?;
         let new_enabled = update_by.data.get("isEnabled").and_then(Value::as_bool);
         let new_project = update_by.data.get("projectId").and_then(extract_uuid_value);
         let new_provider = update_by.data.get(fk).and_then(extract_uuid_value);
@@ -1532,36 +1337,92 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
         if touches_teams {
             if let Some(teams_val) = update_by.data.get("teams") {
                 let team_ids = extract_team_ids(teams_val);
-                for att in &world.attachments {
-                    if att.kind == self.kind && ids.contains(&att.id) {
-                        let target_project = new_project.unwrap_or(att.project_id);
-                        validate_attachment_teams_belong_to_project(
-                            pool,
-                            target_project,
-                            &team_ids,
-                        )
+                for att in &touched {
+                    let target_project = new_project.unwrap_or(att.project_id);
+                    validate_attachment_teams_belong_to_project(pool, target_project, &team_ids)
                         .await?;
-                    }
                 }
             }
         }
 
         if touches_enabled || touches_project || touches_provider {
-            let mut after = world.clone();
-            for att in &mut after.attachments {
-                if att.kind == self.kind && ids.contains(&att.id) {
-                    if let Some(enabled) = new_enabled {
-                        att.is_enabled = enabled;
-                    }
-                    if let Some(proj) = new_project {
-                        att.project_id = proj;
-                    }
-                    if let Some(prov) = new_provider {
-                        att.provider_id = prov;
+            let mut connection = connect(pool).await?;
+            let facts = SsoGlobalFacts::load(&mut connection).await?;
+            let mut after_facts = facts.clone();
+            let mut explicit_set: HashSet<Uuid> = HashSet::new();
+            for att in &touched {
+                explicit_set.insert(att.project_id);
+                if let Some(np) = new_project {
+                    explicit_set.insert(np);
+                }
+                if let Some(np) = new_provider {
+                    if np != att.provider_id {
+                        *after_facts
+                            .attachment_counts
+                            .entry((self.kind, att.provider_id))
+                            .or_insert(0) -= 1;
+                        *after_facts
+                            .attachment_counts
+                            .entry((self.kind, np))
+                            .or_insert(0) += 1;
                     }
                 }
             }
-            let stranded = world.newly_stranded_projects(&after);
+            let scan_filter = if facts.any_provider_loses_server_wide_reach(&after_facts) {
+                Some(if facts.server_requires_sso {
+                    ProjectPageFilter::All
+                } else {
+                    ProjectPageFilter::OnlyRequiringSso
+                })
+            } else {
+                None
+            };
+            let explicit_ids: Vec<Uuid> = explicit_set.into_iter().collect();
+            let stranded = find_newly_stranded(
+                &mut connection,
+                &facts,
+                scan_filter,
+                &explicit_ids,
+                PROJECT_PAGE_SIZE,
+                |before| {
+                    let mut after = before.clone();
+                    after.attachment_counts = after_facts.attachment_counts.clone();
+                    let page_projects: HashSet<Uuid> =
+                        before.projects.iter().map(|p| p.id).collect();
+                    let mut updated_ids = HashSet::new();
+                    for att in &mut after.attachments {
+                        if att.kind == self.kind && ids.contains(&att.id) {
+                            if let Some(enabled) = new_enabled {
+                                att.is_enabled = enabled;
+                            }
+                            if let Some(proj) = new_project {
+                                att.project_id = proj;
+                            }
+                            if let Some(prov) = new_provider {
+                                att.provider_id = prov;
+                            }
+                            updated_ids.insert(att.id);
+                        }
+                    }
+                    for orig in &touched {
+                        if updated_ids.contains(&orig.id) {
+                            continue;
+                        }
+                        let target_proj = new_project.unwrap_or(orig.project_id);
+                        if page_projects.contains(&target_proj) {
+                            after.attachments.push(AttachmentRow {
+                                id: orig.id,
+                                provider_id: new_provider.unwrap_or(orig.provider_id),
+                                kind: self.kind,
+                                project_id: target_proj,
+                                is_enabled: new_enabled.unwrap_or(orig.is_enabled),
+                            });
+                        }
+                    }
+                    after
+                },
+            )
+            .await?;
             if stranded.total() > 0 {
                 return Err(DbError::BadData(format_global_change_refusal_message(
                     &stranded,
@@ -1583,18 +1444,41 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnDelete::new(delete_by));
         };
-        let rows = rows_to_delete(ctx, &mut delete_by, &["_id"]).await?;
+        let fk = self.provider_fk();
+        let rows = rows_to_delete(ctx, &mut delete_by, &["_id", "projectId", fk]).await?;
         if rows.is_empty() {
             return Ok(OnDelete::new(delete_by));
         }
         let ids = ids_in(&rows, "_id");
+        let explicit_ids: Vec<Uuid> = ids_in(&rows, "projectId").into_iter().collect();
         let held = self.lock.hold(pool, SsoChange::Server).await?;
-        let world = SsoWorld::load(pool).await?;
-        let mut after = world.clone();
-        after
-            .attachments
-            .retain(|att| !(att.kind == self.kind && ids.contains(&att.id)));
-        let stranded = world.newly_stranded_projects(&after);
+        let mut connection = connect(pool).await?;
+        let facts = SsoGlobalFacts::load(&mut connection).await?;
+        let mut after_facts = facts.clone();
+        for row in &rows {
+            if let Some(provider_id) = row.get(fk).and_then(extract_uuid_value) {
+                *after_facts
+                    .attachment_counts
+                    .entry((self.kind, provider_id))
+                    .or_insert(0) -= 1;
+            }
+        }
+        let stranded = find_newly_stranded(
+            &mut connection,
+            &facts,
+            None,
+            &explicit_ids,
+            PROJECT_PAGE_SIZE,
+            |before| {
+                let mut after = before.clone();
+                after.attachment_counts = after_facts.attachment_counts.clone();
+                after
+                    .attachments
+                    .retain(|att| !(att.kind == self.kind && ids.contains(&att.id)));
+                after
+            },
+        )
+        .await?;
         if stranded.total() > 0 {
             return Err(DbError::BadData(format_global_change_refusal_message(
                 &stranded,
@@ -1919,7 +1803,9 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        let world = SsoWorld::load(&pool).await?;
+        let mut connection = connect(&pool).await?;
+        let facts = SsoGlobalFacts::load(&mut connection).await?;
+        let world = SsoWorld::load_projects_by_ids(&mut connection, &facts, &[project_id]).await?;
         assert!(world
             .projects
             .iter()
@@ -1936,6 +1822,206 @@ mod tests {
             .global_providers
             .iter()
             .any(|gp| gp.id == global_oidc_id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn server_require_sso_skips_projects_already_requiring_sso_and_paginates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let locked_project_id = Uuid::new_v4();
+        let disabled_provider_id = Uuid::new_v4();
+        let global_sso_id = Uuid::new_v4();
+
+        // Project that already requires SSO itself with a disabled required provider (old broken
+        // data): turning on server-wide Require SSO changes nothing for it and must succeed when
+        // a global provider covers all projects that do not require SSO themselves.
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "requireSsoForLogin", "requireSsoWithSsoProviderId")
+               VALUES ($1, 1, 'Already Broken', $2, true, $3)"#,
+        )
+        .bind(locked_project_id)
+        .bind(format!("ab-{}", locked_project_id.simple()))
+        .bind(disabled_provider_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ProjectSSO" (
+                   "_id", "version", "projectId", "name", "description", "signatureMethod",
+                   "digestMethod", "signOnURL", "issuerURL", "publicCertificate",
+                   "isEnabled", "signOutOfIdentityProvider"
+               ) VALUES (
+                   $1, 1, $2, 'Disabled Okta', 'Sign in', 'RSA-SHA256', 'SHA256',
+                   'https://idp.example.com/saml', 'https://idp.example.com', 'cert',
+                   false, false
+               )"#,
+        )
+        .bind(disabled_provider_id)
+        .bind(locked_project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "GlobalSSO" (
+                   "_id", "version", "name", "description", "signatureMethod",
+                   "digestMethod", "signOnURL", "issuerURL", "publicCertificate",
+                   "isEnabled", "restrictToAttachedProjects", "signOutOfIdentityProvider"
+               ) VALUES (
+                   $1, 1, 'Corp SAML', 'Sign in', 'RSA-SHA256', 'SHA256',
+                   'https://idp.example.com/saml', 'https://idp.example.com', 'cert',
+                   true, false, false
+               )"#,
+        )
+        .bind(global_sso_id)
+        .execute(&pool)
+        .await?;
+
+        // Insert 5 projects that do NOT require SSO themselves (more than page_size = 2).
+        let mut non_requiring_ids = Vec::new();
+        for idx in 0..5 {
+            let pid = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "requireSsoForLogin")
+                   VALUES ($1, 1, $2, $3, false)"#,
+            )
+            .bind(pid)
+            .bind(format!("PageProj {idx}"))
+            .bind(format!("pp-{idx}-{}", pid.simple()))
+            .execute(&pool)
+            .await?;
+            non_requiring_ids.push(pid);
+        }
+
+        // With the global provider enabled, turning on server-wide Require SSO succeeds even
+        // though `Already Broken` has a disabled required provider!
+        assert_server_require_sso_valid_with_page_size(&pool, 2).await?;
+
+        // Now turn off the global provider and give only the first 4 projects a project provider,
+        // leaving the 5th project (on page 3 at page_size = 2) stranded.
+        sqlx::query(r#"UPDATE "GlobalSSO" SET "isEnabled" = false WHERE _id = $1"#)
+            .bind(global_sso_id)
+            .execute(&pool)
+            .await?;
+        for pid in &non_requiring_ids[..4] {
+            sqlx::query(
+                r#"INSERT INTO "ProjectSSO" (
+                       "_id", "version", "projectId", "name", "description", "signatureMethod",
+                       "digestMethod", "signOnURL", "issuerURL", "publicCertificate",
+                       "isEnabled", "signOutOfIdentityProvider"
+                   ) VALUES (
+                       $1, 1, $2, 'Local Okta', 'Sign in', 'RSA-SHA256', 'SHA256',
+                       'https://idp.example.com/saml', 'https://idp.example.com', 'cert',
+                       true, false
+                   )"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(*pid)
+            .execute(&pool)
+            .await?;
+        }
+
+        let err = assert_server_require_sso_valid_with_page_size(&pool, 2)
+            .await
+            .err()
+            .ok_or("expected server SSO refusal for project on page 3")?;
+        assert!(
+            matches!(err, DbError::BadData(ref msg) if msg.contains("\"PageProj 4\"") && !msg.contains("\"Already Broken\"")),
+            "unexpected error: {err:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disabling_project_provider_reads_only_touched_project_not_all_projects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let target_project_id = Uuid::new_v4();
+        let psso_one = Uuid::new_v4();
+        let psso_two = Uuid::new_v4();
+
+        // Insert 500 unrelated projects in one statement and ANALYZE so PostgreSQL uses the
+        // primary-key index for `_id = ANY($1)` rather than a tiny-table seq scan.
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "requireSsoForLogin")
+               SELECT gen_random_uuid(), 1, 'Unrelated ' || g::text || repeat('x', 70),
+                      'unrel-' || g::text || '-' || md5(g::text), false
+               FROM generate_series(1, 500) AS g"#,
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "requireSsoForLogin")
+               VALUES ($1, 1, 'Target Proj', $2, true)"#,
+        )
+        .bind(target_project_id)
+        .bind(format!("target-{}", target_project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"ANALYZE "Project""#).execute(&pool).await?;
+        for (pid, name) in [(psso_one, "Okta 1"), (psso_two, "Okta 2")] {
+            sqlx::query(
+                r#"INSERT INTO "ProjectSSO" (
+                       "_id", "version", "projectId", "name", "description", "signatureMethod",
+                       "digestMethod", "signOnURL", "issuerURL", "publicCertificate",
+                       "isEnabled", "signOutOfIdentityProvider"
+                   ) VALUES (
+                       $1, 1, $2, $3, 'Sign in', 'RSA-SHA256', 'SHA256',
+                       'https://idp.example.com/saml', 'https://idp.example.com', 'cert',
+                       true, false
+                   )"#,
+            )
+            .bind(pid)
+            .bind(target_project_id)
+            .bind(name)
+            .execute(&pool)
+            .await?;
+        }
+
+        pool.close().await;
+        let check_pool = PgPool::connect(db.url()).await?;
+        sqlx::query("SELECT pg_stat_reset()")
+            .execute(&check_pool)
+            .await?;
+
+        let measure_pool = PgPool::connect(db.url()).await?;
+        let mut hooks = PgHookRegistry::new();
+        register_sso_model_hooks(&mut hooks)?;
+        let service = ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(measure_pool.clone(), None)),
+            ou_db_pg::PgServiceConfig {
+                hooks,
+                ..ou_db_pg::PgServiceConfig::default()
+            },
+        );
+        let psso_table = ou_db_pg::find_table(PROJECT_SSO_TABLE).ok_or("ProjectSSO table")?;
+        let mut query = Map::new();
+        query.insert("_id".to_string(), json!(psso_one.to_string()));
+        let mut data = Map::new();
+        data.insert("isEnabled".to_string(), json!(false));
+        service
+            .update_by(
+                psso_table,
+                UpdateBy::new(query, data, ou_db_pg::InteractionProps::root()),
+            )
+            .await?;
+        measure_pool.close().await;
+
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(&check_pool)
+            .await?;
+        let project_rows_read: i64 = sqlx::query_scalar(
+            r#"SELECT COALESCE(seq_tup_read + idx_tup_fetch, 0)::bigint
+               FROM pg_stat_user_tables
+               WHERE relname = 'Project'"#,
+        )
+        .fetch_one(&check_pool)
+        .await?;
+        check_pool.close().await;
+        // With 501 projects in the table, toggling one project's SSO provider must read only that
+        // project, never scan all 501 rows.
+        assert!(
+            project_rows_read < 20,
+            "expected scoped Project read (< 20 rows), got {project_rows_read}"
+        );
         Ok(())
     }
 }
