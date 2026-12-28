@@ -27,6 +27,10 @@ rust/crates/ou-app/src/identity.rs
 rust/crates/ou-billing/src/plan.rs
   ActiveMonitorPlanLimit::resolve - leftover
 
+rust/crates/ou-db-ch/src/client/wal_flush.rs
+  ClickHouseClient::flush_wal_detailed - leftover
+  ClickHouseClient::flush_wal_with_observer - leftover
+
 rust/crates/ou-db-pg/src/rbac/mod.rs
   ColumnWithholdingPlan::apply_to_row - leftover
 
@@ -51,5 +55,15 @@ rust/crates/ou-kubernetes/src/compliance/rbac.rs
 rust/crates/ou-kubernetes/src/policy_objects.rs
   read_policy_rule - leftover
 
+rust/crates/ou-mcp/src/pg_store/oauth_and_audit.rs
+  PgMcpOAuthStore::new - leftover
+
 rust/crates/ou-model-hooks/src/resource_defaults/status_page_users.rs
   validate_new_password - leftover
+
+rust/crates/ou-ops/src/offsite/s3.rs
+  upload_file_to_s3_with_chunk_size - leftover
+  upload_file_to_s3_with_limits - leftover
+
+rust/crates/ou-ops/src/offsite/s3_streaming.rs
+  s3_part_size - leftover

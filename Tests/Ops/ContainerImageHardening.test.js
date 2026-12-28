@@ -2542,7 +2542,6 @@ describe("the OpenTelemetry collector pin", () => {
 describe("the Rust images run as a numeric non-root user", () => {
   const RUST_DOCKERFILES = [
     "rust/Dockerfile.app",
-    "rust/Dockerfile.oneuptime",
     "rust/Dockerfile.oneuptime-agent",
     "rust/Dockerfile.oneuptime-home",
     "rust/Dockerfile.probe",

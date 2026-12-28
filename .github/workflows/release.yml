@@ -112,6 +112,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     outputs:
       major_minor: ${{ steps.determine.outputs.semver_base }}
       semver_base: ${{ steps.determine.outputs.semver_base }}
@@ -131,6 +133,7 @@ jobs:
             /ee/Rust/**/Cargo.toml
             /ee/Rust/Cargo.lock
             /Scripts/Release/CheckReleaseHistory.sh
+            /Scripts/Release/CheckRustTestPassed.js
             /Scripts/Release/PreviousRelease.js
           sparse-checkout-cone-mode: false
       - name: Check version and verify not already released
@@ -251,6 +254,16 @@ jobs:
       # report where APP_VERSION is not set (#14399).
       - name: Verify package.json and Cargo versions match VERSION
         run: node ./Scripts/Install/SyncPackageVersions.js --check
+
+      # Refuse to publish a release whose commit (or squash-merged PR with the
+      # identical git tree) has not passed Rust Test (#21816).
+      - name: Verify Rust Test passed for this commit
+        if: github.ref == 'refs/heads/release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: node ./Scripts/Release/CheckRustTestPassed.js
 
 
 
