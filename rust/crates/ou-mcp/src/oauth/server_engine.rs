@@ -339,6 +339,20 @@ pub struct StoredOAuthToken {
     pub revoked: bool,
 }
 
+/// Who initiated an OAuth grant revocation, for project audit-log attribution
+/// (`RevocationEndpoint.ts` vs `McpOAuthGrantService.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevocationActor {
+    /// Member whose grant is being revoked (`userId`).
+    pub user_id: String,
+    /// Owning project (`tenantId`).
+    pub project_id: String,
+    /// Revoked grant UUID (`mcpOAuthGrantId`).
+    pub grant_id: String,
+    /// Client display name (`mcpClientName`).
+    pub client_name: String,
+}
+
 /// Pluggable persistence backend for MCP OAuth 2.1 clients, grants, authorization codes,
 /// access tokens, and rotating refresh tokens.
 #[async_trait]
@@ -394,8 +408,15 @@ pub trait McpOAuthStore: Send + Sync + std::fmt::Debug {
         now: DateTime<Utc>,
     ) -> Result<Option<OAuthGrantRecord>, String>;
 
-    /// Atomically revokes `grant_id` and every token issued under it.
-    async fn revoke_grant_family(&self, grant_id: &str, now: DateTime<Utc>) -> Result<(), String>;
+    /// Atomically revokes `grant_id` and every token issued under it. When `actor` is
+    /// `Some`, the audit trail attributes the revocation to that member via their client
+    /// (`RevocationEndpoint`); when `None`, to OneUptime itself (`System`, e.g. replay).
+    async fn revoke_grant_family(
+        &self,
+        grant_id: &str,
+        now: DateTime<Utc>,
+        actor: Option<&RevocationActor>,
+    ) -> Result<(), String>;
 
     /// Revokes the grants `grant`'s client holds beside it for the same member and project, and
     /// every token issued under them (`McpOAuthGrantService.revokeEarlierGrantsOfClient`).
@@ -558,7 +579,12 @@ impl McpOAuthStore for InMemoryMcpOAuthStore {
         Ok(Some(grant))
     }
 
-    async fn revoke_grant_family(&self, grant_id: &str, _now: DateTime<Utc>) -> Result<(), String> {
+    async fn revoke_grant_family(
+        &self,
+        grant_id: &str,
+        _now: DateTime<Utc>,
+        _actor: Option<&RevocationActor>,
+    ) -> Result<(), String> {
         let mut store = self.inner.write();
         store
             .grants
@@ -591,7 +617,7 @@ impl McpOAuthStore for InMemoryMcpOAuthStore {
             .map(|held| held.grant_id.clone())
             .collect();
         for grant_id in earlier {
-            self.revoke_grant_family(&grant_id, now).await?;
+            self.revoke_grant_family(&grant_id, now, None).await?;
         }
         Ok(())
     }
@@ -1225,7 +1251,7 @@ impl McpOAuthServer {
     }
 
     async fn revoke_grant(&self, grant_id: &str, now: DateTime<Utc>) {
-        if let Err(error) = self.store.revoke_grant_family(grant_id, now).await {
+        if let Err(error) = self.store.revoke_grant_family(grant_id, now, None).await {
             tracing::error!(grant_id, %error, "Failed to revoke MCP OAuth grant family");
         }
     }
@@ -1266,7 +1292,23 @@ impl McpOAuthServer {
         if let Some((_, _, grant)) =
             found.filter(|(_, _, grant)| grant.client_id == client.client_id)
         {
-            self.revoke_grant(&grant.grant_id, Utc::now()).await;
+            let actor = RevocationActor {
+                user_id: grant.user_id.clone(),
+                project_id: grant.project_id.clone(),
+                grant_id: grant.grant_id.clone(),
+                client_name: grant.client_name.clone(),
+            };
+            if let Err(error) = self
+                .store
+                .revoke_grant_family(&grant.grant_id, Utc::now(), Some(&actor))
+                .await
+            {
+                tracing::error!(
+                    grant_id = %grant.grant_id,
+                    %error,
+                    "Failed to revoke MCP OAuth grant family"
+                );
+            }
         }
         Ok(())
     }

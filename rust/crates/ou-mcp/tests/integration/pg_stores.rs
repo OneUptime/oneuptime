@@ -27,8 +27,8 @@ use ou_base_api::{
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgService,
-    PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{
     register_model_hooks as register_incident_hooks, IncidentsHookDeps,
@@ -3027,5 +3027,287 @@ async fn pg_consent_fails_closed_on_missing_or_invalid_plan_when_billing_enabled
         )
         .await?;
     assert_eq!(approve_no_billing.status(), StatusCode::OK);
+    Ok(())
+}
+
+/// Live PostgreSQL regression test for `#21699`: connecting an MCP client,
+/// client-initiated token revocation (`/mcp/oauth/revoke`), replacing an earlier
+/// grant on reconnect, and replay revocation must all go through `PgService` so
+/// the project audit log records every Create and Delete with the right actor
+/// attribution.
+#[tokio::test]
+async fn pg_oauth_store_emits_audit_events_for_connect_client_revoke_replacement_and_replay(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, user_id, _) =
+        seed_project_and_user(&pool, "Audit Co", "audit-co", "auditor@oauth.test").await?;
+
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let mut cfg = test_service_config();
+    cfg.audit_emitter = Some(audit.clone());
+    let service = service_on(&pool, cfg);
+
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-oauth-audit-key".to_owned(),
+    ));
+    let live_access = Arc::new(PgLiveAccessChecker::new(pool.clone(), resolver));
+    let oauth_store = Arc::new(PgMcpOAuthStore::with_service(pool.clone(), service));
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1_000));
+    let oauth = Arc::new(McpOAuthServer::with_store(
+        McpOAuthConfig::new("https", "oneuptime.test", "mcp-oauth-audit-key"),
+        Arc::new(CimdResolver::new()),
+        live_access,
+        Arc::new(McpRateLimiter::new(cache)),
+        oauth_store,
+    ));
+
+    let t0 = Utc::now();
+    let reg = oauth
+        .register_client(
+            ClientMetadata::parse_registration_request(&json!({
+                "client_name": "Lab Client",
+                "redirect_uris": ["http://127.0.0.1:4321/callback"],
+                "token_endpoint_auth_method": "client_secret_basic",
+            }))?,
+            t0,
+        )
+        .await?;
+    let client_secret = reg.client_secret.clone().ok_or("expected secret")?;
+    let basic = format!(
+        "Basic {}",
+        STANDARD.encode(format!("{}:{client_secret}", reg.client_id))
+    );
+
+    let authorize_and_consent = |verifier: &str, now: chrono::DateTime<Utc>| {
+        let oauth = Arc::clone(&oauth);
+        let client_id = reg.client_id.clone();
+        let challenge = Pkce::compute_challenge(verifier);
+        let user_s = user_id.to_string();
+        let project_s = project_id.to_string();
+        async move {
+            let auth_req = oauth
+                .check_authorization(AuthorizeParams {
+                    response_type: "code".to_owned(),
+                    client_id,
+                    redirect_uri: "http://127.0.0.1:4321/callback".to_owned(),
+                    code_challenge: challenge,
+                    code_challenge_method: "S256".to_owned(),
+                    scope: ParamValue::Text("mcp:read".to_owned()),
+                    state: ParamValue::Text("csrf-audit".to_owned()),
+                    resource: Some("https://oneuptime.test/mcp".to_owned()),
+                })
+                .await
+                .map_err(|r| format!("{r:?}"))?;
+            let code = oauth
+                .grant_consent(
+                    &auth_req,
+                    &user_s,
+                    &project_s,
+                    auth_req.scopes.clone(),
+                    None,
+                    now,
+                )
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            Ok::<String, Box<dyn std::error::Error>>(code)
+        }
+    };
+
+    // 1. Connect + exchange + client-initiated revoke -> Create (User) + Delete (McpClient)
+    let v1 = "1".repeat(64);
+    let code1 = authorize_and_consent(&v1, t0).await?;
+    let tok1 = oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "authorization_code".to_owned(),
+                code: Some(code1),
+                redirect_uri: Some("http://127.0.0.1:4321/callback".to_owned()),
+                code_verifier: Some(v1),
+                client_id: None,
+                client_secret: None,
+                refresh_token: None,
+                scope: ParamValue::Absent,
+                resource: None,
+            },
+            Some(&basic),
+            t0,
+        )
+        .await?;
+
+    let events = audit.events();
+    assert_eq!(events.len(), 1, "expected Create audit event: {events:?}");
+    let create1 = &events[0];
+    assert_eq!(create1.table_name, "McpOAuthGrant");
+    assert_eq!(create1.operation, "create");
+    assert_eq!(
+        create1.tenant_id.as_deref(),
+        Some(project_id.to_string().as_str())
+    );
+    assert_eq!(
+        create1.user_id.as_deref(),
+        Some(user_id.to_string().as_str())
+    );
+    assert_eq!(create1.actor_type, "User");
+    assert_eq!(create1.user_type(), "User");
+    let grant1_id = create1.record_id.clone();
+
+    oauth
+        .revoke_token(
+            RevocationParams {
+                token: Some(tok1.refresh_token.clone()),
+                client_id: None,
+                client_secret: None,
+            },
+            Some(&basic),
+        )
+        .await?;
+
+    let events = audit.events();
+    assert_eq!(
+        events.len(),
+        2,
+        "expected client Delete audit event: {events:?}"
+    );
+    let revoke1 = &events[1];
+    assert_eq!(revoke1.table_name, "McpOAuthGrant");
+    assert_eq!(revoke1.operation, "delete");
+    assert_eq!(revoke1.record_id, grant1_id);
+    assert_eq!(
+        revoke1.tenant_id.as_deref(),
+        Some(project_id.to_string().as_str())
+    );
+    assert_eq!(
+        revoke1.user_id.as_deref(),
+        Some(user_id.to_string().as_str())
+    );
+    assert_eq!(revoke1.actor_type, "McpClient");
+    assert_eq!(revoke1.user_type(), "User");
+    assert_eq!(revoke1.mcp_oauth_grant_id(), Some(grant1_id.as_str()));
+    assert_eq!(revoke1.mcp_client_name.as_deref(), Some("Lab Client"));
+    let deletes = audit.deletes();
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0].1.get("name"), Some(&json!("Lab Client")));
+
+    // Revoking the same token again is idempotent and emits no duplicate delete audit event.
+    oauth
+        .revoke_token(
+            RevocationParams {
+                token: Some(tok1.refresh_token),
+                client_id: None,
+                client_secret: None,
+            },
+            Some(&basic),
+        )
+        .await?;
+    assert_eq!(audit.events().len(), 2);
+
+    // 2. Connect grant2, then reconnect grant3 -> grant3 exchange replaces grant2 (System Delete)
+    let v2 = "2".repeat(64);
+    let code2 = authorize_and_consent(&v2, t0 + ChronoDuration::seconds(5)).await?;
+    let _tok2 = oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "authorization_code".to_owned(),
+                code: Some(code2),
+                redirect_uri: Some("http://127.0.0.1:4321/callback".to_owned()),
+                code_verifier: Some(v2),
+                client_id: None,
+                client_secret: None,
+                refresh_token: None,
+                scope: ParamValue::Absent,
+                resource: None,
+            },
+            Some(&basic),
+            t0 + ChronoDuration::seconds(5),
+        )
+        .await?;
+    let grant2_id = audit.events()[2].record_id.clone();
+
+    let v3 = "3".repeat(64);
+    let code3 = authorize_and_consent(&v3, t0 + ChronoDuration::seconds(10)).await?;
+    let _tok3 = oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "authorization_code".to_owned(),
+                code: Some(code3.clone()),
+                redirect_uri: Some("http://127.0.0.1:4321/callback".to_owned()),
+                code_verifier: Some(v3.clone()),
+                client_id: None,
+                client_secret: None,
+                refresh_token: None,
+                scope: ParamValue::Absent,
+                resource: None,
+            },
+            Some(&basic),
+            t0 + ChronoDuration::seconds(10),
+        )
+        .await?;
+
+    let events = audit.events();
+    assert_eq!(
+        events.len(),
+        5,
+        "expected create2, create3, delete(grant2): {events:?}"
+    );
+    let grant3_id = events[3].record_id.clone();
+    let replaced = &events[4];
+    assert_eq!(replaced.table_name, "McpOAuthGrant");
+    assert_eq!(replaced.operation, "delete");
+    assert_eq!(replaced.record_id, grant2_id);
+    assert_eq!(
+        replaced.tenant_id.as_deref(),
+        Some(project_id.to_string().as_str())
+    );
+    assert_eq!(replaced.actor_type, "System");
+    assert!(replaced.user_id.is_none());
+
+    // Verify all tokens of replaced grant2 were soft-deleted in the same transaction.
+    let live_grant2_tokens: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "McpOAuthToken" WHERE "mcpOAuthGrantId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(Uuid::parse_str(&grant2_id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(live_grant2_tokens, 0);
+
+    // 3. Replaying spent code3 revokes grant3 and emits a System Delete audit event.
+    let replay = oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "authorization_code".to_owned(),
+                code: Some(code3),
+                redirect_uri: Some("http://127.0.0.1:4321/callback".to_owned()),
+                code_verifier: Some(v3),
+                client_id: None,
+                client_secret: None,
+                refresh_token: None,
+                scope: ParamValue::Absent,
+                resource: None,
+            },
+            Some(&basic),
+            t0 + ChronoDuration::seconds(15),
+        )
+        .await;
+    assert!(replay.is_err());
+
+    let events = audit.events();
+    assert_eq!(
+        events.len(),
+        6,
+        "expected replay Delete audit event: {events:?}"
+    );
+    let replayed = &events[5];
+    assert_eq!(replayed.table_name, "McpOAuthGrant");
+    assert_eq!(replayed.operation, "delete");
+    assert_eq!(replayed.record_id, grant3_id);
+    assert_eq!(
+        replayed.tenant_id.as_deref(),
+        Some(project_id.to_string().as_str())
+    );
+    assert_eq!(replayed.actor_type, "System");
     Ok(())
 }
