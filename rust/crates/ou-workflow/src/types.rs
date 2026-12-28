@@ -535,6 +535,9 @@ pub struct ResumeState {
     /// Record-trigger workflow chain carried across Sleep / RequestApproval suspensions (#21709).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub record_trigger_chain: Vec<String>,
+    /// Whether unresolved `{{...}}` references fail steps, preserved across Sleep / RequestApproval (#21714).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fail_on_unresolved_references: bool,
 }
 
 impl From<ResumeState> for Value {
@@ -561,6 +564,11 @@ impl From<ResumeState> for Value {
                     "recordTriggerChain".to_string(),
                     json!(state.record_trigger_chain),
                 );
+            }
+        }
+        if state.fail_on_unresolved_references {
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("failOnUnresolvedReferences".to_string(), Value::Bool(true));
             }
         }
         obj
@@ -605,12 +613,15 @@ impl TryFrom<Value> for ResumeState {
             .collect();
         let record_trigger_chain =
             part("recordTriggerChain").map_or_else(|| Ok(Vec::new()), serde_json::from_value)?;
+        let fail_on_unresolved_references =
+            part("failOnUnresolvedReferences").map_or(Ok(false), serde_json::from_value)?;
         Ok(Self {
             pending_stack,
             executed_components,
             component_return_values,
             unhandled_step_failures,
             record_trigger_chain,
+            fail_on_unresolved_references,
         })
     }
 }

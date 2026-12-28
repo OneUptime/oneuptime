@@ -50,6 +50,9 @@ struct AfterCreateInsert<'a> {
     props: &'a InteractionProps,
     /// The job that stores the audit log's entry of it, queued with it.
     owed: Option<JobWithRecord>,
+    /// The `WorkflowsOfChange` job queued in the `INSERT` transaction for a table with
+    /// `workflow_create` and no create follow-up job of its own (#21714).
+    awaited_create_change: Option<WorkflowChange>,
 }
 
 impl PgService {
@@ -173,7 +176,14 @@ impl PgService {
         }
         let new = &on_create;
         boxed(|| {
-            self.start_workflows_of_new(table, new, &record_id_text, tenant_id.clone(), &announced)
+            self.start_workflows_of_new(
+                table,
+                new,
+                &record_id_text,
+                tenant_id.clone(),
+                &announced,
+                None,
+            )
         })
         .await;
         if let Some(hooks) = hooks {
@@ -285,6 +295,7 @@ impl PgService {
                     &record_id_text,
                     tenant_id.clone(),
                     &created,
+                    None,
                 )
             })
             .await;
@@ -506,26 +517,8 @@ impl PgService {
 
         // Extract M2M relation arrays before scalar INSERT, and encrypt & hash sensitive
         // columns prior to storage
-        let mut stored_row = on_create.create_by.data.clone();
-        let (m2m_writes, list_names) = extract_m2m_writes(table, &mut stored_row)?;
-        let lists = list_names.into_iter().zip(&m2m_writes);
-        let lists: PgRow = lists
-            .map(|(name, list)| {
-                (
-                    name,
-                    list.target_ids
-                        .iter()
-                        .map(|id| json!({ "_id": id }))
-                        .collect(),
-                )
-            })
-            .collect();
-        self.protect_write_columns(table, &mut stored_row, false, props.is_root)?;
-        normalize_bytea_for_wire(table, &mut stored_row);
-        if self.executor.enforces_required_fields() {
-            check_required_fields(table, &mut stored_row, &props)?;
-            check_required_lists(table, &on_create.create_by.data, &props)?;
-        }
+        let (stored_row, m2m_writes, lists) =
+            self.prepare_create_stored_row(table, &on_create.create_by.data, &props)?;
         let rows = self.rows_to_insert(&mut on_create.rows)?;
 
         let compiled = compile_insert(table, &stored_row)?;
@@ -542,6 +535,9 @@ impl PgService {
             .replica_router
             .mark_write(&props, table.table_name, &record_tenants)
             .await;
+        let (create_job, awaited_create_change) =
+            boxed(|| self.resolve_create_job(table, on_create, record_id, &stored_row, &props))
+                .await;
         let mut request = InsertExecRequest {
             table,
             compiled,
@@ -552,7 +548,7 @@ impl PgService {
                 .iter()
                 .flat_map(|update| update.statements.iter().cloned())
                 .collect(),
-            job: on_create.job.take(),
+            job: create_job,
             limits: std::mem::take(&mut on_create.create_by.limits),
             writes: std::mem::take(&mut on_create.create_by.writes),
             entries: owed.into_iter().collect(),
@@ -562,31 +558,16 @@ impl PgService {
         let inserted =
             boxed(|| self.insert_named(&mut request, name, create_by, (record_id, &lists))).await;
         let owed = request.entries.pop();
-        if let (Err(error), false) = (&inserted, updates.is_empty()) {
-            let updates = std::mem::take(&mut updates);
-            Self::tell_updates_failed(updates, error, *statement).await;
-        }
         let InsertExecResult {
             row: persisted,
             updated,
-        } = match (inserted, hooks) {
-            // Another create made the record first: the create answers with that one.
-            (
-                Err(taken @ (DbError::NameTaken { .. } | DbError::ValueTaken { .. })),
-                Some(hooks),
-            ) => {
-                let standing = hooks.standing_record(ctx, &on_create.create_by).await?;
-                let Some(record) = standing else {
-                    return Err(hooks
-                        .word_lost_create(ctx, &on_create.create_by, taken)
-                        .await);
-                };
-                return Ok(CreateResult {
-                    record,
-                    fields_left_out: std::mem::take(&mut on_create.create_by.fields_left_out),
-                });
-            }
-            (inserted, _) => inserted?,
+        } = match boxed(|| {
+            self.finish_create_insert(ctx, hooks, on_create, inserted, &mut updates, *statement)
+        })
+        .await?
+        {
+            Ok(exec_result) => exec_result,
+            Err(standing) => return Ok(standing),
         };
         *statement = FailedStatement::AROUND_WRITE;
         self.config
@@ -607,8 +588,106 @@ impl PgService {
             is_owned_by_creator_first,
             props: &props,
             owed,
+            awaited_create_change,
         })
         .await
+    }
+
+    /// Extracts M2M relation writes, encrypts/hashes protected columns, normalizes bytea fields,
+    /// and enforces required fields and lists prior to compiling the `INSERT`.
+    fn prepare_create_stored_row(
+        &self,
+        table: &'static PgTableDescriptor,
+        data: &PgRow,
+        props: &InteractionProps,
+    ) -> Result<(PgRow, Vec<M2mWrite>, PgRow), DbError> {
+        let mut stored_row = data.clone();
+        let (m2m_writes, list_names) = extract_m2m_writes(table, &mut stored_row)?;
+        let lists: PgRow = list_names
+            .into_iter()
+            .zip(&m2m_writes)
+            .map(|(name, list)| {
+                (
+                    name,
+                    list.target_ids
+                        .iter()
+                        .map(|id| json!({ "_id": id }))
+                        .collect(),
+                )
+            })
+            .collect();
+        self.protect_write_columns(table, &mut stored_row, false, props.is_root)?;
+        normalize_bytea_for_wire(table, &mut stored_row);
+        if self.executor.enforces_required_fields() {
+            check_required_fields(table, &mut stored_row, props)?;
+            check_required_lists(table, data, props)?;
+        }
+        Ok((stored_row, m2m_writes, lists))
+    }
+
+    /// Resolves the transactional job written alongside the `INSERT`: a hook's own `on_create.job`
+    /// if set, or a `WorkflowsOfChange` job for tables with `workflow_create` and active listeners
+    /// (#21714).
+    async fn resolve_create_job(
+        &self,
+        table: &'static PgTableDescriptor,
+        on_create: &mut OnCreate,
+        record_id: Uuid,
+        stored_row: &PgRow,
+        props: &InteractionProps,
+    ) -> (Option<JobWithRecord>, Option<WorkflowChange>) {
+        if let Some(job) = on_create.job.take() {
+            return (Some(job), None);
+        }
+        if !table.workflow_create || !on_create.starts_workflows {
+            return (None, None);
+        }
+        let create_tenant_id = Self::event_tenant_id(table, stored_row, props);
+        let change = self
+            .awaited_create_of_insert(
+                table,
+                record_id,
+                create_tenant_id,
+                props.effective_workflow_trigger_chain(),
+            )
+            .await;
+        let job = change.as_ref().map(WorkflowChange::job);
+        (job, change)
+    }
+
+    /// Settles the `INSERT` result: notifies failed companion updates and converts a lost-race
+    /// unique collision into the standing record when hooks supply one.
+    async fn finish_create_insert(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        on_create: &mut OnCreate,
+        inserted: Result<InsertExecResult, DbError>,
+        updates: &mut Vec<UpdateWithWrite<'_>>,
+        statement: FailedStatement,
+    ) -> Result<Result<InsertExecResult, CreateResult>, DbError> {
+        if let (Err(error), false) = (&inserted, updates.is_empty()) {
+            let failed_updates = std::mem::take(updates);
+            Self::tell_updates_failed(failed_updates, error, statement).await;
+        }
+        match (inserted, hooks) {
+            (
+                Err(taken @ (DbError::NameTaken { .. } | DbError::ValueTaken { .. })),
+                Some(hooks),
+            ) => {
+                let standing = hooks.standing_record(ctx, &on_create.create_by).await?;
+                let Some(record) = standing else {
+                    return Err(hooks
+                        .word_lost_create(ctx, &on_create.create_by, taken)
+                        .await);
+                };
+                Ok(Err(CreateResult {
+                    record,
+                    fields_left_out: std::mem::take(&mut on_create.create_by.fields_left_out),
+                }))
+            }
+            (inserted, _) => Ok(Ok(inserted?)),
+        }
     }
 
     /// Holds the values of a new record to the unique rules of its table. A name OneUptime picked
@@ -821,6 +900,7 @@ impl PgService {
             is_owned_by_creator_first,
             props,
             owed,
+            awaited_create_change,
         } = req;
         let table = ctx.table;
         // Decrypt for caller & hooks
@@ -841,6 +921,8 @@ impl PgService {
                     .await;
             if let Err(undone) = owned {
                 self.forget_entry(owed.as_ref()).await;
+                self.take_back_awaited_create(awaited_create_change.as_ref())
+                    .await;
                 return Err(undone);
             }
         }
@@ -871,6 +953,8 @@ impl PgService {
             match hooks.on_create_success(ctx, on_create, persisted).await {
                 Ok(record) => persisted = record,
                 Err(error) => {
+                    self.take_back_awaited_create(awaited_create_change.as_ref())
+                        .await;
                     boxed(|| {
                         self.emit_realtime(
                             table,
@@ -896,7 +980,14 @@ impl PgService {
         }
         let new = &*on_create;
         boxed(|| {
-            self.start_workflows_of_new(table, new, &record_id, tenant_id.clone(), &persisted)
+            self.start_workflows_of_new(
+                table,
+                new,
+                &record_id,
+                tenant_id.clone(),
+                &persisted,
+                awaited_create_change.as_ref(),
+            )
         })
         .await;
         if let Some(hooks) = hooks {

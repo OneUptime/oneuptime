@@ -130,11 +130,14 @@ impl PgService {
         record_id: &str,
         tenant_id: Option<String>,
         row: &PgRow,
+        queued_change: Option<&WorkflowChange>,
     ) {
         if !table.workflow_create || !on_create.starts_workflows {
+            self.take_back_awaited_create(queued_change).await;
             return;
         }
         let Some(emitter) = self.workflow_emitter() else {
+            self.take_back_awaited_create(queued_change).await;
             return;
         };
         let (create, row) = (DatabaseRequestType::Create, row.clone());
@@ -148,7 +151,11 @@ impl PgService {
                 table.singular_name.to_lowercase()
             );
             on_create.steps_left.or_left(started, (), &failure);
-            emitter.emit_workflow(change.event).await;
+            if queued_change.is_none() {
+                emitter.emit_workflow(change.event).await;
+            }
+        } else {
+            self.take_back_awaited_create(queued_change).await;
         }
     }
 

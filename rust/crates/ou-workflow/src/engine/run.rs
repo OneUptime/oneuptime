@@ -494,9 +494,12 @@ impl<'a> WorkflowRunState<'a> {
     /// Gets the run ready for its first step: as what it acts, what this server knows of its
     /// steps, and where it starts.
     async fn prepare(&mut self) -> Result<RunSteps<'a>, WorkflowError> {
-        if self.req.record_trigger_chain.is_empty() {
-            if let Some(resume) = &self.resume {
+        if let Some(resume) = &self.resume {
+            if self.req.record_trigger_chain.is_empty() {
                 self.req.record_trigger_chain = resume.record_trigger_chain.clone();
+            }
+            if !self.req.fail_on_unresolved_references && resume.fail_on_unresolved_references {
+                self.req.fail_on_unresolved_references = true;
             }
         }
         if !self.is_resume {
@@ -1120,6 +1123,7 @@ impl<'a> WorkflowRunState<'a> {
             component_return_values: self.storage.components.clone(),
             unhandled_step_failures: self.unhandled_step_failures.clone(),
             record_trigger_chain: self.req.record_trigger_chain.clone(),
+            fail_on_unresolved_references: self.req.fail_on_unresolved_references,
         };
         let resume_data = resume_state.to_bounded_json(self.engine.config.max_resume_data_bytes)?;
 
@@ -1151,9 +1155,7 @@ impl<'a> WorkflowRunState<'a> {
                     started_by_user_id: self.log_record.started_by_user_id.clone(),
                     caller_run_as: self.req.caller_run_as.clone(),
                     timeout_ms: self.req.timeout_ms,
-                    // Node's resume job carries no failOnUnresolvedReferences
-                    // (`addResumeJobToQueue`): the steps after a wait warn.
-                    fail_on_unresolved_references: false,
+                    fail_on_unresolved_references: self.req.fail_on_unresolved_references,
                 },
                 delay_ms: suspend_ms,
                 idempotency_key: Some(format!(

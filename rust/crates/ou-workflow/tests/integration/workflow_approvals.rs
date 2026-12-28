@@ -1223,3 +1223,120 @@ async fn run_only_request_approval_step_does_not_run_downstream_after_approval(
     );
     Ok(())
 }
+
+/// Regression test for `#21714`: `fail_on_unresolved_references` is preserved across both
+/// Sleep and Request Approval suspensions so downstream steps still fail instead of forwarding
+/// raw `{{...}}` placeholders.
+#[tokio::test]
+async fn fail_on_unresolved_references_persists_across_sleep_and_request_approval(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let typo = "{{local.components.nope.returnValues.x}}";
+
+    // 1. Across Sleep.
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    store.upsert_workflow(WorkflowDefinition {
+        id: WORKFLOW.to_string(),
+        project_id: PROJECT.to_string(),
+        name: "Sleep strict refs".to_string(),
+        is_enabled: true,
+        is_archived: false,
+        trigger_id: Some("manual".to_string()),
+        trigger_arguments: serde_json::Map::new(),
+        webhook_secret_key: None,
+        webhook_signing_secret: None,
+        incoming_email_secret_key: None,
+        run_as: WorkflowRunAs::Default,
+        graph: WorkflowGraph {
+            nodes: vec![
+                node("t", "manual", true, json!({})),
+                node("slp", "sleep", false, json!({ "seconds": 10 })),
+                node("bad", "log", false, json!({ "value": typo })),
+                node("after", "log", false, json!({ "value": "should-not-run" })),
+            ],
+            edges: vec![
+                edge("t", "success", "slp"),
+                edge("slp", "out", "bad"),
+                edge("bad", "out", "after"),
+            ],
+        },
+    });
+
+    let mut sleep_req = start(false);
+    sleep_req.fail_on_unresolved_references = true;
+    let sleeping = engine.execute(sleep_req).await?;
+    assert_eq!(sleeping.workflow_status, WorkflowStatus::Waiting);
+    assert_eq!(
+        sleeping
+            .resume_data
+            .as_ref()
+            .and_then(|d| d.get("failOnUnresolvedReferences")),
+        Some(&json!(true))
+    );
+    let sleep_resume = queue.pop_front().ok_or("missing sleep resume job")?;
+    assert!(sleep_resume.request.fail_on_unresolved_references);
+
+    // Even if a resume job arrives without the flag set, ResumeState restores it.
+    let mut resume_from_state = sleep_resume.request;
+    resume_from_state.fail_on_unresolved_references = false;
+    let sleep_done = engine.execute(resume_from_state).await?;
+    assert_eq!(
+        sleep_done.workflow_status,
+        WorkflowStatus::Error,
+        "step after Sleep must fail on unresolved reference:\n{}",
+        sleep_done.logs
+    );
+    assert!(
+        !sleep_done.logs.contains("should-not-run"),
+        "downstream step after failed unresolved reference must not run:\n{}",
+        sleep_done.logs
+    );
+
+    // 2. Across Request Approval.
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    let mut wf = approval_workflow(true);
+    wf.graph.nodes[2] = node("yes", "log", false, json!({ "value": typo }));
+    wf.graph.nodes.push(node(
+        "after",
+        "log",
+        false,
+        json!({ "value": "after-appr" }),
+    ));
+    wf.graph.edges.push(edge("yes", "out", "after"));
+    store.upsert_workflow(wf);
+
+    let mut appr_req = start(false);
+    appr_req.fail_on_unresolved_references = true;
+    let waiting = engine.execute(appr_req).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    let timeout_job = queue.pop_front().ok_or("missing approval timeout job")?;
+    assert!(timeout_job.request.fail_on_unresolved_references);
+
+    let approval_id = format!("{}:appr", waiting.id);
+    engine
+        .decide_approval(decision(&approval_id, FIRST, true))
+        .await?;
+    let approved = engine
+        .decide_approval(decision(&approval_id, SECOND, true))
+        .await?;
+    assert_eq!(approved.status, ApprovalStatus::Approved);
+
+    let appr_resume = queue.pop_front().ok_or("missing approval resume job")?;
+    assert!(appr_resume.request.fail_on_unresolved_references);
+    let appr_done = engine.execute(appr_resume.request).await?;
+    assert_eq!(
+        appr_done.workflow_status,
+        WorkflowStatus::Error,
+        "step after Request Approval must fail on unresolved reference:\n{}",
+        appr_done.logs
+    );
+    assert!(
+        !appr_done.logs.contains("after-appr"),
+        "downstream step after failed unresolved reference must not run:\n{}",
+        appr_done.logs
+    );
+    Ok(())
+}
