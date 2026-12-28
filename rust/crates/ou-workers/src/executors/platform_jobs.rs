@@ -334,6 +334,8 @@ pub async fn poll_telegram_updates(
         &store,
         Some(&rate_limit),
         expiry_minutes,
+        Some(deps.telegram_polling_settings.as_ref()),
+        Some(deps.cache.as_ref()),
     )
     .await
     .map_err(failed)?;
@@ -444,6 +446,154 @@ mod tests {
         assert!(checked_again.is_empty());
 
         cred_handle.abort();
+        Ok(())
+    }
+
+    struct CountingGlobalConfigExecutor {
+        inner: ou_db_pg::InMemoryPgExecutor,
+        global_config_finds: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingGlobalConfigExecutor {
+        fn new(inner: ou_db_pg::InMemoryPgExecutor) -> Self {
+            Self {
+                inner,
+                global_config_finds: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn global_config_find_count(&self) -> usize {
+            self.global_config_finds
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ou_db_pg::PgExecutor for CountingGlobalConfigExecutor {
+        async fn find(
+            &self,
+            req: &ou_db_pg::FindExecRequest,
+        ) -> Result<Vec<ou_db_pg::PgRow>, ou_db_pg::DbError> {
+            if req.table.table_name == "GlobalConfig" {
+                self.global_config_finds
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            self.inner.find(req).await
+        }
+
+        async fn count(&self, req: &ou_db_pg::CountExecRequest) -> Result<u64, ou_db_pg::DbError> {
+            self.inner.count(req).await
+        }
+
+        async fn count_by_group(
+            &self,
+            req: &ou_db_pg::CountByGroupExecRequest,
+        ) -> Result<ou_db_pg::CountByGroupResult, ou_db_pg::DbError> {
+            self.inner.count_by_group(req).await
+        }
+
+        async fn insert(
+            &self,
+            req: &ou_db_pg::InsertExecRequest,
+        ) -> Result<ou_db_pg::InsertExecResult, ou_db_pg::DbError> {
+            self.inner.insert(req).await
+        }
+
+        async fn update(
+            &self,
+            req: &ou_db_pg::UpdateExecRequest,
+        ) -> Result<u64, ou_db_pg::DbError> {
+            self.inner.update(req).await
+        }
+
+        async fn delete(
+            &self,
+            req: &ou_db_pg::DeleteExecRequest,
+        ) -> Result<ou_db_pg::DeleteExecResult, ou_db_pg::DbError> {
+            self.inner.delete(req).await
+        }
+
+        async fn lock_list<'a>(
+            &'a self,
+            req: &ou_db_pg::LockListExecRequest,
+        ) -> Result<Box<dyn ou_db_pg::LockedList + 'a>, ou_db_pg::DbError> {
+            self.inner.lock_list(req).await
+        }
+
+        async fn read_m2m_pairs(
+            &self,
+            join_table: &str,
+            src_col: &str,
+            dst_col: &str,
+            src_ids: &[Uuid],
+        ) -> Result<Vec<(Uuid, Uuid)>, ou_db_pg::DbError> {
+            self.inner
+                .read_m2m_pairs(join_table, src_col, dst_col, src_ids)
+                .await
+        }
+
+        async fn read_owners(
+            &self,
+            owner_user_table: &str,
+            owner_team_table: &str,
+            fk_col: &str,
+            record_ids: &[Uuid],
+        ) -> Result<std::collections::HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, ou_db_pg::DbError>
+        {
+            self.inner
+                .read_owners(owner_user_table, owner_team_table, fk_col, record_ids)
+                .await
+        }
+    }
+
+    #[tokio::test]
+    async fn poll_telegram_updates_caches_global_config_between_runs_and_invalidates_on_generation_bump(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let inner = ou_db_pg::InMemoryPgExecutor::new();
+        let mut row = ou_db_pg::PgRow::new();
+        row.insert(
+            "_id".to_owned(),
+            serde_json::Value::String(Uuid::nil().to_string()),
+        );
+        row.insert(
+            "telegramPollForUpdates".to_owned(),
+            serde_json::Value::Bool(false),
+        );
+        row.insert(
+            "telegramBotToken".to_owned(),
+            serde_json::Value::String("123:abc".to_owned()),
+        );
+        inner.seed_row("GlobalConfig", row);
+
+        let executor = Arc::new(CountingGlobalConfigExecutor::new(inner));
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::clone(&executor) as Arc<dyn ou_db_pg::PgExecutor>,
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(256));
+        let deps = ExecutorDeps::new(pool, service, cache);
+        let deadline = JobDeadline::none();
+
+        for _ in 0..6 {
+            assert_eq!(poll_telegram_updates(&deps, &deadline).await?, 0);
+        }
+        assert_eq!(
+            executor.global_config_find_count(),
+            1,
+            "polling off should reuse cached GlobalConfig settings for 60s instead of querying every 10s"
+        );
+
+        ou_cache::generations::note_change_here(
+            ou_model_hooks::global_config::NOTIFICATION_GLOBAL_CONFIG_GENERATION_NAMESPACE,
+        );
+        assert_eq!(poll_telegram_updates(&deps, &deadline).await?, 0);
+        assert_eq!(
+            executor.global_config_find_count(),
+            2,
+            "a notification global config generation bump must immediately invalidate cached Telegram polling settings"
+        );
+
         Ok(())
     }
 }

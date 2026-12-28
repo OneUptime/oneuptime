@@ -801,9 +801,18 @@ impl NotificationDataStore for PgNotificationDataStore {
         let Some(table) = find_table("GlobalConfig") else {
             return Ok(GlobalTelegramConfig::default());
         };
+        let select: Map<String, Value> = [
+            "telegramBotToken",
+            "telegramBotUsername",
+            "telegramWebhookSecretToken",
+            "telegramPollForUpdates",
+        ]
+        .into_iter()
+        .map(|col| (col.to_owned(), Value::Bool(true)))
+        .collect();
         let Some(row) = self
             .service
-            .find_one_by_id(table, Uuid::nil(), None, &InteractionProps::root())
+            .find_one_by_id(table, Uuid::nil(), Some(&select), &InteractionProps::root())
             .await?
         else {
             return Ok(GlobalTelegramConfig::default());
@@ -863,9 +872,19 @@ impl NotificationDataStore for PgNotificationDataStore {
         let Some(table) = find_table("GlobalConfig") else {
             return Ok(GlobalWhatsAppConfig::default());
         };
+        let select: Map<String, Value> = [
+            "metaWhatsAppAccessToken",
+            "metaWhatsAppPhoneNumberId",
+            "metaWhatsAppBusinessAccountId",
+            "metaWhatsAppAppSecret",
+            "metaWhatsAppWebhookVerifyToken",
+        ]
+        .into_iter()
+        .map(|col| (col.to_owned(), Value::Bool(true)))
+        .collect();
         let Some(row) = self
             .service
-            .find_one_by_id(table, Uuid::nil(), None, &InteractionProps::root())
+            .find_one_by_id(table, Uuid::nil(), Some(&select), &InteractionProps::root())
             .await?
         else {
             return Ok(GlobalWhatsAppConfig::default());
@@ -1240,6 +1259,231 @@ mod row_get_tests {
             col_msg.contains("SmsLog.projectId") && col_msg.contains(&sms_log_id.to_string()),
             "{col_msg}"
         );
+
+        Ok(())
+    }
+
+    struct RecordingGlobalConfigExecutor {
+        inner: ou_db_pg::InMemoryPgExecutor,
+        selected_columns: parking_lot::Mutex<Vec<std::collections::BTreeSet<String>>>,
+    }
+
+    impl RecordingGlobalConfigExecutor {
+        fn new(inner: ou_db_pg::InMemoryPgExecutor) -> Self {
+            Self {
+                inner,
+                selected_columns: parking_lot::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn take_selected_columns(&self) -> Vec<std::collections::BTreeSet<String>> {
+            std::mem::take(&mut *self.selected_columns.lock())
+        }
+    }
+
+    #[async_trait]
+    impl ou_db_pg::PgExecutor for RecordingGlobalConfigExecutor {
+        async fn find(&self, req: &ou_db_pg::FindExecRequest) -> Result<Vec<PgRow>, DbError> {
+            if req.table.table_name == "GlobalConfig" {
+                let cols: std::collections::BTreeSet<String> =
+                    req.select_plan.scalar_columns.iter().cloned().collect();
+                self.selected_columns.lock().push(cols);
+            }
+            self.inner.find(req).await
+        }
+
+        async fn count(&self, req: &ou_db_pg::CountExecRequest) -> Result<u64, DbError> {
+            self.inner.count(req).await
+        }
+
+        async fn count_by_group(
+            &self,
+            req: &ou_db_pg::CountByGroupExecRequest,
+        ) -> Result<ou_db_pg::CountByGroupResult, DbError> {
+            self.inner.count_by_group(req).await
+        }
+
+        async fn insert(
+            &self,
+            req: &ou_db_pg::InsertExecRequest,
+        ) -> Result<ou_db_pg::InsertExecResult, DbError> {
+            self.inner.insert(req).await
+        }
+
+        async fn update(&self, req: &ou_db_pg::UpdateExecRequest) -> Result<u64, DbError> {
+            self.inner.update(req).await
+        }
+
+        async fn delete(
+            &self,
+            req: &ou_db_pg::DeleteExecRequest,
+        ) -> Result<ou_db_pg::DeleteExecResult, DbError> {
+            self.inner.delete(req).await
+        }
+
+        async fn lock_list<'a>(
+            &'a self,
+            req: &ou_db_pg::LockListExecRequest,
+        ) -> Result<Box<dyn ou_db_pg::LockedList + 'a>, DbError> {
+            self.inner.lock_list(req).await
+        }
+
+        async fn read_m2m_pairs(
+            &self,
+            join_table: &str,
+            src_col: &str,
+            dst_col: &str,
+            src_ids: &[Uuid],
+        ) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+            self.inner
+                .read_m2m_pairs(join_table, src_col, dst_col, src_ids)
+                .await
+        }
+
+        async fn read_owners(
+            &self,
+            owner_user_table: &str,
+            owner_team_table: &str,
+            fk_col: &str,
+            record_ids: &[Uuid],
+        ) -> Result<std::collections::HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError> {
+            self.inner
+                .read_owners(owner_user_table, owner_team_table, fk_col, record_ids)
+                .await
+        }
+    }
+
+    #[tokio::test]
+    async fn load_global_telegram_and_whatsapp_config_select_only_their_needed_columns(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let executor = Arc::new(RecordingGlobalConfigExecutor::new(
+            ou_db_pg::InMemoryPgExecutor::new(),
+        ));
+        let config = ou_db_pg::PgServiceConfig {
+            encryption_secret: "test-encryption-secret".to_owned(),
+            ..Default::default()
+        };
+        let service = Arc::new(PgService::new(
+            Arc::clone(&executor) as Arc<dyn ou_db_pg::PgExecutor>,
+            config,
+        ));
+        let table = find_table("GlobalConfig").ok_or("GlobalConfig table missing")?;
+
+        let mut row = PgRow::new();
+        row.insert("_id".to_owned(), Value::String(Uuid::nil().to_string()));
+        row.insert(
+            "telegramBotToken".to_owned(),
+            Value::String("12345:bot-token".to_owned()),
+        );
+        row.insert(
+            "telegramBotUsername".to_owned(),
+            Value::String("oneuptime_bot".to_owned()),
+        );
+        row.insert(
+            "telegramWebhookSecretToken".to_owned(),
+            Value::String("tg-webhook-secret-token-0123456789".to_owned()),
+        );
+        row.insert("telegramPollForUpdates".to_owned(), Value::Bool(true));
+        row.insert(
+            "metaWhatsAppAccessToken".to_owned(),
+            Value::String("wa-access-token".to_owned()),
+        );
+        row.insert(
+            "metaWhatsAppPhoneNumberId".to_owned(),
+            Value::String("wa-phone-id".to_owned()),
+        );
+        row.insert(
+            "metaWhatsAppBusinessAccountId".to_owned(),
+            Value::String("wa-biz-id".to_owned()),
+        );
+        row.insert(
+            "metaWhatsAppAppSecret".to_owned(),
+            Value::String("wa-app-secret".to_owned()),
+        );
+        row.insert(
+            "metaWhatsAppWebhookVerifyToken".to_owned(),
+            Value::String("wa-verify-token".to_owned()),
+        );
+        row.insert(
+            "smtpPassword".to_owned(),
+            Value::String("unrelated-smtp-secret".to_owned()),
+        );
+        row.insert(
+            "twilioAuthToken".to_owned(),
+            Value::String("unrelated-twilio-secret".to_owned()),
+        );
+        service
+            .create(table, row, &InteractionProps::root(), vec![])
+            .await?;
+
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let store = PgNotificationDataStore::new(pool.clone(), Arc::clone(&service));
+
+        let tg = store.load_global_telegram_config().await?;
+        assert_eq!(tg.bot_token.as_deref(), Some("12345:bot-token"));
+        assert_eq!(tg.bot_username.as_deref(), Some("oneuptime_bot"));
+        assert_eq!(
+            tg.webhook_secret_token.as_deref(),
+            Some("tg-webhook-secret-token-0123456789")
+        );
+        assert!(tg.poll_for_updates);
+
+        let tg_selects = executor.take_selected_columns();
+        assert_eq!(tg_selects.len(), 1);
+        let expected_tg: std::collections::BTreeSet<String> = [
+            "_id",
+            "telegramBotToken",
+            "telegramBotUsername",
+            "telegramWebhookSecretToken",
+            "telegramPollForUpdates",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(tg_selects[0], expected_tg);
+
+        let wa = store.load_global_whatsapp_config().await?;
+        assert_eq!(wa.access_token.as_deref(), Some("wa-access-token"));
+        assert_eq!(wa.phone_number_id.as_deref(), Some("wa-phone-id"));
+        assert_eq!(wa.business_account_id.as_deref(), Some("wa-biz-id"));
+        assert_eq!(wa.app_secret.as_deref(), Some("wa-app-secret"));
+        assert_eq!(wa.webhook_verify_token.as_deref(), Some("wa-verify-token"));
+
+        let wa_selects = executor.take_selected_columns();
+        assert_eq!(wa_selects.len(), 1);
+        let expected_wa: std::collections::BTreeSet<String> = [
+            "_id",
+            "metaWhatsAppAccessToken",
+            "metaWhatsAppPhoneNumberId",
+            "metaWhatsAppBusinessAccountId",
+            "metaWhatsAppAppSecret",
+            "metaWhatsAppWebhookVerifyToken",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(wa_selects[0], expected_wa);
+
+        // Unrelated encrypted GlobalConfig columns (such as smtpPassword) must not even be
+        // touched or decrypted when loading Telegram settings on a service without an
+        // encryption key and with no Telegram secrets populated.
+        let unkeyed_inner = ou_db_pg::InMemoryPgExecutor::new();
+        let mut unkeyed_row = PgRow::new();
+        unkeyed_row.insert("_id".to_owned(), Value::String(Uuid::nil().to_string()));
+        unkeyed_row.insert("telegramPollForUpdates".to_owned(), Value::Bool(false));
+        unkeyed_row.insert(
+            "smtpPassword".to_owned(),
+            Value::String(ou_crypto::encrypt("smtp-secret", "other-key")),
+        );
+        unkeyed_inner.seed_row("GlobalConfig", unkeyed_row);
+        let unkeyed_service = Arc::new(PgService::new(
+            Arc::new(unkeyed_inner),
+            ou_db_pg::PgServiceConfig::without_key(),
+        ));
+        let unkeyed_store = PgNotificationDataStore::new(pool, unkeyed_service);
+        let unkeyed_tg = unkeyed_store.load_global_telegram_config().await?;
+        assert!(!unkeyed_tg.poll_for_updates);
+        assert!(unkeyed_tg.bot_token.is_none());
 
         Ok(())
     }

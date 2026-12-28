@@ -1098,14 +1098,15 @@ async fn telegram_polling_busy_conflict_webhook_removal_and_confirm_refusal() ->
         })
         .await?;
     let busy_client = TelegramClient::new("http://127.0.0.1:1");
-    let busy_res = run_telegram_polling(&sem, &busy_client, &store, Some(&rl), 15).await?;
+    let busy_res =
+        run_telegram_polling(&sem, &busy_client, &store, Some(&rl), 15, None, None).await?;
     assert_eq!(busy_res.outcome, TelegramPollOutcome::Busy);
     sem.release(&held).await?;
 
     // 2. Network fetch failure against closed port (twice exercises repeated-failure suppression)
-    let fail1 = run_telegram_polling(&sem, &busy_client, &store, Some(&rl), 15).await?;
+    let fail1 = run_telegram_polling(&sem, &busy_client, &store, Some(&rl), 15, None, None).await?;
     assert_eq!(fail1.outcome, TelegramPollOutcome::Failed);
-    let fail2 = run_telegram_polling(&sem, &busy_client, &store, Some(&rl), 15).await?;
+    let fail2 = run_telegram_polling(&sem, &busy_client, &store, Some(&rl), 15, None, None).await?;
     assert_eq!(fail2.outcome, TelegramPollOutcome::Failed);
 
     // 3. Mock Telegram server: 409 conflict, 500 refused, 409 webhook + deleteWebhook 500, confirm 500
@@ -1171,11 +1172,11 @@ async fn telegram_polling_busy_conflict_webhook_removal_and_confirm_refusal() ->
 
     for m in [0, 1, 2] {
         mode.store(m, Ordering::SeqCst);
-        let r = run_telegram_polling(&sem, &client, &store, Some(&rl), 15).await?;
+        let r = run_telegram_polling(&sem, &client, &store, Some(&rl), 15, None, None).await?;
         assert_eq!(r.outcome, TelegramPollOutcome::Failed);
     }
     mode.store(3, Ordering::SeqCst);
-    let ok_res = run_telegram_polling(&sem, &client, &store, Some(&rl), 15).await?;
+    let ok_res = run_telegram_polling(&sem, &client, &store, Some(&rl), 15, None, None).await?;
     assert_eq!(ok_res.outcome, TelegramPollOutcome::Polled);
     assert!(confirm_seen.load(Ordering::SeqCst));
 

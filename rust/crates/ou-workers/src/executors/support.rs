@@ -29,6 +29,7 @@ use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessag
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_notifications::email_service::MailService;
 use ou_notifications::server_mail::ServerMail;
+use ou_notifications::telegram_polling::TelegramPollingSettingsCache;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_schema_ir::PgTableDescriptor;
@@ -274,6 +275,10 @@ pub struct ExecutorDeps {
     /// `None`, [`Self::effective_blob_store`] resolves from `BLOB_STORE_BACKEND` /
     /// `BLOB_STORE_LOCAL_DIR` in [`Self::env`] if explicitly configured.
     pub blob_store: Option<BlobStore>,
+    /// Per-server cache of `GlobalConfig` Telegram polling settings keyed on
+    /// `notification-global-config-generation` so `Telegram:PollUpdates` (every
+    /// 10 seconds) does not query PostgreSQL on every tick (#21289).
+    pub telegram_polling_settings: Arc<TelegramPollingSettingsCache>,
     /// Says when the server stops: a run that takes long ends then, where the next one goes on.
     pub shutdown_begun: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -315,6 +320,7 @@ impl fmt::Debug for ExecutorDeps {
             .field("accepted_batches", &self.accepted_batches)
             .field("auto_import_rules", &self.auto_import_rules)
             .field("has_blob_store", &self.blob_store.is_some())
+            .field("telegram_polling_settings", &self.telegram_polling_settings)
             .finish_non_exhaustive()
     }
 }
@@ -349,6 +355,7 @@ impl ExecutorDeps {
             accepted_batches: None,
             auto_import_rules: None,
             blob_store: None,
+            telegram_polling_settings: Arc::new(TelegramPollingSettingsCache::new()),
             shutdown_begun: None,
         }
     }
