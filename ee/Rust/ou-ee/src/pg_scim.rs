@@ -7,7 +7,7 @@
 //! and `Project`.
 
 use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
-use crate::license::{EnterpriseFeature, LicenseProvider};
+use crate::license::{ClientPeer, EnterpriseFeature, LicenseProvider};
 use crate::pg_license::{seat_refusal, PgLicenseStore};
 use crate::scim::{
     bad_token_request, callers_project, generate_scim_client_secret, hash_scim_bearer_token,
@@ -19,8 +19,8 @@ use crate::scim::{
     token_client_credentials, token_response, ScimBearerVerifyOutcome, ScimConnectionConfig,
     ScimConnectionType, ScimFailure, ScimFilterTerm, ScimUserRecord, TokenRefusal,
     ACCESS_TOKEN_SECRET_ENDED, BEARER_REQUIRED, INVALID_CLIENT, NO_CONNECTION_TAKES_THEM,
-    SCIM_MAX_BODY_BYTES, SCIM_OAUTH_TOKEN_TTL_SECS, SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA,
-    SERVER_ERROR,
+    SCIM_OAUTH_TOKEN_MAX_BODY_BYTES, SCIM_OAUTH_TOKEN_TTL_SECS, SCIM_UNAVAILABLE_MESSAGE,
+    SCIM_USER_SCHEMA, SERVER_ERROR,
 };
 use crate::scim_log::{
     client_secret_refusal, ScimLogEntry, ScimSteps, BELOW_PLAN_STEP, REMOVES_NOBODY_STEP,
@@ -37,6 +37,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::oidc::is_valid_email;
 use ou_auth::sso_provider_writes::ProviderTeamGrantHooks;
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::grant_ceiling::SsoProviderKind;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
@@ -45,6 +46,12 @@ use ou_db_pg::{
 };
 use ou_domain_core::account_emails::{
     EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY,
+};
+use ou_security::client_ip::ClientIpResolver;
+use ou_security::rate_limit::{
+    build_rate_limit_response, count_client_request, sanitize_key_segment,
+    seconds_until_window_end, window_index_for, CacheRateLimitStore, ClientCounterSpec,
+    RateLimitStore,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Map, Value};
@@ -957,11 +964,86 @@ impl fmt::Debug for PgScimApiState {
     }
 }
 
+/// Default per-IP rate limit on unauthenticated `POST /scim/oauth/token` requests.
+pub const SCIM_OAUTH_TOKEN_RATE_LIMIT_PER_IP: u64 = 60;
+/// Rate-limit window in seconds for `POST /scim/oauth/token`.
+pub const SCIM_OAUTH_TOKEN_RATE_LIMIT_WINDOW_SECS: u64 = 60;
+
+#[derive(Clone)]
+struct ScimOAuthRateLimiter {
+    store: Arc<CacheRateLimitStore>,
+    client_ip: ClientIpResolver,
+    limit: u64,
+    window_seconds: u64,
+}
+
+impl ScimOAuthRateLimiter {
+    fn new(limit: u64, window_seconds: u64, client_ip: ClientIpResolver) -> Self {
+        Self {
+            store: Arc::new(CacheRateLimitStore::new(Arc::new(LocalCacheBackend::new(
+                4096,
+            )))),
+            client_ip,
+            limit: limit.max(1),
+            window_seconds: window_seconds.max(1),
+        }
+    }
+
+    async fn check(&self, headers: &HeaderMap, peer: Option<std::net::IpAddr>) -> Option<Response> {
+        let now_ms = self.store.now_ms();
+        let window_index = window_index_for(now_ms, self.window_seconds);
+        let client = self.client_ip.resolve(headers, peer).map_or_else(
+            || "unknown".to_string(),
+            |ip| sanitize_key_segment(&ip, false),
+        );
+        let counters = [ClientCounterSpec {
+            scope: "scim_oauth_token",
+            limit: self.limit,
+            ipv6_network_limit: Some(self.limit.saturating_mul(10)),
+            key_prefix: "scim:oauth-token:rl:i:".to_string(),
+            window_index,
+        }];
+        let ttl_seconds = self.window_seconds.saturating_mul(2);
+        if let Ok(Some(_)) =
+            count_client_request(self.store.as_ref(), &client, ttl_seconds, &[], &counters).await
+        {
+            let retry_after = seconds_until_window_end(now_ms, self.window_seconds);
+            return Some(build_rate_limit_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many SCIM token requests. Please retry later.",
+                Some(retry_after),
+            ));
+        }
+        None
+    }
+}
+
 /// Builds the PostgreSQL-backed SCIM `/identity` router (Project SCIM + StatusPage SCIM
 /// with full Schemas, ResourceTypes, Bulk, Users, Groups, and OAuth token parity).
 pub fn build_pg_scim_identity_router(state: Arc<PgScimApiState>) -> Router {
-    Router::new()
+    build_pg_scim_identity_router_with_oauth_limit(
+        state,
+        SCIM_OAUTH_TOKEN_RATE_LIMIT_PER_IP,
+        SCIM_OAUTH_TOKEN_RATE_LIMIT_WINDOW_SECS,
+        ClientIpResolver::default(),
+    )
+}
+
+/// Builds the SCIM `/identity` router with an explicit per-IP OAuth token rate limit and
+/// client IP resolver.
+pub fn build_pg_scim_identity_router_with_oauth_limit(
+    state: Arc<PgScimApiState>,
+    oauth_limit_per_ip: u64,
+    oauth_window_seconds: u64,
+    client_ip: ClientIpResolver,
+) -> Router {
+    let oauth_limiter =
+        ScimOAuthRateLimiter::new(oauth_limit_per_ip, oauth_window_seconds, client_ip);
+    let oauth_router = Router::new()
         .route("/scim/oauth/token", post(pg_scim_oauth_token))
+        .layer(Extension(oauth_limiter))
+        .layer(DefaultBodyLimit::max(SCIM_OAUTH_TOKEN_MAX_BODY_BYTES));
+    let scim_v2_router = Router::new()
         // Project SCIM
         .route(
             "/scim/v2/{scim_id}/ServiceProviderConfig",
@@ -985,9 +1067,8 @@ pub fn build_pg_scim_identity_router(state: Arc<PgScimApiState>) -> Router {
             "/status-page-scim/v2/{scim_id}/ResourceTypes",
             get(pg_status_page_resource_types),
         )
-        .merge(scim_routes::routes())
-        .layer(DefaultBodyLimit::max(SCIM_MAX_BODY_BYTES))
-        .with_state(state)
+        .merge(scim_routes::routes());
+    oauth_router.merge(scim_v2_router).with_state(state)
 }
 
 /// Builds the PostgreSQL-backed SCIM OAuth client-secret rotation `/api` router.
@@ -1152,14 +1233,27 @@ fn access_token_for(
 /// administrators look there for why.
 async fn pg_scim_oauth_token(
     State(state): State<Arc<PgScimApiState>>,
+    Extension(limiter): Extension<ScimOAuthRateLimiter>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Some(refusal) = limiter.check(&headers, peer).await {
+        return refusal;
+    }
     let now = Utc::now();
     if let Err(refusal) = pg_scim_license_gate(&state, now).await {
         return refusal;
     }
-    let params = parse_oauth_token_params(&body);
+    let params = match parse_oauth_token_params(&body) {
+        Ok(params) => params,
+        Err(description) => {
+            return token_response(Err((
+                bad_token_request("invalid_request", description),
+                false,
+            )));
+        }
+    };
     let client = token_client_credentials(&headers, &params);
     let id = client
         .as_ref()

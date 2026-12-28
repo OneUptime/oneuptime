@@ -431,6 +431,11 @@ impl StripeBillingProvider {
             .await;
         }
     }
+
+    /// Deletes a Stripe coupon (used when refunding a reseller license), ignoring 404.
+    pub async fn delete_coupon(&self, coupon_id: &str) -> Result<(), BillingError> {
+        self.api().delete_coupon(coupon_id).await
+    }
 }
 
 /// A request that never got an HTTP answer from Stripe (status `0`).

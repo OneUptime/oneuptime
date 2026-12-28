@@ -43,6 +43,8 @@ pub const QUERY_MAX_CELL_LENGTH: usize = 10000;
 pub const QUERY_REDIS_MAX_COMMANDS: usize = 50;
 const QUERY_PG_TIMEOUT_MS: u64 = 30000;
 const QUERY_CH_TIMEOUT_SECONDS: u64 = 30;
+const QUERY_CH_HARD_TIMEOUT: Duration = Duration::from_secs(QUERY_CH_TIMEOUT_SECONDS + 5);
+const QUERY_CH_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const QUERY_REDIS_TIMEOUT: Duration = Duration::from_millis(15000);
 const ERROR_MAX_LENGTH: usize = 4000;
 const CURSOR: &str = "oneuptime_console_cursor";
@@ -113,6 +115,7 @@ struct ConsolePatterns {
     blocked: Vec<(Regex, &'static str)>,
     control: Regex,
     server_functions: Regex,
+    clickhouse_settings: Regex,
     valkey_token: Regex,
 }
 
@@ -130,6 +133,8 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
         (r#"(?i)\bpg_ls_dir"?\s*\("#, "pg_ls_dir"),
         (r#"(?i)\bpg_stat_file"?\s*\("#, "pg_stat_file"),
         (r#"(?i)\bdblink\w*"?\s*\("#, "dblink"),
+        (r#"(?i)\bquery_to_xml\w*"?\s*\("#, "query_to_xml"),
+        (r#"(?i)\bcursor_to_xml\w*"?\s*\("#, "cursor_to_xml"),
     ];
     let mut compiled = Vec::with_capacity(blocked.len());
     for (pattern, label) in blocked {
@@ -142,9 +147,10 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
         )
         .ok()?,
         server_functions: Regex::new(
-            r#"(?i)\b(pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_promote|pg_switch_wal|pg_create_restore_point|pg_drop_replication_slot|pg_create_physical_replication_slot|pg_create_logical_replication_slot|pg_advisory_lock|pg_advisory_lock_shared|pg_try_advisory_lock|pg_try_advisory_lock_shared|pg_log_backend_memory_contexts)"?\s*\("#,
+            r#"(?i)\b(pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_promote|pg_switch_wal|pg_create_restore_point|pg_drop_replication_slot|pg_create_physical_replication_slot|pg_create_logical_replication_slot|pg_advisory_lock|pg_advisory_lock_shared|pg_try_advisory_lock|pg_try_advisory_lock_shared|pg_advisory_unlock\w*|pg_log_backend_memory_contexts|set_config|pg_stat_reset\w*|pg_notify)"?\s*\("#,
         )
         .ok()?,
+        clickhouse_settings: Regex::new(r"(?i)\bsettings\b").ok()?,
         valkey_token: Regex::new(r#""((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|(\S+)"#).ok()?,
     })
 });
@@ -154,10 +160,151 @@ fn patterns() -> Result<&'static ConsolePatterns, String> {
     PATTERNS.as_ref().ok_or(unavailable.to_string())
 }
 
+fn is_pg_dollar_tag_start(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || ch == '_' || !ch.is_ascii()
+}
+
+fn is_pg_dollar_tag_cont(ch: char) -> bool {
+    is_pg_dollar_tag_start(ch) || ch.is_ascii_digit()
+}
+
+fn parse_pg_dollar_tag(chars: &[char], start: usize) -> Option<(usize, bool)> {
+    let mut i = start + 1;
+    let mut has_non_ascii = false;
+    if let Some(&first) = chars.get(i) {
+        if first == '$' {
+            return Some((i + 1, false));
+        }
+        if !is_pg_dollar_tag_start(first) {
+            return None;
+        }
+        has_non_ascii |= !first.is_ascii();
+        i += 1;
+        while let Some(&ch) = chars.get(i) {
+            if ch == '$' {
+                return Some((i + 1, has_non_ascii));
+            }
+            if !is_pg_dollar_tag_cont(ch) {
+                return None;
+            }
+            has_non_ascii |= !ch.is_ascii();
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Rejects PostgreSQL syntax that can desynchronize or obfuscate static console guards:
+/// Unicode-escaped identifiers (`U&"..."`) and non-ASCII dollar-quote tags (`$é$...$é$`).
+fn reject_unsafe_pg_console_syntax(sql: &str) -> Result<(), String> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '-' && chars.get(i + 1) == Some(&'-') {
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if ch == '\'' {
+            let escaped = i > 0
+                && matches!(chars[i - 1], 'e' | 'E')
+                && (i < 2 || !(chars[i - 2].is_ascii_alphanumeric() || chars[i - 2] == '_'));
+            i += 1;
+            while i < chars.len() {
+                if escaped && chars[i] == '\\' {
+                    i = (i + 2).min(chars.len());
+                } else if chars[i] == '\'' && chars.get(i + 1) == Some(&'\'') {
+                    i += 2;
+                } else if chars[i] == '\'' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if ch == '"' {
+            let is_unicode_ident = i >= 2
+                && chars[i - 1] == '&'
+                && matches!(chars[i - 2], 'u' | 'U')
+                && (i < 3
+                    || !(chars[i - 3].is_ascii_alphanumeric()
+                        || chars[i - 3] == '_'
+                        || chars[i - 3] == '$'));
+            if is_unicode_ident {
+                return Err(
+                    "Unicode-escaped identifiers (U&\"...\") are not allowed in the query console."
+                        .to_string(),
+                );
+            }
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '"' && chars.get(i + 1) == Some(&'"') {
+                    i += 2;
+                } else if chars[i] == '"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if ch == '$' {
+            if let Some((after_open, has_non_ascii)) = parse_pg_dollar_tag(&chars, i) {
+                if has_non_ascii {
+                    return Err(
+                        "Non-ASCII dollar-quote tags are not allowed in the query console."
+                            .to_string(),
+                    );
+                }
+                let tag = &chars[i..after_open];
+                i = after_open;
+                let mut found = false;
+                while i + tag.len() <= chars.len() {
+                    if &chars[i..i + tag.len()] == tag {
+                        i += tag.len();
+                        found = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !found {
+                    break;
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 /// Node's `assertPostgresStatementAllowed`: refuses what acts on the database host,
 /// running against comment-stripped SQL so inline `/*...*/` comments cannot split
 /// blocked tokens from their parentheses or file-target literals.
 pub fn assert_postgres_statement_allowed(sql: &str) -> Result<(), String> {
+    reject_unsafe_pg_console_syntax(sql)?;
     let comment_stripped = strip_postgres_comments_keeping_literals(sql)?;
     for (pattern, label) in &patterns()?.blocked {
         if pattern.is_match(&comment_stripped) {
@@ -170,10 +317,12 @@ pub fn assert_postgres_statement_allowed(sql: &str) -> Result<(), String> {
 }
 
 /// What read-only mode refuses in a PostgreSQL statement: more than one
-/// statement, transaction or session control, and the functions that act on
+/// statement, transaction or session control, non-read-only leading keywords
+/// (such as `DO` blocks or writes), and the functions that act on
 /// the server outside the transaction (ending sessions, taking session locks,
-/// reloading its configuration, replication slots).
+/// reloading its configuration, changing session settings, replication slots).
 pub fn assert_postgres_read_only(sql: &str) -> Result<(), String> {
+    reject_unsafe_pg_console_syntax(sql)?;
     let stripped = strip_literals_and_comments(sql)?;
     let stripped = stripped.trim();
     let stripped = stripped.strip_suffix(';').unwrap_or(stripped).trim_end();
@@ -184,6 +333,16 @@ pub fn assert_postgres_read_only(sql: &str) -> Result<(), String> {
     if patterns.control.is_match(stripped) {
         return Err(
             "Transaction or session control statements are not allowed in read-only mode."
+                .to_string(),
+        );
+    }
+    let keyword = first_sql_keyword(sql);
+    if !matches!(
+        keyword.as_str(),
+        "SELECT" | "WITH" | "TABLE" | "VALUES" | "SHOW" | "EXPLAIN"
+    ) {
+        return Err(
+            "Read-only mode allows only SELECT, WITH, TABLE, VALUES, SHOW, and EXPLAIN statements. Turn off read-only mode to run other statements."
                 .to_string(),
         );
     }
@@ -402,6 +561,26 @@ pub fn clickhouse_statement_is_read(sql: &str) -> bool {
     )
 }
 
+/// Rejects write/DDL statements and inline `SETTINGS` overrides in ClickHouse read-only mode
+/// (under `readonly = 2`, inline `SETTINGS` could otherwise raise `max_execution_time` or
+/// `max_result_rows`).
+pub fn assert_clickhouse_read_only(sql: &str) -> Result<(), String> {
+    if !clickhouse_statement_is_read(sql) {
+        return Err(
+            "This looks like a write or DDL statement. Turn off read-only mode to run it."
+                .to_string(),
+        );
+    }
+    let stripped = strip_literals_and_comments(sql)?;
+    if patterns()?.clickhouse_settings.is_match(&stripped) {
+        return Err(
+            "Inline SETTINGS clauses are not allowed in read-only mode. Turn off read-only mode to override query settings."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 fn clickhouse_error_message(err: &ou_db_ch::ClickHouseError) -> String {
     match err {
         ou_db_ch::ClickHouseError::Http(text) | ou_db_ch::ClickHouseError::Timeout(text) => text
@@ -423,20 +602,58 @@ pub async fn run_clickhouse_query(
     read_only: bool,
     row_limit: usize,
 ) -> Result<Value, String> {
-    let started = Instant::now();
-    let is_read = clickhouse_statement_is_read(sql);
-    if read_only && !is_read {
-        return Err(
-            "This looks like a write or DDL statement. Turn off read-only mode to run it."
-                .to_string(),
-        );
+    run_clickhouse_query_with_limits(
+        client,
+        sql,
+        read_only,
+        row_limit,
+        QUERY_CH_HARD_TIMEOUT,
+        QUERY_CH_MAX_RESPONSE_BYTES,
+    )
+    .await
+}
+
+async fn clickhouse_query_timed(
+    client: &ClickHouseClient,
+    sql: &str,
+    settings: &[(&str, &str)],
+    hard_timeout: Duration,
+) -> Result<String, String> {
+    tokio::time::timeout(hard_timeout, client.query_with_settings(sql, settings))
+        .await
+        .map_err(|_| "ClickHouse query timed out.".to_string())?
+        .map_err(|err| clickhouse_error_message(&err))
+}
+
+fn check_clickhouse_response_size(body: &str, max_response_bytes: usize) -> Result<(), String> {
+    if body.len() > max_response_bytes {
+        return Err("ClickHouse query response exceeded the maximum allowed size.".to_string());
     }
+    Ok(())
+}
+
+async fn run_clickhouse_query_with_limits(
+    client: &ClickHouseClient,
+    sql: &str,
+    read_only: bool,
+    row_limit: usize,
+    hard_timeout: Duration,
+    max_response_bytes: usize,
+) -> Result<Value, String> {
+    let started = Instant::now();
+    if read_only {
+        assert_clickhouse_read_only(sql)?;
+    }
+    let is_read = clickhouse_statement_is_read(sql);
     let timeout = QUERY_CH_TIMEOUT_SECONDS.to_string();
     if !is_read {
-        client
-            .query_with_settings(sql, &[("max_execution_time", timeout.as_str())])
-            .await
-            .map_err(|err| clickhouse_error_message(&err))?;
+        clickhouse_query_timed(
+            client,
+            sql,
+            &[("max_execution_time", timeout.as_str())],
+            hard_timeout,
+        )
+        .await?;
         return Ok(json!({
             "engine": "clickhouse",
             "columns": [],
@@ -464,10 +681,14 @@ pub async fn run_clickhouse_query(
     if read_only {
         settings.push(("readonly", "2"));
     }
-    let body = client
-        .query_with_settings(&format!("{statement} \nFORMAT JSON"), &settings)
-        .await
-        .map_err(|err| clickhouse_error_message(&err))?;
+    let body = clickhouse_query_timed(
+        client,
+        &format!("{statement} \nFORMAT JSON"),
+        &settings,
+        hard_timeout,
+    )
+    .await?;
+    check_clickhouse_response_size(&body, max_response_bytes)?;
     let answer: Value = serde_json::from_str(&body).map_err(|err| err.to_string())?;
     let meta: Vec<(String, String)> = answer["meta"]
         .as_array()
@@ -896,7 +1117,10 @@ pub async fn run_console_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::routing::post;
+    use axum::Router;
     use fred::types::{Key, Map as ReplyMap, Value as Reply};
+    use ou_db_ch::ClickHouseConfig;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1047,6 +1271,76 @@ mod tests {
         );
         assert!(assert_postgres_read_only("SELECT 'pg_terminate_backend(1)'").is_ok());
         assert!(assert_postgres_read_only("/*! x */ SELECT 1").is_err());
+
+        // Host-access XML helpers, Unicode-escaped identifiers, and non-ASCII dollar-quote tags.
+        for blocked in [
+            "SELECT query_to_xml('SELECT 1', true, true, '')",
+            "SELECT cursor_to_xml('c', 1, true, true, '')",
+        ] {
+            assert!(
+                assert_postgres_statement_allowed(blocked).is_err(),
+                "expected blocked: {blocked}"
+            );
+        }
+        for blocked in [
+            r#"SELECT U&"pg_read_\0066ile"('/etc/passwd')"#,
+            r#"SELECT u&"pg_read_\0066ile"('/etc/passwd')"#,
+            "SELECT $é$'$é$; SELECT pg_read_file('/etc/passwd') -- '",
+            "SELECT $tagé$'$tagé$; SELECT pg_read_file('/etc/passwd') -- '",
+            "SELECT $q$never",
+        ] {
+            assert!(
+                assert_postgres_statement_allowed(blocked).is_err(),
+                "expected blocked: {blocked}"
+            );
+            assert!(
+                assert_postgres_read_only(blocked).is_err(),
+                "expected read-only blocked: {blocked}"
+            );
+        }
+
+        // Valid SQL literals/comments/identifiers containing U&" or non-ASCII tags, plus $1/$bad+/$unclosed/$.
+        for ok_sql in [
+            "SELECT 'U&\"x\"', '$é$', E'\\'' /* /* nested */ */ -- line\n, \"a\"\"b\", $$U&\"x\"$$, $tag1$ok$tag1$, $1, $bad+, $",
+            "SELECT foo_U&\"col\" FROM t",
+            "SELECT $tag$ok$tag$",
+            "SELECT $unclosed",
+        ] {
+            assert!(
+                reject_unsafe_pg_console_syntax(ok_sql).is_ok(),
+                "expected syntax check ok: {ok_sql}"
+            );
+        }
+
+        // Read-only leading-keyword allowlist and newly blocked server-acting functions.
+        for ro_blocked in [
+            "DO $$ BEGIN PERFORM 1; END $$",
+            "INSERT INTO t VALUES (1)",
+            "UPDATE t SET x = 1",
+            "SELECT set_config('statement_timeout', '0', true)",
+            "SELECT pg_stat_reset()",
+            "SELECT pg_notify('chan', 'payload')",
+            "SELECT pg_advisory_unlock(1)",
+            "SELECT pg_advisory_unlock_all()",
+        ] {
+            assert!(
+                assert_postgres_read_only(ro_blocked).is_err(),
+                "expected read-only rejected: {ro_blocked}"
+            );
+        }
+        for ro_allowed in [
+            "SELECT 1",
+            "WITH x AS (SELECT 1) SELECT * FROM x",
+            "TABLE t",
+            "VALUES (1)",
+            "SHOW server_version",
+            "EXPLAIN SELECT 1",
+        ] {
+            assert!(
+                assert_postgres_read_only(ro_allowed).is_ok(),
+                "expected read-only allowed: {ro_allowed}"
+            );
+        }
         assert_eq!(
             pg_error_message(&sqlx::Error::RowNotFound),
             sqlx::Error::RowNotFound.to_string()
@@ -1115,6 +1409,109 @@ mod tests {
             clickhouse_error_message(&other),
             "ClickHouse protocol error: bad json"
         );
+        assert!(assert_clickhouse_read_only("SELECT 1").is_ok());
+        assert!(assert_clickhouse_read_only("SELECT 'settings', \"settings\"").is_ok());
+        assert!(assert_clickhouse_read_only("INSERT INTO t VALUES (1)").is_err());
+        assert!(
+            assert_clickhouse_read_only("SELECT 1 SETTINGS max_execution_time = 0")
+                .is_err_and(|e| e.contains("Inline SETTINGS"))
+        );
+        assert!(
+            assert_clickhouse_read_only("SELECT 1 /* c */ settings max_result_rows = 0")
+                .is_err_and(|e| e.contains("Inline SETTINGS"))
+        );
+    }
+
+    #[tokio::test]
+    async fn clickhouse_query_enforces_hard_timeout_and_response_size_cap() -> TestResult {
+        let (slow_stop_tx, slow_stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let slow_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let slow_addr = slow_listener.local_addr()?;
+        let slow_app = Router::new().fallback(post(|| async {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            r#"{"meta":[],"data":[]}"#
+        }));
+        let slow_srv = tokio::spawn(async move {
+            let _ = axum::serve(slow_listener, slow_app)
+                .with_graceful_shutdown(async {
+                    let _ = slow_stop_rx.await;
+                })
+                .await;
+        });
+        let slow_client =
+            ClickHouseClient::new(ClickHouseConfig::new(format!("http://{slow_addr}")))?;
+        let timed_out = run_clickhouse_query_with_limits(
+            &slow_client,
+            "SELECT 1",
+            true,
+            10,
+            Duration::from_millis(20),
+            1024,
+        )
+        .await;
+        assert_eq!(timed_out, Err("ClickHouse query timed out.".to_string()));
+        let completed = run_clickhouse_query_with_limits(
+            &slow_client,
+            "SELECT 1",
+            true,
+            10,
+            Duration::from_secs(5),
+            1024,
+        )
+        .await?;
+        assert_eq!(completed["rows"], json!([]));
+        let _ = slow_stop_tx.send(());
+        let _ = slow_srv.await;
+
+        let (big_stop_tx, big_stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let big_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let big_addr = big_listener.local_addr()?;
+        let big_body = format!(
+            r#"{{"meta":[{{"name":"x","type":"String"}}],"data":[{{"x":"{}"}}]}}"#,
+            "a".repeat(2048)
+        );
+        let big_app = Router::new().fallback(post(move || {
+            let body = big_body.clone();
+            async move { body }
+        }));
+        let big_srv = tokio::spawn(async move {
+            let _ = axum::serve(big_listener, big_app)
+                .with_graceful_shutdown(async {
+                    let _ = big_stop_rx.await;
+                })
+                .await;
+        });
+        let big_client =
+            ClickHouseClient::new(ClickHouseConfig::new(format!("http://{big_addr}")))?;
+        let too_big = run_clickhouse_query_with_limits(
+            &big_client,
+            "SELECT 'a'",
+            true,
+            10,
+            Duration::from_secs(5),
+            256,
+        )
+        .await;
+        let _ = big_stop_tx.send(());
+        let _ = big_srv.await;
+        assert_eq!(
+            too_big,
+            Err("ClickHouse query response exceeded the maximum allowed size.".to_string())
+        );
+        let unreachable_client =
+            ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        assert!(run_clickhouse_query_with_limits(
+            &unreachable_client,
+            "SELECT 1",
+            true,
+            10,
+            Duration::from_secs(5),
+            256,
+        )
+        .await
+        .is_err());
+
+        Ok(())
     }
 
     #[test]

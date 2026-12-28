@@ -10,8 +10,7 @@ use crate::license::{
     sign_license_token, verify_license_token, ClientPeer, EffectiveLicenseUsageInput,
     LicenseEnvironment, LicenseError, LicenseInputs, LicenseProvider, LicenseServerRateLimitBucket,
     LicenseServerRateLimiter, LicenseStatus, LicenseUserCountSource, GRACE_PERIOD_DAYS,
-    INSTANCE_USAGE_FRESHNESS_DAYS, MAX_SELF_SERVED_OFFLINE_INSTALLATIONS,
-    OFFLINE_TOKEN_EXPIRED_ERROR, OFFLINE_TOKEN_UNAVAILABLE_ERROR,
+    INSTANCE_USAGE_FRESHNESS_DAYS, OFFLINE_TOKEN_EXPIRED_ERROR, OFFLINE_TOKEN_UNAVAILABLE_ERROR,
 };
 use crate::license_hooks::mask_license_key;
 use crate::server::or_logged;
@@ -1198,63 +1197,46 @@ async fn pg_license_page_offline_token(
         ));
     };
     let hash = sha256_hex(body.token.trim());
-    let Some(opened) = state
+    let reserved = state
         .store
-        .open_access_link_by_hash(&hash, now)
-        .await
-        .map_err(pg_error_response)?
-    else {
-        return Ok(no_store_json(
-            StatusCode::NOT_FOUND,
-            serde_json::json!({"error": "Not found"}),
-        ));
-    };
-    let rec = &opened.license;
-    let installations = state
-        .store
-        .list_offline_token_installations(rec.id)
+        .reserve_offline_token_by_link_hash(&hash, &inst_id, state.signing_key.is_some(), now)
         .await
         .map_err(pg_error_response)?;
-    if !installations.contains(&inst_id)
-        && installations.len() >= MAX_SELF_SERVED_OFFLINE_INSTALLATIONS
-    {
-        return Ok(no_store_json(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({
-                "error": format!(
-                    "This license has offline license tokens for {} installations already. To add another installation, write to sales@oneuptime.com.",
-                    installations.len()
-                )
-            }),
-        ));
-    }
-    let Some(kp) = state.signing_key.as_deref() else {
-        return Ok(no_store_json(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({ "error": OFFLINE_TOKEN_UNAVAILABLE_ERROR }),
-        ));
+    let (rec, kp) = match (reserved, state.signing_key.as_deref()) {
+        (ReserveOfflineTokenOutcome::Reserved(rec), Some(kp)) => (rec, kp),
+        (ReserveOfflineTokenOutcome::NotFound, _) => {
+            return Ok(no_store_json(
+                StatusCode::NOT_FOUND,
+                serde_json::json!({"error": "Not found"}),
+            ));
+        }
+        (ReserveOfflineTokenOutcome::LimitReached(count), _) => {
+            return Ok(no_store_json(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({
+                    "error": format!(
+                        "This license has offline license tokens for {count} installations already. To add another installation, write to sales@oneuptime.com."
+                    )
+                }),
+            ));
+        }
+        (ReserveOfflineTokenOutcome::Expired, _) => {
+            return Ok(no_store_json(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR }),
+            ));
+        }
+        (ReserveOfflineTokenOutcome::Unavailable, _) | (_, None) => {
+            return Ok(no_store_json(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "error": OFFLINE_TOKEN_UNAVAILABLE_ERROR }),
+            ));
+        }
     };
-    if !is_license_live(rec.expires_at, now) {
-        return Ok(no_store_json(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR }),
-        ));
-    }
     let (_kid, tok) = sign_license_token(
         kp,
-        pg_license_claims(rec, Some(inst_id.clone()), body.environment, now),
+        pg_license_claims(&rec, Some(inst_id.clone()), body.environment, now),
     );
-    state
-        .store
-        .record_activity(
-            rec.id,
-            ACTIVITY_OFFLINE_TOKEN_ISSUED,
-            Some(&inst_id),
-            Some(rec.expires_at),
-            Some(&opened.viewer_email),
-        )
-        .await
-        .map_err(pg_error_response)?;
     let mut resp = serde_json::json!({
         "token": tok,
         "instanceId": inst_id,

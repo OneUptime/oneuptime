@@ -1283,7 +1283,7 @@ async fn the_log_says_what_an_account_may_not_have_taken() -> TestResult {
             ]);
             let out = scene.steps_of(ada, out).await?;
             assert!(out[0].starts_with("The project's plan does not include SCIM"));
-            assert_eq!(out[1..], ["There was no team to take the user out of."]);
+            assert_eq!(out[1..], [r#"Took the user out of the team "Unassigned"."#]);
         }
     }
     Ok(())
@@ -1382,7 +1382,14 @@ async fn the_log_says_what_a_pushed_group_did() -> TestResult {
     let decided = "Push Groups is on for this connection: the identity provider's groups decide which teams the user is in.";
     let left = scene.steps_of(ada, switched(false)).await?;
     let is_switched = "New in what the identity provider sent of the user: active.";
-    assert_eq!(left, [is_switched, decided]);
+    assert_eq!(
+        left,
+        [
+            is_switched,
+            decided,
+            "There was no team to take the user out of."
+        ]
+    );
     let path = format!("Users/{ada}");
     scene.ask(Method::DELETE, &path, None).await?;
     let (_, _, details) = scene.logged("ProjectSCIMLog").await?;

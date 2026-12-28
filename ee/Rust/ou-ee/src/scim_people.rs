@@ -707,7 +707,7 @@ impl PgScimStore {
             let gives_access = asked_active == Some(true)
                 && manages_teams
                 && self.lacks_one_of(conn, person.id).await?;
-            let takes_access = deactivates && conn.auto_deprovision_users && manages_teams;
+            let takes_access = deactivates && conn.auto_deprovision_users;
             let renames = addresses(&next) != addresses(&current)
                 || extract_scim_account_name(&Value::Object(next.clone()))
                     != extract_scim_account_name(&before);
@@ -723,11 +723,15 @@ impl PgScimStore {
 
         if deactivates && !conn.auto_deprovision_users {
             conn.note(REMOVES_NOBODY_STEP);
-        } else if deactivates && !manages_teams {
-            conn.note(GROUPS_DECIDE_STEP);
         } else if deactivates {
-            self.take_out_of_teams(conn, person.id, &conn.default_team_ids)
-                .await?;
+            let mut teams = if manages_teams {
+                conn.default_team_ids.clone()
+            } else {
+                conn.note(GROUPS_DECIDE_STEP);
+                Vec::new()
+            };
+            teams.extend(self.unassigned_team(conn.project_id).await?);
+            self.take_out_of_teams(conn, person.id, &teams).await?;
         }
         let sent = Value::Object(next.clone());
         let name = extract_scim_account_name(&sent);

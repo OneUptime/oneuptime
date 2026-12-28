@@ -2093,7 +2093,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
                SELECT uuid_generate_v4(), 1, 'PROMO_LATE', "resellerId", false FROM "PromoCode"
                WHERE "promoCodeId" = 'PROMO_OK';
            ALTER TABLE "PromoCode"
-               ADD CONSTRAINT "refused" CHECK (NOT "isPromoCodeUsed") NOT VALID;
+               ADD CONSTRAINT "refused" CHECK ("projectId" IS NULL) NOT VALID;
            ALTER TABLE "Project"
                ADD CONSTRAINT "refused" CHECK ("resellerId" IS NULL) NOT VALID"#,
     )

@@ -1157,6 +1157,68 @@ impl PgBillingStore {
         Ok(res.rows_affected() > 0)
     }
 
+    /// Atomically claims an unused `"PromoCode"` before project creation so concurrent requests
+    /// cannot redeem the same code twice.
+    pub async fn claim_promo_code(
+        &self,
+        promo_code_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query(
+            r#"UPDATE "PromoCode"
+               SET "isPromoCodeUsed" = true,
+                   "promoCodeUsedAt" = $2,
+                   "updatedAt" = NOW()
+               WHERE "promoCodeId" = $1
+                 AND "isPromoCodeUsed" = false
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(promo_code_id)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Associates a previously claimed `"PromoCode"` row with the newly created `project_id`.
+    pub async fn attach_claimed_promo_code_to_project(
+        &self,
+        promo_code_id: &str,
+        project_id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query(
+            r#"UPDATE "PromoCode"
+               SET "projectId" = $2,
+                   "updatedAt" = NOW()
+               WHERE "promoCodeId" = $1
+                 AND "isPromoCodeUsed" = true
+                 AND "projectId" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(promo_code_id)
+        .bind(project_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Releases an unclaimed-project `"PromoCode"` reservation when project creation fails.
+    pub async fn release_promo_code_claim(&self, promo_code_id: &str) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query(
+            r#"UPDATE "PromoCode"
+               SET "isPromoCodeUsed" = false,
+                   "promoCodeUsedAt" = NULL,
+                   "updatedAt" = NOW()
+               WHERE "promoCodeId" = $1
+                 AND "projectId" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(promo_code_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     /// Updates a project's Stripe subscription status (primary or metered).
     pub async fn update_subscription_status_by_id(
         &self,

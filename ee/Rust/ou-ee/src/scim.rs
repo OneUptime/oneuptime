@@ -43,6 +43,9 @@ pub const SCIM_REQUIRED_PLAN: &str = "Scale";
 /// Maximum SCIM request body size (50 MiB, matching Node's `/scim/*` parser limit).
 pub const SCIM_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
 
+/// Maximum unauthenticated `/scim/oauth/token` request body size (16 KiB).
+pub const SCIM_OAUTH_TOKEN_MAX_BODY_BYTES: usize = 16 * 1024;
+
 /// Maximum number of JSON values allowed in a SCIM request body (1,000,000, matching Node).
 pub const SCIM_MAX_JSON_VALUES: usize = 1_000_000;
 
@@ -1524,21 +1527,37 @@ mod wave3f_scim_unit_tests {
         let merged_no_ops = merge_scim_user_attributes(&seed, &serde_json::json!({}), false);
         assert_eq!(merged_no_ops["displayName"], serde_json::json!("Old"));
 
-        // parse_oauth_token_params: JSON, form-urlencoded, and malformed JSON fallback
+        // parse_oauth_token_params: JSON, form-urlencoded, malformed JSON fallback, and param cap
         let parsed_json =
-            parse_oauth_token_params(r#"{"grant_type":"client_credentials","n":123}"#);
+            parse_oauth_token_params(r#"{"grant_type":"client_credentials","n":123}"#)
+                .unwrap_or_default();
         assert_eq!(
             parsed_json.get("grant_type").map(String::as_str),
             Some("client_credentials")
         );
         assert!(!parsed_json.contains_key("n"));
-        let parsed_form = parse_oauth_token_params("grant_type=client_credentials&client_id=abc");
+        let parsed_form = parse_oauth_token_params("grant_type=client_credentials&client_id=abc")
+            .unwrap_or_default();
         assert_eq!(
             parsed_form.get("client_id").map(String::as_str),
             Some("abc")
         );
-        let parsed_bad = parse_oauth_token_params("{not-json");
+        let parsed_bad = parse_oauth_token_params("{not-json").unwrap_or_default();
         assert!(parsed_bad.contains_key("{not-json"));
+
+        let too_many_form = (0..=SCIM_OAUTH_TOKEN_MAX_PARAMS)
+            .map(|i| format!("k{i}=v{i}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        assert!(parse_oauth_token_params(&too_many_form).is_err());
+        let too_many_json: serde_json::Map<String, serde_json::Value> = (0
+            ..=SCIM_OAUTH_TOKEN_MAX_PARAMS)
+            .map(|i| (format!("k{i}"), serde_json::json!("v")))
+            .collect();
+        assert!(
+            parse_oauth_token_params(&serde_json::Value::Object(too_many_json).to_string())
+                .is_err()
+        );
     }
 
     #[test]

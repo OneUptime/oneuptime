@@ -278,5 +278,98 @@ async fn reseller_promo_code_sets_reseller_atomically_and_respects_telemetry_fla
     .await?;
     assert_eq!(orphan_count, 0);
 
+    // Failed project creation must release the promo code claim so a retry can use it.
+    let (still_used, used_at): (bool, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        r#"SELECT "isPromoCodeUsed", "promoCodeUsedAt" FROM "PromoCode" WHERE "promoCodeId" = 'PROMO_ATOMIC'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(!still_used, "failed create must release promo code claim");
+    assert!(used_at.is_none());
+
+    sqlx::raw_sql(r#"ALTER TABLE "Project" DROP CONSTRAINT "block_reseller""#)
+        .execute(&pool)
+        .await?;
+    let mut row_retry = PgRow::new();
+    row_retry.insert("name".into(), json!("Reseller Retry Org"));
+    row_retry.insert("slug".into(), json!("reseller-retry-org"));
+    row_retry.insert("paymentProviderPlanId".into(), json!("plan_growth_m"));
+    row_retry.insert("paymentProviderPromoCode".into(), json!("PROMO_ATOMIC"));
+    let created_retry = svc
+        .create(proj_table, row_retry, &user_props, Vec::new())
+        .await?
+        .record;
+    let retry_pid = Uuid::parse_str(created_retry["_id"].as_str().ok_or("no retry pid")?)?;
+    let (used_after, linked_pid): (bool, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "isPromoCodeUsed", "projectId" FROM "PromoCode" WHERE "promoCodeId" = 'PROMO_ATOMIC'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(used_after);
+    assert_eq!(linked_pid, Some(retry_pid));
+
+    // 4. Non-DB (Stripe-only) promo code passes through cleanly without failing or stamping DB.
+    let mut row_external = PgRow::new();
+    row_external.insert("name".into(), json!("External Promo Org"));
+    row_external.insert("slug".into(), json!("external-promo-org"));
+    row_external.insert("paymentProviderPlanId".into(), json!("plan_growth_m"));
+    row_external.insert(
+        "paymentProviderPromoCode".into(),
+        json!("STRIPE_ONLY_COUPON"),
+    );
+    let created_ext = svc
+        .create(proj_table, row_external, &user_props, Vec::new())
+        .await?
+        .record;
+    assert!(created_ext.get("_id").is_some());
+
+    // 5. Concurrent redemption of the same promo code allows exactly one project to succeed.
+    sqlx::query(
+        r#"INSERT INTO "PromoCode"
+               (_id, version, "promoCodeId", "resellerId", "resellerPlanId", "userEmail", "planType", "resellerLicenseId", "isPromoCodeUsed")
+           VALUES
+               ($1, 1, 'PROMO_RACE', $2, $3, 'buyer@reseller.test', 'Growth', 'LIC-RACE', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(reseller_no_tel)
+    .bind(plan_no_tel)
+    .execute(&pool)
+    .await?;
+
+    let mut race_a = PgRow::new();
+    race_a.insert("name".into(), json!("Race Org A"));
+    race_a.insert("slug".into(), json!("race-org-a"));
+    race_a.insert("paymentProviderPlanId".into(), json!("plan_growth_m"));
+    race_a.insert("paymentProviderPromoCode".into(), json!("PROMO_RACE"));
+    let mut race_b = PgRow::new();
+    race_b.insert("name".into(), json!("Race Org B"));
+    race_b.insert("slug".into(), json!("race-org-b"));
+    race_b.insert("paymentProviderPlanId".into(), json!("plan_growth_m"));
+    race_b.insert("paymentProviderPromoCode".into(), json!("PROMO_RACE"));
+
+    let (res_a, res_b) = tokio::join!(
+        svc.create(proj_table, race_a, &user_props, Vec::new()),
+        svc.create(proj_table, race_b, &user_props, Vec::new()),
+    );
+    let (ok_rec, err_res) = match (res_a, res_b) {
+        (Ok(ok), Err(err)) | (Err(err), Ok(ok)) => (ok.record, err),
+        (Ok(_), Ok(_)) => return Err("both concurrent promo code redemptions succeeded".into()),
+        (Err(e1), Err(e2)) => {
+            return Err(format!("both concurrent redemptions failed: {e1:?} / {e2:?}").into())
+        }
+    };
+    assert!(
+        err_res.to_string().contains("already been used"),
+        "expected already-used error, got: {err_res}"
+    );
+    let winner_pid = Uuid::parse_str(ok_rec["_id"].as_str().ok_or("no winner pid")?)?;
+    let (race_used, race_pid): (bool, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "isPromoCodeUsed", "projectId" FROM "PromoCode" WHERE "promoCodeId" = 'PROMO_RACE'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(race_used);
+    assert_eq!(race_pid, Some(winner_pid));
+
     Ok(())
 }

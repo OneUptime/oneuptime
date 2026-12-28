@@ -6,7 +6,7 @@ use super::pay_by_card::{customer_after_a_purchase, pg_pay_by_card};
 use super::*;
 use crate::billing::{
     verify_stripe_webhook_signature, BillingError, BillingProvider, BillingSettings,
-    ResellerCouponRequest, StripeWebhookEvent, SubscriptionPlans,
+    ResellerCouponRequest, StripeBillingProvider, StripeWebhookEvent, SubscriptionPlans,
     PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS,
 };
 use crate::caller::{thrown, thrown_error, unexplained, with_callers, Caller, EeAuth, Session};
@@ -29,6 +29,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::CacheBackend;
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
+    READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use ou_runtime::app_metrics::access::{count_billing_webhook, BillingWebhookOutcome};
 use ou_runtime::requests::failed_because;
@@ -73,6 +74,8 @@ pub struct PgBillingApiState {
     pub token_signing_key: TokenSigningKey,
     /// Server [`PgService`] used to delete refunded reseller projects through model hooks.
     pub pg_service: Arc<PgService>,
+    /// Direct Stripe client used to delete revoked reseller coupons on refund.
+    pub stripe_client: Option<Arc<StripeBillingProvider>>,
 }
 
 impl PgBillingApiState {
@@ -102,12 +105,19 @@ impl PgBillingApiState {
             dashboard_url: String::new(),
             token_signing_key: TokenSigningKey::from_encryption_secret(None),
             pg_service,
+            stripe_client: None,
         }
     }
 
     /// Attaches the server [`PgService`] (with registered model hooks) for project lifecycle mutations.
     pub fn with_pg_service(mut self, pg_service: Arc<PgService>) -> Self {
         self.pg_service = pg_service;
+        self
+    }
+
+    /// Attaches a direct [`StripeBillingProvider`] for revoking reseller coupons on refund.
+    pub fn with_stripe_client(mut self, stripe_client: Option<Arc<StripeBillingProvider>>) -> Self {
+        self.stripe_client = stripe_client;
         self
     }
 
@@ -323,6 +333,12 @@ pub(super) async fn checked_billing_request(
     }
     if !session.holds_any_of(permissions) && !session.is_master_admin() {
         return Err(thrown(StatusCode::BAD_REQUEST, perm_refusal));
+    }
+    if session.props().is_read_only_credential {
+        return Err(thrown(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            READ_ONLY_CREDENTIAL_MESSAGE,
+        ));
     }
     Ok((session, body))
 }
@@ -1174,6 +1190,29 @@ async fn execute_reseller_plan_action(
                     "Billing is not enabled for this server",
                 ));
             };
+            let already_active: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS (
+                       SELECT 1 FROM "PromoCode"
+                       WHERE "resellerLicenseId" = $1
+                         AND "resellerId" = $2
+                         AND "deletedAt" IS NULL
+                   ) OR EXISTS (
+                       SELECT 1 FROM "Project"
+                       WHERE "resellerLicenseId" = $1
+                         AND "resellerId" = $2
+                         AND "deletedAt" IS NULL
+                   )"#,
+            )
+            .bind(license_key)
+            .bind(reseller_obj_id)
+            .fetch_one(&state.store.pool)
+            .await?;
+            if already_active {
+                return Ok(thrown(
+                    StatusCode::BAD_REQUEST,
+                    "This license key has already been activated.",
+                ));
+            }
             let rp_id_str = rp_id.to_string();
             let coupon_metadata = [
                 ("licenseKey", license_key),
@@ -1258,27 +1297,52 @@ async fn execute_reseller_plan_action(
             }
         }
         "refund" => {
-            let project_id: Option<Uuid> = sqlx::query_scalar(
+            let revoked_coupons: Vec<String> = sqlx::query_scalar(
+                r#"UPDATE "PromoCode"
+                   SET "isPromoCodeUsed" = true,
+                       "deletedAt" = NOW(),
+                       "updatedAt" = NOW()
+                   WHERE "resellerLicenseId" = $1
+                     AND "resellerId" = $2
+                     AND "deletedAt" IS NULL
+                   RETURNING "promoCodeId""#,
+            )
+            .bind(license_key)
+            .bind(reseller_obj_id)
+            .fetch_all(&state.store.pool)
+            .await?;
+            if let Some(stripe) = state.stripe_client.as_ref() {
+                for coupon_id in &revoked_coupons {
+                    or_logged(
+                        stripe.delete_coupon(coupon_id).await,
+                        format_args!(
+                            "Could not delete Stripe coupon {coupon_id} for refunded reseller license"
+                        ),
+                    );
+                }
+            }
+            let project_ids: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT _id
                    FROM "Project"
                    WHERE "resellerLicenseId" = $1
                      AND "resellerId" = $2
-                     AND "deletedAt" IS NULL
-                   LIMIT 1"#,
+                     AND "deletedAt" IS NULL"#,
             )
             .bind(license_key)
             .bind(reseller_obj_id)
-            .fetch_optional(&state.store.pool)
+            .fetch_all(&state.store.pool)
             .await?;
-            if let (Some(project_id), Some(table)) = (project_id, find_table("Project")) {
-                let query = Map::from_iter([
-                    ("_id".to_string(), json!(project_id)),
-                    ("resellerLicenseId".to_string(), json!(license_key)),
-                    ("resellerId".to_string(), json!(reseller_obj_id)),
-                ]);
-                let delete = DeleteBy::new(query, InteractionProps::root());
-                if let Err(err) = state.pg_service.delete_by(table, delete).await {
-                    return Ok(thrown_error(headers, &err));
+            if let (false, Some(table)) = (project_ids.is_empty(), find_table("Project")) {
+                for project_id in project_ids {
+                    let query = Map::from_iter([
+                        ("_id".to_string(), json!(project_id)),
+                        ("resellerLicenseId".to_string(), json!(license_key)),
+                        ("resellerId".to_string(), json!(reseller_obj_id)),
+                    ]);
+                    let delete = DeleteBy::new(query, InteractionProps::root());
+                    if let Err(err) = state.pg_service.delete_by(table, delete).await {
+                        return Ok(thrown_error(headers, &err));
+                    }
                 }
             }
             Ok((

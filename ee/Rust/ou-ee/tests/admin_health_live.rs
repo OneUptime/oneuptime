@@ -926,7 +926,30 @@ async fn the_postgres_console_answers_rows_as_values() -> TestResult {
     assert_eq!(written["readOnly"], false);
 
     let refused = run_postgres_query(&pool, "INSERT INTO console_probe VALUES (3)", true, 10).await;
-    assert!(refused.is_err_and(|e| e.contains("read-only transaction")));
+    assert!(refused.is_err_and(|e| e.contains("Read-only mode allows only")));
+    let refused_cte = run_postgres_query(
+        &pool,
+        "WITH w AS (INSERT INTO console_probe VALUES (3) RETURNING id) SELECT * FROM w",
+        true,
+        10,
+    )
+    .await;
+    assert!(refused_cte
+        .is_err_and(|e| e.contains("read-only transaction") || e.contains("data-modifying")));
+    for bypass in [
+        "DO $$ BEGIN INSERT INTO console_probe VALUES (4); END $$",
+        "SELECT set_config('statement_timeout', '0', true)",
+        "SELECT pg_stat_reset()",
+        "SELECT pg_notify('ch', 'msg')",
+        "SELECT pg_advisory_unlock(1)",
+        r#"SELECT U&"pg_read_\0066ile"('/etc/passwd')"#,
+        "SELECT $é$'$é$; SELECT pg_read_file('/etc/passwd') -- '",
+    ] {
+        assert!(
+            run_postgres_query(&pool, bypass, true, 10).await.is_err(),
+            "expected live PG read-only rejection: {bypass}"
+        );
+    }
     let missing = run_postgres_query(&pool, "SELECT * FROM missing_table_xyz", true, 10).await;
     assert!(missing.is_err_and(|e| e.contains("missing_table_xyz")));
     let bad_write = run_postgres_query(&pool, "DROP TABLE missing_table_xyz", false, 10).await;
@@ -1001,6 +1024,14 @@ async fn the_clickhouse_console_reads_under_readonly_and_writes_on_request() -> 
     )
     .await;
     assert!(refused.is_err_and(|e| e.contains("Turn off read-only mode")));
+    let settings_refused = run_clickhouse_query(
+        &clickhouse,
+        "SELECT 1 SETTINGS max_execution_time = 0",
+        true,
+        10,
+    )
+    .await;
+    assert!(settings_refused.is_err_and(|e| e.contains("Inline SETTINGS")));
     let created = run_clickhouse_query(
         &clickhouse,
         "CREATE TABLE console_probe (n UInt8) ENGINE = Memory",
