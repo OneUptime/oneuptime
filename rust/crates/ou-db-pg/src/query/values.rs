@@ -6,7 +6,9 @@ use crate::props::DbError;
 use crate::stored_boolean::{not_a_boolean, to_stored_boolean};
 use chrono::{DateTime, Utc};
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
-use ou_wire::{bytes_of_buffer, whole_number, ObjectType};
+use ou_wire::{
+    bytes_of_buffer, contains_nul, storable_json, storable_text, whole_number, ObjectType,
+};
 use serde_json::{Map, Value};
 
 /// Whether `tag` is one of the typed scalar OneUptime wire envelopes unwrapped by
@@ -132,6 +134,48 @@ pub(crate) fn stringify_json_text_columns(table: &PgTableDescriptor, row: &mut M
         };
         if let Some(text) = json_text_for_write(col, val) {
             *val = Value::String(text);
+        }
+    }
+}
+
+/// Replaces embedded NUL bytes (`\0`) with `U+FFFD` in non-binary columns written to PostgreSQL so
+/// length checks, uniqueness checks, hooks, returned records, and in-memory executors observe the
+/// exact cleaned values persisted by [`bind_column_value`] (#21751).
+pub(crate) fn clean_nul_write_columns(table: &PgTableDescriptor, row: &mut Map<String, Value>) {
+    for (key, val) in row.iter_mut() {
+        let Some(col) = table.find_column(key) else {
+            continue;
+        };
+        if val.is_null() || col.sql_type == "bytea" || col.encrypted || col.hashed {
+            continue;
+        }
+        match col.sql_type {
+            "jsonb" | "json" => {
+                if contains_nul(val) {
+                    *val = storable_json(val).into_owned();
+                }
+            }
+            "uuid" | "boolean" | "integer" | "int4" | "smallint" | "bigint" | "decimal"
+            | "numeric" | "timestamptz" => {}
+            _ => match val {
+                Value::String(text) if text.contains('\0') => {
+                    *text = storable_text(text).into_owned();
+                }
+                Value::Object(map) => {
+                    let is_scalar = map
+                        .get("_type")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_scalar_wire_envelope_tag);
+                    if is_scalar {
+                        if let Some(Value::String(text)) = map.get_mut("value") {
+                            if text.contains('\0') {
+                                *text = storable_text(text).into_owned();
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
         }
     }
 }
@@ -349,7 +393,7 @@ fn bind_value(
             })?;
             Ok(binder.push(SqlParam::Timestamp(ts)))
         }
-        "jsonb" => Ok(binder.push(SqlParam::Json(val))),
+        "jsonb" => Ok(binder.push(SqlParam::Json(storable_json(&val).into_owned()))),
         "bytea" => {
             let bytes = decode_bytea_value(col.name, &val)?;
             Ok(binder.push(SqlParam::Bytes(bytes)))
@@ -357,13 +401,24 @@ fn bind_value(
         _ => {
             if allow_json_text {
                 if let Some(json_text) = json_text_for_write(col, raw) {
-                    return Ok(binder.push(SqlParam::Text(json_text)));
+                    return Ok(binder.push(SqlParam::Text(storable_text(&json_text).into_owned())));
                 }
             }
             let s = value_to_plain_string(col.name, &val)?;
-            Ok(binder.push(SqlParam::Text(s)))
+            Ok(binder.push(SqlParam::Text(storable_text(&s).into_owned())))
         }
     }
+}
+
+/// Refuses a null byte (`U+0000`) in a filter value with `400 BadData` instead of sending it
+/// to PostgreSQL where it would fail the statement with `500` (#21751).
+pub(super) fn reject_nul_in_filter_value(col_name: &str, raw: &Value) -> Result<(), DbError> {
+    if contains_nul(raw) {
+        return Err(DbError::BadData(format!(
+            "Filter value for '{col_name}' cannot contain a null byte."
+        )));
+    }
+    Ok(())
 }
 
 /// Binds a value a filter compares `col` with.
@@ -374,6 +429,9 @@ pub(super) fn bind_compared_value(
 ) -> Result<String, DbError> {
     if col.sql_type == "uuid" && !raw.is_null() && extract_uuid(raw).is_err() {
         return Err(invalid_id_in_query(col.name, raw));
+    }
+    if col.sql_type != "bytea" {
+        reject_nul_in_filter_value(col.name, raw)?;
     }
     bind_value(col, raw, binder, false)
 }
@@ -489,6 +547,9 @@ pub(super) fn bind_column_array(
     }
     let mut texts = Vec::with_capacity(items.len());
     for item in items {
+        if col.sql_type != "bytea" {
+            reject_nul_in_filter_value(col.name, item)?;
+        }
         let mut value = ParamBinder::new();
         bind_value(col, item, &mut value, false)?;
         texts.push(match value.into_params().pop() {

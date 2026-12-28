@@ -771,11 +771,10 @@ struct RankedLinuxProcess {
 fn format_linux_cmdline(raw_cmdline: Option<&[u8]>) -> String {
     raw_cmdline
         .map(|bytes| {
-            let text = String::from_utf8_lossy(bytes)
-                .replace('\0', " ")
-                .trim()
-                .to_string();
-            truncate_utf8_bytes(&text, MAX_PROCESS_CMDLINE_BYTES).to_string()
+            let decoded = String::from_utf8_lossy(bytes);
+            let joined = decoded.split('\0').collect::<Vec<_>>().join(" ");
+            let text = joined.trim();
+            truncate_utf8_bytes(text, MAX_PROCESS_CMDLINE_BYTES).to_string()
         })
         .unwrap_or_default()
 }

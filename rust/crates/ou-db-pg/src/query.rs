@@ -37,14 +37,14 @@ mod no_such_field;
 mod values;
 mod where_clause;
 
-pub(crate) use values::stringify_json_text_columns;
 #[cfg(test)]
 use values::{accepts_json_text_on_write, value_to_plain_string};
-use values::{bind_column_array, bind_compared_value};
+use values::{bind_column_array, bind_compared_value, reject_nul_in_filter_value};
 pub use values::{
     bind_column_value, decode_bytea_value, decode_pg_bytea_hex, unwrap_typed_wire_scalar,
     written_boolean,
 };
+pub(crate) use values::{clean_nul_write_columns, stringify_json_text_columns};
 pub use where_clause::{
     compile_branches_where, OwnerTables, ScopePredicate, ScopedQueryBranch, WhereOptions,
 };
@@ -137,6 +137,11 @@ impl ParamBinder {
     pub fn next_alias(&mut self, prefix: &str) -> String {
         self.alias_counter += 1;
         format!("{prefix}{}", self.alias_counter)
+    }
+
+    /// Borrows all parameters bound so far.
+    pub(crate) fn params(&self) -> &[SqlParam] {
+        &self.params
     }
 
     /// Consumes the binder and returns all bound parameters.

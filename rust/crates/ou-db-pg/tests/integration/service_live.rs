@@ -2622,3 +2622,127 @@ async fn json_objects_and_arrays_write_as_text_and_refusals_name_the_column() ->
 
     Ok(())
 }
+
+/// Regression for #21751: `PgService` cleans NUL bytes in text and jsonb columns once on create
+/// and update (`\0` -> `U+FFFD`), and refuses NUL bytes in filter predicates with `400 BadData`
+/// instead of letting PostgreSQL return a 500 UTF-8 error.
+#[tokio::test]
+async fn pg_service_cleans_nul_on_write_and_rejects_nul_in_filters() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let root = InteractionProps::root();
+    let team_table = table("Team")?;
+
+    // 1. Create with NUL byte in text column cleans it to U+FFFD rather than failing with 500.
+    let created = service
+        .create(
+            team_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Alpha\0Team",
+                "description": "line1\0line2",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let team_id_str = created
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing team _id")?
+        .to_string();
+    let team_id = Uuid::parse_str(&team_id_str)?;
+    assert_eq!(created.get("name"), Some(&json!("Alpha\u{FFFD}Team")));
+    assert_eq!(
+        created.get("description"),
+        Some(&json!("line1\u{FFFD}line2"))
+    );
+
+    // 2. Update with NUL byte in text column cleans it too.
+    service
+        .update_one_by_id(
+            team_table,
+            team_id,
+            object(json!({ "name": "Beta\0Team" }))?,
+            None,
+            &root,
+        )
+        .await?;
+    let stored_name: String =
+        sqlx::query_scalar(r#"SELECT "name" FROM "Team" WHERE "_id" = $1::uuid"#)
+            .bind(&team_id_str)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored_name, "Beta\u{FFFD}Team");
+
+    // 3. Create with NUL byte in a JSONB column cleans keys and nested string values.
+    let monitor_status_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority")
+           VALUES ($1::uuid, 1, $2::uuid, 'Up', 'up', '#00ff00', true, 1)"#,
+    )
+    .bind(&monitor_status_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let monitor_table = table("Monitor")?;
+    let created_mon = service
+        .create(
+            monitor_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Mon\0One",
+                "monitorType": "Manual",
+                "currentMonitorStatusId": monitor_status_id,
+                "customFields": { "k\0ey": "val\0ue" },
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    assert_eq!(created_mon.get("name"), Some(&json!("Mon\u{FFFD}One")));
+    assert_eq!(
+        created_mon.get("customFields"),
+        Some(&json!({ "k\u{FFFD}ey": "val\u{FFFD}ue" }))
+    );
+
+    // 4. Filters containing a NUL byte are refused with 400 BadData across equality, Search,
+    //    Includes, and JSON column predicates.
+    for bad_query in [
+        json!({ "projectId": PROJECT, "name": "Beta\0Team" }),
+        json!({ "projectId": PROJECT, "name": { "_type": "Search", "value": "Beta\0" } }),
+        json!({ "projectId": PROJECT, "name": { "_type": "Includes", "value": ["Beta\0Team"] } }),
+        json!({ "projectId": PROJECT, "customFields": { "k\0ey": "val" } }),
+        json!({ "projectId": PROJECT, "customFields": { "key": "val\0ue" } }),
+    ] {
+        let target_table = if bad_query.get("customFields").is_some() {
+            monitor_table
+        } else {
+            team_table
+        };
+        let err = service
+            .find_by(
+                target_table,
+                object(bad_query.clone())?,
+                None,
+                None,
+                0,
+                10,
+                &root,
+                false,
+            )
+            .await;
+        assert!(
+            matches!(err, Err(DbError::BadData(_))),
+            "expected BadData for filter {bad_query}, got {err:?}"
+        );
+    }
+
+    Ok(())
+}

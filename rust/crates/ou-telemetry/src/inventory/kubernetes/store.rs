@@ -3,8 +3,9 @@
 //! pods' containers (`KubernetesContainer`), as the agent's snapshots and readings say
 //! them.
 
-use crate::inventory::{long_text, short_text, UPSERT_BATCH_SIZE};
+use crate::inventory::{is_transient_pg_error, long_text, short_text, UPSERT_BATCH_SIZE};
 use chrono::{DateTime, Utc};
+use ou_db_pg::storable_json;
 use ou_kubernetes::health::{health_severity, HealthRow, Severity, StorageRow};
 use ou_kubernetes::inventory::{ParsedContainerRow, ParsedResource};
 use serde_json::Value;
@@ -124,11 +125,12 @@ fn sha1_hex(text: &str) -> String {
     hex::encode(Sha1::digest(text.as_bytes()))
 }
 
-/// `toJsonColumn`: a JSON column's text, or `None` when the value is absent or falsy.
+/// `toJsonColumn`: a JSON column's text (cleaned of NUL bytes so PostgreSQL `::jsonb` accepts it),
+/// or `None` when the value is absent or falsy.
 fn json_column(value: Option<&Value>) -> Option<String> {
     value
         .filter(|value| ou_kubernetes::js::is_truthy(Some(value)))
-        .map(canonical_json)
+        .map(|value| canonical_json(&storable_json(value)))
 }
 
 /// `KubernetesInventoryJson`: a snapshot's JSON columns and the two hashes the upsert
@@ -480,87 +482,128 @@ pub async fn bulk_upsert(
 
     let mut inventory_changed = false;
     for chunk in resources.chunks(UPSERT_BATCH_SIZE) {
-        let json: Vec<InventoryJson> = chunk.iter().map(inventory_json).collect();
-        let kinds: Vec<&str> = chunk.iter().map(|r| r.kind.as_str()).collect();
-        let namespaces: Vec<&str> = chunk.iter().map(|r| r.namespace_key.as_str()).collect();
-        let names: Vec<&str> = chunk.iter().map(|r| r.name.as_str()).collect();
-        let uids: Vec<Option<&str>> = chunk.iter().map(|r| r.uid.as_deref()).collect();
-        let phases: Vec<Option<&str>> = chunk.iter().map(|r| r.phase.as_deref()).collect();
-        let ready: Vec<Option<bool>> = chunk.iter().map(|r| r.is_ready).collect();
-        let memory: Vec<Option<bool>> = chunk.iter().map(|r| r.has_memory_pressure).collect();
-        let disk: Vec<Option<bool>> = chunk.iter().map(|r| r.has_disk_pressure).collect();
-        let pid: Vec<Option<bool>> = chunk.iter().map(|r| r.has_pid_pressure).collect();
-        let labels: Vec<Option<&str>> = json.iter().map(|j| j.labels.as_deref()).collect();
-        let annotations: Vec<Option<&str>> =
-            json.iter().map(|j| j.annotations.as_deref()).collect();
-        let owners: Vec<Option<&str>> =
-            json.iter().map(|j| j.owner_references.as_deref()).collect();
-        let specs: Vec<Option<&str>> = json.iter().map(|j| j.spec.as_deref()).collect();
-        let containers: Vec<Option<i32>> = chunk.iter().map(|r| r.container_count).collect();
-        let statuses: Vec<Option<&str>> = json.iter().map(|j| j.status.as_deref()).collect();
-        let seen: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.last_seen_at).collect();
-        let created: Vec<Option<DateTime<Utc>>> = chunk
-            .iter()
-            .map(|r| r.resource_creation_timestamp)
-            .collect();
-        let severities: Vec<Option<&str>> = chunk
-            .iter()
-            .map(|r| r.health_severity.map(Severity::as_str))
-            .collect();
-        let spec_prints: Vec<&str> = json.iter().map(|j| j.spec_fingerprint.as_str()).collect();
-        let status_prints: Vec<&str> = json.iter().map(|j| j.status_fingerprint.as_str()).collect();
-        let versions: Vec<Option<&str>> = chunk
-            .iter()
-            .map(|r| r.resource_version.as_deref())
-            .collect();
-        let intervals: Vec<Option<i32>> = chunk
-            .iter()
-            .map(|r| {
-                r.refresh_interval_minutes
-                    .and_then(|m| i32::try_from(m).ok())
-            })
-            .collect();
-
-        let rows = sqlx::query(UPSERT_SQL)
-            .bind(project_id)
-            .bind(cluster_id)
-            .bind(&kinds)
-            .bind(&namespaces)
-            .bind(&names)
-            .bind(&uids)
-            .bind(&phases)
-            .bind(&ready)
-            .bind(&memory)
-            .bind(&disk)
-            .bind(&pid)
-            .bind(&labels)
-            .bind(&annotations)
-            .bind(&owners)
-            .bind(&specs)
-            .bind(&containers)
-            .bind(&statuses)
-            .bind(&seen)
-            .bind(&created)
-            .bind(&severities)
-            .bind(&spec_prints)
-            .bind(&status_prints)
-            .bind(&versions)
-            .bind(&intervals)
-            .fetch_all(pool)
-            .await?;
-        if rows.iter().any(|row| {
-            row.try_get::<Option<bool>, _>("inventoryChanged")
-                .ok()
-                .flatten()
-                == Some(true)
-        }) {
-            inventory_changed = true;
+        match upsert_resource_chunk(pool, project_id, cluster_id, chunk).await {
+            Ok(changed) => inventory_changed |= changed,
+            Err(err) if chunk.len() <= 1 || is_transient_pg_error(&err) => return Err(err),
+            Err(batch_err) => {
+                tracing::warn!(
+                    project_id,
+                    cluster_id,
+                    rows = chunk.len(),
+                    error = %batch_err,
+                    "KubernetesResource batch upsert failed; retrying objects individually so one bad object cannot drop siblings"
+                );
+                for resource in chunk {
+                    match upsert_resource_chunk(
+                        pool,
+                        project_id,
+                        cluster_id,
+                        std::slice::from_ref(resource),
+                    )
+                    .await
+                    {
+                        Ok(changed) => inventory_changed |= changed,
+                        Err(err) if is_transient_pg_error(&err) => return Err(err),
+                        Err(row_err) => {
+                            tracing::error!(
+                                project_id,
+                                cluster_id,
+                                kind = %resource.kind,
+                                namespace = %resource.namespace_key,
+                                name = %resource.name,
+                                error = %row_err,
+                                "Skipping KubernetesResource row that PostgreSQL refused"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
     if inventory_changed {
         mark_inventory_changed(pool, cluster_id).await?;
     }
     Ok(())
+}
+
+async fn upsert_resource_chunk(
+    pool: &PgPool,
+    project_id: &str,
+    cluster_id: &str,
+    chunk: &[ParsedResource],
+) -> Result<bool, sqlx::Error> {
+    let json: Vec<InventoryJson> = chunk.iter().map(inventory_json).collect();
+    let kinds: Vec<&str> = chunk.iter().map(|r| r.kind.as_str()).collect();
+    let namespaces: Vec<&str> = chunk.iter().map(|r| r.namespace_key.as_str()).collect();
+    let names: Vec<&str> = chunk.iter().map(|r| r.name.as_str()).collect();
+    let uids: Vec<Option<&str>> = chunk.iter().map(|r| r.uid.as_deref()).collect();
+    let phases: Vec<Option<&str>> = chunk.iter().map(|r| r.phase.as_deref()).collect();
+    let ready: Vec<Option<bool>> = chunk.iter().map(|r| r.is_ready).collect();
+    let memory: Vec<Option<bool>> = chunk.iter().map(|r| r.has_memory_pressure).collect();
+    let disk: Vec<Option<bool>> = chunk.iter().map(|r| r.has_disk_pressure).collect();
+    let pid: Vec<Option<bool>> = chunk.iter().map(|r| r.has_pid_pressure).collect();
+    let labels: Vec<Option<&str>> = json.iter().map(|j| j.labels.as_deref()).collect();
+    let annotations: Vec<Option<&str>> = json.iter().map(|j| j.annotations.as_deref()).collect();
+    let owners: Vec<Option<&str>> = json.iter().map(|j| j.owner_references.as_deref()).collect();
+    let specs: Vec<Option<&str>> = json.iter().map(|j| j.spec.as_deref()).collect();
+    let containers: Vec<Option<i32>> = chunk.iter().map(|r| r.container_count).collect();
+    let statuses: Vec<Option<&str>> = json.iter().map(|j| j.status.as_deref()).collect();
+    let seen: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.last_seen_at).collect();
+    let created: Vec<Option<DateTime<Utc>>> = chunk
+        .iter()
+        .map(|r| r.resource_creation_timestamp)
+        .collect();
+    let severities: Vec<Option<&str>> = chunk
+        .iter()
+        .map(|r| r.health_severity.map(Severity::as_str))
+        .collect();
+    let spec_prints: Vec<&str> = json.iter().map(|j| j.spec_fingerprint.as_str()).collect();
+    let status_prints: Vec<&str> = json.iter().map(|j| j.status_fingerprint.as_str()).collect();
+    let versions: Vec<Option<&str>> = chunk
+        .iter()
+        .map(|r| r.resource_version.as_deref())
+        .collect();
+    let intervals: Vec<Option<i32>> = chunk
+        .iter()
+        .map(|r| {
+            r.refresh_interval_minutes
+                .and_then(|m| i32::try_from(m).ok())
+        })
+        .collect();
+
+    let rows = sqlx::query(UPSERT_SQL)
+        .bind(project_id)
+        .bind(cluster_id)
+        .bind(&kinds)
+        .bind(&namespaces)
+        .bind(&names)
+        .bind(&uids)
+        .bind(&phases)
+        .bind(&ready)
+        .bind(&memory)
+        .bind(&disk)
+        .bind(&pid)
+        .bind(&labels)
+        .bind(&annotations)
+        .bind(&owners)
+        .bind(&specs)
+        .bind(&containers)
+        .bind(&statuses)
+        .bind(&seen)
+        .bind(&created)
+        .bind(&severities)
+        .bind(&spec_prints)
+        .bind(&status_prints)
+        .bind(&versions)
+        .bind(&intervals)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.iter().any(|row| {
+        row.try_get::<Option<bool>, _>("inventoryChanged")
+            .ok()
+            .flatten()
+            == Some(true)
+    }))
 }
 
 /// The upsert of `bulkUpsert`, one row per element of the arrays. Every SET reads the
@@ -749,69 +792,113 @@ pub async fn upsert_containers(
     }
     let containers: Vec<ParsedContainerRow> = by_key.into_values().collect();
     for chunk in containers.chunks(UPSERT_BATCH_SIZE) {
-        let namespaces: Vec<&str> = chunk.iter().map(|c| c.pod_namespace_key.as_str()).collect();
-        let pods: Vec<&str> = chunk.iter().map(|c| c.pod_name.as_str()).collect();
-        let names: Vec<&str> = chunk.iter().map(|c| c.name.as_str()).collect();
-        let images: Vec<Option<&str>> = chunk.iter().map(|c| c.image.as_deref()).collect();
-        let states: Vec<Option<&str>> = chunk.iter().map(|c| c.state.as_deref()).collect();
-        let reasons: Vec<Option<&str>> = chunk.iter().map(|c| c.reason.as_deref()).collect();
-        let ready: Vec<Option<bool>> = chunk.iter().map(|c| c.is_ready).collect();
-        let restarts: Vec<Option<i32>> = chunk
-            .iter()
-            .map(|c| {
-                c.restart_count
-                    .map(|n| i32::try_from(n).unwrap_or(i32::MAX))
-            })
-            .collect();
-        let limits: Vec<Option<i64>> = chunk.iter().map(|c| c.memory_limit_bytes).collect();
-        let seen: Vec<DateTime<Utc>> = chunk.iter().map(|c| c.last_seen_at).collect();
-        sqlx::query(
-            r#"INSERT INTO "KubernetesContainer" (
-                 "projectId", "kubernetesClusterId",
-                 "podNamespaceKey", "podName", "name",
-                 "image", "state", "reason", "isReady", "restartCount",
-                 "memoryLimitBytes", "lastSeenAt", "version", "createdByActorType"
-               )
-               SELECT $1::uuid, $2::uuid, v."ns", v."pod", v."name", v."image", v."state",
-                      v."reason", v."ready", v."restarts", v."limit", v."seen", 0, 'System'
-                 FROM UNNEST($3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
-                             $8::text[], $9::bool[], $10::int[], $11::int8[], $12::timestamptz[])
-                   AS v("ns", "pod", "name", "image", "state", "reason", "ready", "restarts",
-                        "limit", "seen")
-               ON CONFLICT ("projectId", "kubernetesClusterId", "podNamespaceKey", "podName", "name")
-               DO UPDATE SET
-                 "image" = EXCLUDED."image",
-                 "state" = EXCLUDED."state",
-                 "reason" = EXCLUDED."reason",
-                 "isReady" = EXCLUDED."isReady",
-                 "restartCount" = EXCLUDED."restartCount",
-                 "memoryLimitBytes" = EXCLUDED."memoryLimitBytes",
-                 "lastSeenAt" = EXCLUDED."lastSeenAt",
-                 "updatedAt" = CASE
-                   WHEN EXCLUDED."image" IS DISTINCT FROM "KubernetesContainer"."image"
-                     OR EXCLUDED."state" IS DISTINCT FROM "KubernetesContainer"."state"
-                     OR EXCLUDED."reason" IS DISTINCT FROM "KubernetesContainer"."reason"
-                     OR EXCLUDED."isReady" IS DISTINCT FROM "KubernetesContainer"."isReady"
-                     OR EXCLUDED."restartCount" IS DISTINCT FROM "KubernetesContainer"."restartCount"
-                     OR EXCLUDED."memoryLimitBytes" IS DISTINCT FROM "KubernetesContainer"."memoryLimitBytes"
-                   THEN now() ELSE "KubernetesContainer"."updatedAt" END
-               WHERE EXCLUDED."lastSeenAt" >= "KubernetesContainer"."lastSeenAt""#,
-        )
-        .bind(project_id)
-        .bind(cluster_id)
-        .bind(&namespaces)
-        .bind(&pods)
-        .bind(&names)
-        .bind(&images)
-        .bind(&states)
-        .bind(&reasons)
-        .bind(&ready)
-        .bind(&restarts)
-        .bind(&limits)
-        .bind(&seen)
-        .execute(pool)
-        .await?;
+        match upsert_container_chunk(pool, project_id, cluster_id, chunk).await {
+            Ok(()) => {}
+            Err(err) if chunk.len() <= 1 || is_transient_pg_error(&err) => return Err(err),
+            Err(batch_err) => {
+                tracing::warn!(
+                    project_id,
+                    cluster_id,
+                    rows = chunk.len(),
+                    error = %batch_err,
+                    "KubernetesContainer batch upsert failed; retrying containers individually"
+                );
+                for container in chunk {
+                    if let Err(err) = upsert_container_chunk(
+                        pool,
+                        project_id,
+                        cluster_id,
+                        std::slice::from_ref(container),
+                    )
+                    .await
+                    {
+                        if is_transient_pg_error(&err) {
+                            return Err(err);
+                        }
+                        tracing::error!(
+                            project_id,
+                            cluster_id,
+                            pod = %container.pod_name,
+                            container = %container.name,
+                            error = %err,
+                            "Skipping KubernetesContainer row that PostgreSQL refused"
+                        );
+                    }
+                }
+            }
+        }
     }
+    Ok(())
+}
+
+async fn upsert_container_chunk(
+    pool: &PgPool,
+    project_id: &str,
+    cluster_id: &str,
+    chunk: &[ParsedContainerRow],
+) -> Result<(), sqlx::Error> {
+    let namespaces: Vec<&str> = chunk.iter().map(|c| c.pod_namespace_key.as_str()).collect();
+    let pods: Vec<&str> = chunk.iter().map(|c| c.pod_name.as_str()).collect();
+    let names: Vec<&str> = chunk.iter().map(|c| c.name.as_str()).collect();
+    let images: Vec<Option<&str>> = chunk.iter().map(|c| c.image.as_deref()).collect();
+    let states: Vec<Option<&str>> = chunk.iter().map(|c| c.state.as_deref()).collect();
+    let reasons: Vec<Option<&str>> = chunk.iter().map(|c| c.reason.as_deref()).collect();
+    let ready: Vec<Option<bool>> = chunk.iter().map(|c| c.is_ready).collect();
+    let restarts: Vec<Option<i32>> = chunk
+        .iter()
+        .map(|c| {
+            c.restart_count
+                .map(|n| i32::try_from(n).unwrap_or(i32::MAX))
+        })
+        .collect();
+    let limits: Vec<Option<i64>> = chunk.iter().map(|c| c.memory_limit_bytes).collect();
+    let seen: Vec<DateTime<Utc>> = chunk.iter().map(|c| c.last_seen_at).collect();
+    sqlx::query(
+        r#"INSERT INTO "KubernetesContainer" (
+             "projectId", "kubernetesClusterId",
+             "podNamespaceKey", "podName", "name",
+             "image", "state", "reason", "isReady", "restartCount",
+             "memoryLimitBytes", "lastSeenAt", "version", "createdByActorType"
+           )
+           SELECT $1::uuid, $2::uuid, v."ns", v."pod", v."name", v."image", v."state",
+                  v."reason", v."ready", v."restarts", v."limit", v."seen", 0, 'System'
+             FROM UNNEST($3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+                         $8::text[], $9::bool[], $10::int[], $11::int8[], $12::timestamptz[])
+               AS v("ns", "pod", "name", "image", "state", "reason", "ready", "restarts",
+                    "limit", "seen")
+           ON CONFLICT ("projectId", "kubernetesClusterId", "podNamespaceKey", "podName", "name")
+           DO UPDATE SET
+             "image" = EXCLUDED."image",
+             "state" = EXCLUDED."state",
+             "reason" = EXCLUDED."reason",
+             "isReady" = EXCLUDED."isReady",
+             "restartCount" = EXCLUDED."restartCount",
+             "memoryLimitBytes" = EXCLUDED."memoryLimitBytes",
+             "lastSeenAt" = EXCLUDED."lastSeenAt",
+             "updatedAt" = CASE
+               WHEN EXCLUDED."image" IS DISTINCT FROM "KubernetesContainer"."image"
+                 OR EXCLUDED."state" IS DISTINCT FROM "KubernetesContainer"."state"
+                 OR EXCLUDED."reason" IS DISTINCT FROM "KubernetesContainer"."reason"
+                 OR EXCLUDED."isReady" IS DISTINCT FROM "KubernetesContainer"."isReady"
+                 OR EXCLUDED."restartCount" IS DISTINCT FROM "KubernetesContainer"."restartCount"
+                 OR EXCLUDED."memoryLimitBytes" IS DISTINCT FROM "KubernetesContainer"."memoryLimitBytes"
+               THEN now() ELSE "KubernetesContainer"."updatedAt" END
+           WHERE EXCLUDED."lastSeenAt" >= "KubernetesContainer"."lastSeenAt""#,
+    )
+    .bind(project_id)
+    .bind(cluster_id)
+    .bind(&namespaces)
+    .bind(&pods)
+    .bind(&names)
+    .bind(&images)
+    .bind(&states)
+    .bind(&reasons)
+    .bind(&ready)
+    .bind(&restarts)
+    .bind(&limits)
+    .bind(&seen)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

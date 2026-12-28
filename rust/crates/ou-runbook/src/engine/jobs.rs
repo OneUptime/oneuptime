@@ -424,10 +424,16 @@ pub(super) fn record_step_result(
     } else {
         RunbookStepExecutionStatus::Failed
     };
-    state.output = Some(result.output);
-    state.structured_output = result.structured_output;
+    state.output = Some(ou_wire::storable_text(&result.output).into_owned());
+    state.structured_output = result
+        .structured_output
+        .as_ref()
+        .map(|value| ou_wire::storable_json(value).into_owned());
     state.exit_code = result.exit_code;
-    state.error_message = result.error_message;
+    state.error_message = result
+        .error_message
+        .as_deref()
+        .map(|message| ou_wire::storable_text(message).into_owned());
     state.completed_at = Some(now);
 }
 
@@ -501,5 +507,5 @@ pub(super) fn failure_reason(exec: &RunbookExecution) -> Option<String> {
 /// before anything else reads the text. Node's other unstorable character,
 /// a lone surrogate, cannot be in a Rust string.
 pub(super) fn storable_text(text: &str) -> String {
-    text.replace('\0', "\u{FFFD}")
+    ou_wire::storable_text(text).into_owned()
 }

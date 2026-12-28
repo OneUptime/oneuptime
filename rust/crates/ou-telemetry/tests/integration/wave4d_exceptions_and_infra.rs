@@ -13,6 +13,7 @@
 use chrono::Utc;
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::WalConfig;
+use ou_kubernetes::inventory::ParsedResource;
 use ou_telemetry::auth::{
     AuthorizedIngest, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
     InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
@@ -993,6 +994,255 @@ async fn inventory_keeps_what_telemetry_says_of_each_kind() -> TestResult {
             "k8s.pod.name": "billing-worker-7c8d9-abcde",
             "k8s.pod.uid": "5b6f8a3e-1d2c-4b5a-9f8e-7d6c5b4a3f2e",
         }))
+    );
+    Ok(())
+}
+
+/// Regression for #21751 Part 1 & Part 2:
+/// - An exception batch carrying NUL bytes in message/stackTrace/release/environment is cleaned
+///   to U+FFFD so both it and sibling services get `TelemetryException` rows; if PostgreSQL still
+///   refuses one row in a batch, row-by-row fallback preserves all sibling rows.
+/// - A KubernetesResource snapshot batch containing a pod whose terminated container message or
+///   annotations hold NUL bytes cleans them before `::jsonb` upsert, and row-by-row fallback
+///   ensures one rejected pod never wipes out sibling pods.
+#[tokio::test]
+async fn nul_bytes_and_refused_rows_do_not_drop_sibling_exceptions_or_k8s_pods() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let parser_service_id = Uuid::new_v4();
+    let orders_service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'NulTest', 'nul-test')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    for (svc_id, name, slug) in [
+        (parser_service_id, "parser", "parser"),
+        (orders_service_id, "orders", "orders"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(svc_id)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Part 1a: NUL bytes in parser's exception do not fail the batch or drop orders' issue.
+    let now = Utc::now();
+    save_or_update_telemetry_exceptions_batch(
+        &pool,
+        &[
+            TelemetryExceptionPayload {
+                project_id: project_id.to_string(),
+                primary_entity_id: parser_service_id.to_string(),
+                primary_entity_type: Some("OpenTelemetry".to_string()),
+                fingerprint: "fp-parser-nul".to_string(),
+                message: Some("Unexpected token \0 in JSON at position 0".to_string()),
+                stack_trace: Some("SyntaxError\0\n  at JSON.parse".to_string()),
+                exception_type: Some("SyntaxError\0".to_string()),
+                release: Some("v1\0.0".to_string()),
+                environment: Some("prod\0".to_string()),
+                unhandled: true,
+                occurred_at: Some(now),
+                occurrences: 1,
+            },
+            TelemetryExceptionPayload {
+                project_id: project_id.to_string(),
+                primary_entity_id: orders_service_id.to_string(),
+                primary_entity_type: Some("OpenTelemetry".to_string()),
+                fingerprint: "fp-orders-ok".to_string(),
+                message: Some("Order total mismatch".to_string()),
+                stack_trace: Some("Error\n  at checkout.ts:42".to_string()),
+                exception_type: Some("OrderError".to_string()),
+                release: Some("v1.0".to_string()),
+                environment: Some("prod".to_string()),
+                unhandled: false,
+                occurred_at: Some(now),
+                occurrences: 1,
+            },
+        ],
+        now,
+    )
+    .await?;
+
+    let saved_exceptions: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "fingerprint", "message" FROM "TelemetryException"
+           WHERE "projectId" = $1 ORDER BY "fingerprint""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(saved_exceptions.len(), 2);
+    assert_eq!(saved_exceptions[0].0, "fp-orders-ok");
+    assert_eq!(saved_exceptions[1].0, "fp-parser-nul");
+    assert_eq!(
+        saved_exceptions[1].1.as_deref(),
+        Some("Unexpected token \u{FFFD} in JSON at position 0")
+    );
+
+    // Part 1b: A trigger-refused exception row falls back row-by-row so sibling rows still land.
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION refuse_one_exception() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+             IF NEW."fingerprint" = 'fp-bad-row' THEN
+               RAISE EXCEPTION 'rejected row' USING ERRCODE = '23514';
+             END IF;
+             RETURN NEW;
+           END $$;
+           CREATE TRIGGER refuse_one_exception BEFORE INSERT ON "TelemetryException"
+             FOR EACH ROW EXECUTE FUNCTION refuse_one_exception();"#,
+    )
+    .execute(&pool)
+    .await?;
+    save_or_update_telemetry_exceptions_batch(
+        &pool,
+        &[
+            TelemetryExceptionPayload {
+                project_id: project_id.to_string(),
+                primary_entity_id: parser_service_id.to_string(),
+                primary_entity_type: Some("OpenTelemetry".to_string()),
+                fingerprint: "fp-bad-row".to_string(),
+                message: Some("poison".to_string()),
+                stack_trace: None,
+                exception_type: Some("Bad".to_string()),
+                release: None,
+                environment: None,
+                unhandled: false,
+                occurred_at: Some(now),
+                occurrences: 1,
+            },
+            TelemetryExceptionPayload {
+                project_id: project_id.to_string(),
+                primary_entity_id: orders_service_id.to_string(),
+                primary_entity_type: Some("OpenTelemetry".to_string()),
+                fingerprint: "fp-sibling-survives".to_string(),
+                message: Some("still recorded".to_string()),
+                stack_trace: None,
+                exception_type: Some("Good".to_string()),
+                release: None,
+                environment: None,
+                unhandled: false,
+                occurred_at: Some(now),
+                occurrences: 1,
+            },
+        ],
+        now,
+    )
+    .await?;
+    let sibling_count: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "TelemetryException"
+           WHERE "projectId" = $1 AND "fingerprint" = 'fp-sibling-survives'"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(sibling_count, 1);
+
+    // Part 2: KubernetesResource batch with NUL bytes in terminated message & annotations AND
+    // a trigger-refused pod still writes all valid pods (including the NUL-cleaned pod).
+    let cluster_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
+           VALUES ($1, 1, $2, 'ProdCluster', 'prod-cluster', 'prod-cluster')"#,
+    )
+    .bind(cluster_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION refuse_one_pod() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+             IF NEW."name" = 'pod-refused' THEN
+               RAISE EXCEPTION 'rejected pod' USING ERRCODE = '23514';
+             END IF;
+             RETURN NEW;
+           END $$;
+           CREATE TRIGGER refuse_one_pod BEFORE INSERT ON "KubernetesResource"
+             FOR EACH ROW EXECUTE FUNCTION refuse_one_pod();"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let make_pod = |name: &str,
+                    status: Option<serde_json::Value>,
+                    annotations: Option<serde_json::Value>| ParsedResource {
+        kind: "Pod".into(),
+        namespace_key: "default".into(),
+        name: name.into(),
+        uid: Some(Uuid::new_v4().to_string()),
+        phase: Some("Failed".into()),
+        is_ready: Some(false),
+        has_memory_pressure: None,
+        has_disk_pressure: None,
+        has_pid_pressure: None,
+        labels: Some(serde_json::json!({ "app": "worker" })),
+        annotations,
+        owner_references: None,
+        spec: Some(serde_json::json!({ "containers": [{ "name": "job" }] })),
+        container_count: Some(1),
+        status,
+        last_seen_at: now,
+        resource_creation_timestamp: Some(now),
+        health_severity: None,
+        resource_version: Some("1".into()),
+        refresh_interval_minutes: Some(5),
+    };
+    let pods = vec![
+        make_pod(
+            "pod-good-1",
+            Some(serde_json::json!({ "phase": "Running" })),
+            None,
+        ),
+        make_pod(
+            "pod-nul-log",
+            Some(serde_json::json!({
+                "containerStatuses": [{
+                    "state": { "terminated": { "message": "last log line \0\x01 binary" } }
+                }]
+            })),
+            Some(serde_json::json!({ "note": "bad\0annotation" })),
+        ),
+        make_pod(
+            "pod-refused",
+            Some(serde_json::json!({ "phase": "Running" })),
+            None,
+        ),
+        make_pod(
+            "pod-good-2",
+            Some(serde_json::json!({ "phase": "Running" })),
+            None,
+        ),
+    ];
+    ou_telemetry::inventory::kubernetes::store::bulk_upsert(
+        &pool,
+        &project_id.to_string(),
+        &cluster_id.to_string(),
+        pods,
+    )
+    .await?;
+
+    let stored_pods: Vec<(String, Option<serde_json::Value>)> = sqlx::query_as(
+        r#"SELECT "name", "status" FROM "KubernetesResource"
+           WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
+           ORDER BY "name""#,
+    )
+    .bind(project_id)
+    .bind(cluster_id)
+    .fetch_all(&pool)
+    .await?;
+    let names: Vec<&str> = stored_pods.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, vec!["pod-good-1", "pod-good-2", "pod-nul-log"]);
+    let nul_status = stored_pods[2].1.as_ref().ok_or("missing status json")?;
+    assert_eq!(
+        nul_status["containerStatuses"][0]["state"]["terminated"]["message"],
+        serde_json::json!("last log line \u{FFFD}\x01 binary")
     );
     Ok(())
 }

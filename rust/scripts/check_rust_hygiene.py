@@ -40,6 +40,11 @@ Modes:
                           `HandlerError::Failed(format!(...))`), dropping its `source()` chain
                           instead of calling `HandlerError::caused_by` or
                           `HandlerError::failed_because`.
+  --check-nul-sanitization
+                          Fails if production Rust code replaces or strips NUL (`\0`) bytes
+                          outside `rust/crates/ou-wire/src/stored_json.rs` instead of using
+                          `ou_wire::storable_text`, `ou_wire::storable_json`, `ou_wire::strip_nul`,
+                          or `ou_db_pg::{StorableText, StorableJson}` (#21751).
   --self-test             Runs unit tests for this script's scanners.
 
 Needs Python 3.8 or later and zero third-party packages.
@@ -289,6 +294,17 @@ HANDLER_TYPED_FN_FORMAT_RE = re.compile(
     re.DOTALL,
 )
 NON_ERROR_HANDLER_TYPES: FrozenSet[str] = frozenset({"String", "&str", "&String"})
+
+# Only `ou-wire/src/stored_json.rs` may replace or strip NUL (`\0`) characters for storage (#21751).
+NUL_SANITIZATION_OWNER = "rust/crates/ou-wire/src/stored_json.rs"
+NUL_CHAR_PAT = r"(?:'\\0'|'\\u\{0+\}'|'\\x00'|\"\\0\"|\"\\u\{0+\}\"|\"\\x00\")"
+AD_HOC_NUL_REPLACE_RE = re.compile(
+    r"\.\s*replace\s*\(\s*" + NUL_CHAR_PAT + r"\s*,|"
+    r"\.\s*retain\s*\(\s*\|\s*[^|\n]{1,40}\|\s*[^)\n]{0,80}!=\s*" + NUL_CHAR_PAT + r"\s*\)|"
+    r"\.\s*chars\s*\(\s*\)\s*\.\s*filter\s*\(\s*\|\s*[^|\n]{1,40}\|\s*\*?[a-zA-Z_][a-zA-Z0-9_]*\s*!=\s*"
+    + NUL_CHAR_PAT
+    + r"\s*\)"
+)
 
 
 def repo_root() -> pathlib.Path:
@@ -1433,6 +1449,118 @@ def check_job_error_causes(root: pathlib.Path) -> int:
     return 0
 
 
+def find_ad_hoc_nul_sanitization(source: str) -> List[Tuple[int, str]]:
+    """Returns `(line_number, snippet)` for production code that replaces or strips `\\0`
+    ad hoc instead of using `ou_wire::storable_text`, `storable_json`, `strip_nul`,
+    or `ou_db_pg::{StorableText, StorableJson}` (#21751).
+    """
+    if "\\0" not in source and "\\u{0" not in source and "\\x00" not in source:
+        return []
+    prod_lines, _ = split_prod_and_test_lines(source)
+    prod_line_numbers = {lineno for lineno, _ in prod_lines}
+    raw_lines = source.splitlines()
+    # Keep only production lines (blanking out test lines and line comments) so line numbers match.
+    masked_lines: List[str] = []
+    for idx, line in enumerate(raw_lines, start=1):
+        if idx not in prod_line_numbers:
+            masked_lines.append("")
+            continue
+        # Remove `//` comments outside string/char literals while preserving literal `\0`.
+        in_str = False
+        in_char = False
+        escaped = False
+        cut = len(line)
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if escaped:
+                escaped = False
+                i += 1
+                continue
+            if (in_str or in_char) and ch == "\\":
+                escaped = True
+                i += 1
+                continue
+            if not in_char and ch == '"':
+                in_str = not in_str
+            elif not in_str and ch == "'":
+                # Skip lifetime ticks like `'a` that do not close a char literal.
+                if in_char:
+                    in_char = False
+                elif i + 2 < len(line) and (
+                    line[i + 2] == "'"
+                    or (line[i + 1] == "\\" and "'" in line[i + 2 : i + 10])
+                ):
+                    in_char = True
+            elif not in_str and not in_char and ch == "/" and i + 1 < len(line) and line[i + 1] == "/":
+                cut = i
+                break
+            i += 1
+        masked_lines.append(line[:cut])
+
+    joined = "\n".join(masked_lines)
+    findings: List[Tuple[int, str]] = []
+    for match in AD_HOC_NUL_REPLACE_RE.finditer(joined):
+        lineno = joined.count("\n", 0, match.start()) + 1
+        snippet = raw_lines[lineno - 1].strip()
+        findings.append((lineno, snippet))
+    return findings
+
+
+def check_nul_sanitization(root: pathlib.Path) -> int:
+    """Fails if production Rust code replaces or strips `\\0` outside `ou-wire` (#21751)."""
+    scan_roots = [
+        root / "rust" / "crates",
+        root / "rust" / "bins",
+    ]
+    ee_root = root / "ee" / "Rust"
+    if ee_root.is_dir():
+        scan_roots.append(ee_root)
+
+    checked_files = 0
+    violations: List[Tuple[str, int, str]] = []
+
+    for base in scan_roots:
+        if not base.is_dir():
+            continue
+        for src_dir in sorted(base.glob("*/src")):
+            if not src_dir.is_dir():
+                continue
+            for rs_file in sorted(src_dir.rglob("*.rs")):
+                if is_test_only_path(rs_file):
+                    continue
+                rel = rs_file.relative_to(root).as_posix()
+                checked_files += 1
+                if rel == NUL_SANITIZATION_OWNER:
+                    continue
+                text = rs_file.read_text(encoding="utf-8")
+                for lineno, snippet in find_ad_hoc_nul_sanitization(text):
+                    violations.append((rel, lineno, snippet))
+
+    if violations:
+        print(
+            "FAIL: {} ad-hoc NUL (`\\0`) sanitization site(s) outside `{}`:".format(
+                len(violations), NUL_SANITIZATION_OWNER
+            ),
+            file=sys.stderr,
+        )
+        for rel, lineno, snippet in violations:
+            print("  {}:{}: {}".format(rel, lineno, snippet), file=sys.stderr)
+        print(
+            "Use `ou_wire::{storable_text, storable_json, strip_nul, strip_nul_json}` "
+            "or `ou_db_pg::{StorableText, StorableJson}` instead (#21751).",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(
+        "ok  0 ad-hoc NUL (`\\0`) sanitization sites outside `{}` across {} source files.".format(
+            NUL_SANITIZATION_OWNER, checked_files
+        )
+    )
+    return 0
+
+
 def scan_source_file_sizes(
     source: str,
     max_file_lines: int = MAX_PROD_FILE_LINES,
@@ -2117,6 +2245,52 @@ def run_self_test() -> int:
             )
             return 1
 
+    nul_cases: Sequence[Tuple[str, str, List[int]]] = [
+        (
+            "replace nul with replacement char",
+            'fn f(s: &str) -> String {\n    s.replace(\'\\0\', "\\u{FFFD}")\n}\n',
+            [2],
+        ),
+        (
+            "replace unicode nul escape",
+            'fn f(s: &str) -> String {\n    s.replace(\'\\u{0}\', "")\n}\n',
+            [2],
+        ),
+        (
+            "retain non-nul",
+            "fn f(s: &mut String) {\n    s.retain(|c| c != '\\0');\n}\n",
+            [2],
+        ),
+        (
+            "chars filter non-nul",
+            "fn f(s: &str) -> String {\n    s.chars().filter(|c| *c != '\\0').collect()\n}\n",
+            [2],
+        ),
+        (
+            "ou_wire helper and split on nul are allowed",
+            "fn f(s: &str) -> String {\n    let _ = ou_wire::storable_text(s);\n"
+            "    s.split('\\0').collect::<Vec<_>>().join(\" \")\n}\n",
+            [],
+        ),
+        (
+            "comment and cfg(test) ignored",
+            "// s.replace('\\0', \"\")\n#[cfg(test)]\nmod tests {\n"
+            "    fn t(s: &str) { let _ = s.replace('\\0', \"\"); }\n}\n",
+            [],
+        ),
+    ]
+    for name, src, expected_lines in nul_cases:
+        total_tests += 1
+        actual_lines = [line for line, _ in find_ad_hoc_nul_sanitization(src)]
+        if actual_lines != expected_lines:
+            print(
+                "FAIL nul_sanitization self-test {!r}: expected lines {}, got {}".format(
+                    name, expected_lines, actual_lines
+                ),
+                file=sys.stderr,
+            )
+            return 1
+
     print("ok  {} self-tests passed.".format(total_tests))
     return 0
 
@@ -2161,6 +2335,11 @@ def main(argv: Sequence[str]) -> int:
         "without preserving its cause chain.",
     )
     parser.add_argument(
+        "--check-nul-sanitization",
+        action="store_true",
+        help="Fail on ad-hoc NUL (`\\0`) sanitization outside `ou-wire/src/stored_json.rs`.",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Run built-in unit tests for all scanners.",
@@ -2174,6 +2353,7 @@ def main(argv: Sequence[str]) -> int:
         and not args.check_without_valkey
         and not args.check_text_cuts
         and not args.check_job_error_causes
+        and not args.check_nul_sanitization
         and not args.self_test
     )
 
@@ -2208,6 +2388,10 @@ def main(argv: Sequence[str]) -> int:
             return rc
     if args.check_job_error_causes:
         rc = check_job_error_causes(root)
+        if rc != 0:
+            return rc
+    if args.check_nul_sanitization:
+        rc = check_nul_sanitization(root)
         if rc != 0:
             return rc
     return 0

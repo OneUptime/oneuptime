@@ -1085,7 +1085,7 @@ impl TaskHandlerSpec {
 /// end the fence.
 pub fn memory_brief_section(memory_brief: Option<&str>) -> String {
     let Some(mem) = memory_brief
-        .map(|text| text.replace('\u{0}', ""))
+        .map(ou_wire::strip_nul)
         .filter(|text| !text.trim().is_empty())
     else {
         return String::new();

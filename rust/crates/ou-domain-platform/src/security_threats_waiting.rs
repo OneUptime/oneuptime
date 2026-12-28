@@ -322,7 +322,7 @@ async fn put_in_line(
         }
         let mut signal = json!(threat);
         take_out_nul(&mut signal);
-        fingerprints.push(threat.fingerprint.replace('\0', ""));
+        fingerprints.push(ou_wire::strip_nul(&threat.fingerprint).into_owned());
         severities.push(*severity);
         signals.push(signal.to_string());
     }
@@ -365,11 +365,8 @@ async fn put_in_line(
 /// Takes the NUL characters out of every text in `value`: some devices end their lines with one,
 /// and PostgreSQL keeps none.
 fn take_out_nul(value: &mut Value) {
-    match value {
-        Value::String(text) => text.retain(|character| character != '\0'),
-        Value::Array(items) => items.iter_mut().for_each(take_out_nul),
-        Value::Object(members) => members.values_mut().for_each(take_out_nul),
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    if ou_wire::contains_nul(value) {
+        *value = ou_wire::strip_nul_json(value).into_owned();
     }
 }
 

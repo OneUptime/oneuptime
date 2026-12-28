@@ -836,7 +836,7 @@ impl PgSecondaryFeedStore {
 
 /// The first `max_chars` characters of `s`, without NUL, which PostgreSQL keeps in no text.
 pub(super) fn truncate_chars(s: &str, max_chars: usize) -> String {
-    s.chars().filter(|c| *c != '\0').take(max_chars).collect()
+    ou_db_pg::strip_nul(s).chars().take(max_chars).collect()
 }
 
 pub(super) fn read_json_text(val: Option<&Value>, max_chars: usize) -> Option<String> {

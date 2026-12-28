@@ -96,7 +96,7 @@ pub(crate) fn refused(err: sqlx::Error) -> CacheError {
 /// `text` as PostgreSQL can hold it: a text there has no zero character, which an id that a
 /// browser made up may have.
 fn holdable(text: &str) -> String {
-    text.replace('\0', "\u{2400}")
+    ou_wire::storable_text(text).into_owned()
 }
 
 /// When a table's rows whose time is over are deleted: at the first write, and once an hour from

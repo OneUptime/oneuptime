@@ -224,7 +224,7 @@ pub fn as_array(value: &Value) -> &[Value] {
 /// `asString`: text trimmed with NUL characters removed, a finite number as text, anything else empty.
 pub fn as_string(value: &Value) -> String {
     match value {
-        Value::String(text) => text.replace('\0', "").trim().to_string(),
+        Value::String(text) => ou_wire::strip_nul(text).trim().to_string(),
         Value::Number(number) => {
             if let Some(whole) = number.as_i64() {
                 whole.to_string()
@@ -306,9 +306,9 @@ pub fn clean_name(value: &Value, fallback: &str) -> String {
         }
     }
     let name = one_line.trim();
-    let fallback_clean = fallback.replace('\0', "");
+    let fallback_clean = ou_wire::strip_nul(fallback);
     let chosen = if name.is_empty() {
-        fallback_clean.as_str()
+        fallback_clean.as_ref()
     } else {
         name
     };

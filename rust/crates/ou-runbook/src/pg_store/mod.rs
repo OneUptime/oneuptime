@@ -718,15 +718,20 @@ impl PgRunbookStore {
         &self,
         exec: &RunbookExecution,
     ) -> Result<bool, PgRunbookStoreError> {
-        let step_executions_json = serde_json::to_value(&exec.step_executions)?;
-        let inputs_json = Value::Object(exec.inputs.clone());
-        let trigger_details_json = exec.trigger_details.clone().map(Value::Object);
+        let step_executions_json =
+            ou_db_pg::StorableJson::from_serializable(&exec.step_executions)?;
+        let inputs_json = ou_db_pg::StorableJson::from_owned(Value::Object(exec.inputs.clone()));
+        let trigger_details_json = exec
+            .trigger_details
+            .clone()
+            .map(|details| ou_db_pg::StorableJson::from_owned(Value::Object(details)));
         let version_i32 = i32::try_from(exec.version).unwrap_or(i32::MAX);
-        let name_snap = Self::clip_chars(&exec.runbook_name_snapshot, 100);
+        let name_snap =
+            ou_db_pg::StorableText::new(Self::clip_chars(&exec.runbook_name_snapshot, 100));
         let failure_reason = exec
             .status_message
             .as_deref()
-            .map(|msg| Self::clip_chars(msg, 500));
+            .map(|msg| ou_db_pg::StorableText::new(Self::clip_chars(msg, 500)));
 
         let res = sqlx::query(
             r#"
@@ -770,7 +775,7 @@ impl PgRunbookStore {
         .bind(exec.triggered_by_user_id)
         .bind(exec.started_at)
         .bind(exec.completed_at)
-        .bind(failure_reason.as_deref())
+        .bind(failure_reason.as_ref())
         .bind(exec.incident_id)
         .bind(exec.alert_id)
         .bind(exec.scheduled_maintenance_id)
@@ -809,7 +814,8 @@ impl PgRunbookStore {
         let failure_reason = run
             .status_message
             .as_deref()
-            .map(|msg| Self::clip_chars(msg, 500));
+            .map(|msg| ou_db_pg::StorableText::new(Self::clip_chars(msg, 500)));
+        let step_executions_json = ou_db_pg::StorableJson::from_serializable(&run.step_executions)?;
         let version: Option<i32> = sqlx::query_scalar(
             r#"
             UPDATE "RunbookExecution"
@@ -830,10 +836,10 @@ impl PgRunbookStore {
         )
         .bind(run.id)
         .bind(execution_status_to_str(run.status))
-        .bind(serde_json::to_value(&run.step_executions)?)
+        .bind(&step_executions_json)
         .bind(run.started_at)
         .bind(run.completed_at)
-        .bind(failure_reason.as_deref())
+        .bind(failure_reason.as_ref())
         .bind(run.stuck_after)
         .bind(read_at)
         .fetch_optional(&self.pool)

@@ -820,12 +820,9 @@ pub async fn upsert_swarm_resources(
                 .push_bind(resource.node_hostname.as_deref())
                 .push_bind(resource.driver.as_deref())
                 .push_bind(resource.is_ready)
-                .push_bind(
-                    resource
-                        .attributes
-                        .as_ref()
-                        .map(|attributes| Value::Object(attributes.clone()).to_string()),
-                )
+                .push_bind(resource.attributes.as_ref().map(|attributes| {
+                    crate::inventory::storable_json_string(&Value::Object(attributes.clone()))
+                }))
                 .push_unseparated("::jsonb")
                 .push_bind(resource.last_seen_at)
                 .push_bind(0_i32)

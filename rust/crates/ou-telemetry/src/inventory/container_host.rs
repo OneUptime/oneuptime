@@ -7,7 +7,10 @@
 
 use super::js::{js_date, js_number_to_string, parse_js_date};
 use super::snapshot_throttle::{compute_fingerprint, FingerprintPart, SnapshotThrottle};
-use super::{clamp_text, long_text, short_text, UPSERT_BATCH_SIZE};
+use super::{
+    clamp_text, is_transient_pg_error, long_text, short_text, storable_json_string,
+    UPSERT_BATCH_SIZE,
+};
 use crate::container_stats_percent_unit::stored_unit;
 use crate::otlp_codec::{AnyValue, KeyValue, NumberDataPoint, OtlpMetricData, ResourceMetrics};
 use crate::pipelines::trim_js;
@@ -602,52 +605,107 @@ pub async fn upsert_host_resources(
     let table = runtime.resource_table;
     let rows = sanitized_resources(resources);
     for chunk in rows.chunks(UPSERT_BATCH_SIZE) {
-        let mut query = QueryBuilder::<Postgres>::new(format!(
-            r#"INSERT INTO "{table}" ("projectId", "{host_column}", "kind", "name", "containerId", "imageName", "state", "labels", "resourceCreationTimestamp", "lastSeenAt", "version", "createdByActorType") "#,
-            host_column = runtime.host_column,
-        ));
-        query.push_values(chunk, |mut row, resource| {
-            row.push_bind(project)
-                .push_bind(host)
-                .push_bind(resource.kind)
-                .push_bind(&resource.name)
-                .push_bind(resource.container_id.as_deref())
-                .push_bind(resource.image_name.as_deref())
-                .push_bind(resource.state.as_deref())
-                .push_bind(
-                    resource
-                        .labels
-                        .as_ref()
-                        .map(|labels| Value::Object(labels.clone()).to_string()),
-                )
-                .push_unseparated("::jsonb")
-                .push_bind(resource.created_at)
-                .push_bind(resource.last_seen_at)
-                .push_bind(0_i32)
-                .push("'System'");
-        });
-        query.push(format!(
-            r#" ON CONFLICT ("projectId", "{host_column}", "kind", "name") DO UPDATE SET
-              "containerId" = COALESCE(EXCLUDED."containerId", "{table}"."containerId"),
-              "imageName" = COALESCE(EXCLUDED."imageName", "{table}"."imageName"),
-              "state" = COALESCE(EXCLUDED."state", "{table}"."state"),
-              "labels" = CASE
-                WHEN EXCLUDED."labels" IS NULL OR EXCLUDED."labels" = "{table}"."labels"
-                  THEN "{table}"."labels"
-                ELSE EXCLUDED."labels"
-              END,
-              "resourceCreationTimestamp" = COALESCE(EXCLUDED."resourceCreationTimestamp", "{table}"."resourceCreationTimestamp"),
-              "lastSeenAt" = EXCLUDED."lastSeenAt",
-              "updatedAt" = CASE WHEN {changed} THEN now() ELSE "{table}"."updatedAt" END
-            WHERE EXCLUDED."lastSeenAt" >= "{table}"."lastSeenAt""#,
-            host_column = runtime.host_column,
-            changed = coalesced_columns_changed_sql(
-                table,
-                &["containerId", "imageName", "state", "labels", "resourceCreationTimestamp"],
-            ),
-        ));
-        query.build().execute(pool).await?;
+        match upsert_host_resource_chunk(pool, project, runtime, host, chunk).await {
+            Ok(()) => {}
+            Err(err) if chunk.len() <= 1 || is_transient_pg_error(&err) => return Err(err.into()),
+            Err(batch_err) => {
+                tracing::warn!(
+                    project_id,
+                    host_id,
+                    table,
+                    rows = chunk.len(),
+                    error = %batch_err,
+                    "Container host resource batch upsert failed; retrying objects individually"
+                );
+                for resource in chunk {
+                    if let Err(err) = upsert_host_resource_chunk(
+                        pool,
+                        project,
+                        runtime,
+                        host,
+                        std::slice::from_ref(resource),
+                    )
+                    .await
+                    {
+                        if is_transient_pg_error(&err) {
+                            return Err(err.into());
+                        }
+                        tracing::error!(
+                            project_id,
+                            host_id,
+                            table,
+                            kind = resource.kind,
+                            name = %resource.name,
+                            error = %err,
+                            "Skipping container host resource row that PostgreSQL refused"
+                        );
+                    }
+                }
+            }
+        }
     }
+    Ok(())
+}
+
+async fn upsert_host_resource_chunk(
+    pool: &PgPool,
+    project: Uuid,
+    runtime: ContainerRuntime,
+    host: Uuid,
+    chunk: &[HostResource],
+) -> Result<(), sqlx::Error> {
+    let table = runtime.resource_table;
+    let mut query = QueryBuilder::<Postgres>::new(format!(
+        r#"INSERT INTO "{table}" ("projectId", "{host_column}", "kind", "name", "containerId", "imageName", "state", "labels", "resourceCreationTimestamp", "lastSeenAt", "version", "createdByActorType") "#,
+        host_column = runtime.host_column,
+    ));
+    query.push_values(chunk, |mut row, resource| {
+        row.push_bind(project)
+            .push_bind(host)
+            .push_bind(resource.kind)
+            .push_bind(&resource.name)
+            .push_bind(resource.container_id.as_deref())
+            .push_bind(resource.image_name.as_deref())
+            .push_bind(resource.state.as_deref())
+            .push_bind(
+                resource
+                    .labels
+                    .as_ref()
+                    .map(|labels| storable_json_string(&Value::Object(labels.clone()))),
+            )
+            .push_unseparated("::jsonb")
+            .push_bind(resource.created_at)
+            .push_bind(resource.last_seen_at)
+            .push_bind(0_i32)
+            .push("'System'");
+    });
+    query.push(format!(
+        r#" ON CONFLICT ("projectId", "{host_column}", "kind", "name") DO UPDATE SET
+          "containerId" = COALESCE(EXCLUDED."containerId", "{table}"."containerId"),
+          "imageName" = COALESCE(EXCLUDED."imageName", "{table}"."imageName"),
+          "state" = COALESCE(EXCLUDED."state", "{table}"."state"),
+          "labels" = CASE
+            WHEN EXCLUDED."labels" IS NULL OR EXCLUDED."labels" = "{table}"."labels"
+              THEN "{table}"."labels"
+            ELSE EXCLUDED."labels"
+          END,
+          "resourceCreationTimestamp" = COALESCE(EXCLUDED."resourceCreationTimestamp", "{table}"."resourceCreationTimestamp"),
+          "lastSeenAt" = EXCLUDED."lastSeenAt",
+          "updatedAt" = CASE WHEN {changed} THEN now() ELSE "{table}"."updatedAt" END
+        WHERE EXCLUDED."lastSeenAt" >= "{table}"."lastSeenAt""#,
+        host_column = runtime.host_column,
+        changed = coalesced_columns_changed_sql(
+            table,
+            &[
+                "containerId",
+                "imageName",
+                "state",
+                "labels",
+                "resourceCreationTimestamp"
+            ],
+        ),
+    ));
+    query.build().execute(pool).await?;
     Ok(())
 }
 
@@ -677,69 +735,117 @@ pub async fn upsert_containers(
     let host = parse_id(host_id)?;
     let table = runtime.resource_table;
     for chunk in readings.chunks(UPSERT_BATCH_SIZE) {
-        let mut query = QueryBuilder::<Postgres>::new(format!(
-            r#"INSERT INTO "{table}" ("projectId", "{host_column}", "kind", "name", "containerId", "imageName", "state", "latestCpuPercent", "latestMemoryBytes", "metricsUpdatedAt", "lastSeenAt", "version", "labels", "resourceCreationTimestamp", "createdByActorType") "#,
-            host_column = runtime.host_column,
-        ));
-        query.push_values(chunk, |mut row, reading| {
-            let labels = reading
-                .labels
-                .as_ref()
-                .filter(|labels| !labels.is_empty())
-                .map(|labels| Value::Object(labels.clone()).to_string());
-            row.push_bind(project)
-                .push_bind(host)
-                .push_bind("Container")
-                .push_bind(long_text(&reading.container_name))
-                .push_bind(reading.container_id.as_deref().map(short_text))
-                .push_bind(reading.image_name.as_deref().map(long_text))
-                .push_bind(short_text("running"))
-                .push_bind(reading.cpu_percent.map(js_number_to_string))
-                .push_unseparated("::numeric")
-                .push_bind(reading.memory_bytes.map(|bytes| format!("{bytes:.0}")))
-                .push_unseparated("::bigint")
-                .push_bind(reading.observed_at)
-                .push_bind(reading.observed_at)
-                .push_bind(0_i32)
-                .push_bind(labels)
-                .push_unseparated("::jsonb")
-                .push_bind(reading.started_at)
-                .push("'System'");
-        });
-        query.push(format!(
-            r#" ON CONFLICT ("projectId", "{host_column}", "kind", "name") DO UPDATE SET
-              "containerId" = COALESCE(EXCLUDED."containerId", "{table}"."containerId"),
-              "imageName" = COALESCE(EXCLUDED."imageName", "{table}"."imageName"),
-              "state" = EXCLUDED."state",
-              "latestCpuPercent" = COALESCE(EXCLUDED."latestCpuPercent", "{table}"."latestCpuPercent"),
-              "latestMemoryBytes" = COALESCE(EXCLUDED."latestMemoryBytes", "{table}"."latestMemoryBytes"),
-              "metricsUpdatedAt" = EXCLUDED."metricsUpdatedAt",
-              "lastSeenAt" = EXCLUDED."lastSeenAt",
-              "labels" = CASE
-                WHEN EXCLUDED."labels" IS NULL THEN "{table}"."labels"
-                WHEN lower(left(EXCLUDED."containerId", 12)) <> lower(left("{table}"."containerId", 12))
-                  THEN EXCLUDED."labels"
-                WHEN jsonb_typeof("{table}"."labels") = 'object'
-                  AND "{table}"."labels" @> EXCLUDED."labels"
-                  THEN "{table}"."labels"
-                WHEN jsonb_typeof("{table}"."labels") = 'object'
-                  THEN "{table}"."labels" || EXCLUDED."labels"
-                ELSE EXCLUDED."labels"
-              END,
-              "resourceCreationTimestamp" = CASE
-                WHEN EXCLUDED."resourceCreationTimestamp" IS NULL THEN "{table}"."resourceCreationTimestamp"
-                WHEN "{table}"."resourceCreationTimestamp" IS NULL
-                  OR lower(left(EXCLUDED."containerId", 12)) <> lower(left("{table}"."containerId", 12))
-                  OR EXCLUDED."resourceCreationTimestamp" > "{table}"."resourceCreationTimestamp" + interval '1 minute'
-                  THEN EXCLUDED."resourceCreationTimestamp"
-                ELSE "{table}"."resourceCreationTimestamp"
-              END,
-              "updatedAt" = now()
-            WHERE EXCLUDED."lastSeenAt" >= "{table}"."lastSeenAt""#,
-            host_column = runtime.host_column,
-        ));
-        query.build().execute(pool).await?;
+        match upsert_container_readings_chunk(pool, project, runtime, host, chunk).await {
+            Ok(()) => {}
+            Err(err) if chunk.len() <= 1 || is_transient_pg_error(&err) => return Err(err.into()),
+            Err(batch_err) => {
+                tracing::warn!(
+                    project_id,
+                    host_id,
+                    table,
+                    rows = chunk.len(),
+                    error = %batch_err,
+                    "Container readings batch upsert failed; retrying containers individually"
+                );
+                for reading in chunk {
+                    if let Err(err) = upsert_container_readings_chunk(
+                        pool,
+                        project,
+                        runtime,
+                        host,
+                        std::slice::from_ref(reading),
+                    )
+                    .await
+                    {
+                        if is_transient_pg_error(&err) {
+                            return Err(err.into());
+                        }
+                        tracing::error!(
+                            project_id,
+                            host_id,
+                            table,
+                            container = %reading.container_name,
+                            error = %err,
+                            "Skipping container reading row that PostgreSQL refused"
+                        );
+                    }
+                }
+            }
+        }
     }
+    Ok(())
+}
+
+async fn upsert_container_readings_chunk(
+    pool: &PgPool,
+    project: Uuid,
+    runtime: ContainerRuntime,
+    host: Uuid,
+    chunk: &[ContainerReading],
+) -> Result<(), sqlx::Error> {
+    let table = runtime.resource_table;
+    let mut query = QueryBuilder::<Postgres>::new(format!(
+        r#"INSERT INTO "{table}" ("projectId", "{host_column}", "kind", "name", "containerId", "imageName", "state", "latestCpuPercent", "latestMemoryBytes", "metricsUpdatedAt", "lastSeenAt", "version", "labels", "resourceCreationTimestamp", "createdByActorType") "#,
+        host_column = runtime.host_column,
+    ));
+    query.push_values(chunk, |mut row, reading| {
+        let labels = reading
+            .labels
+            .as_ref()
+            .filter(|labels| !labels.is_empty())
+            .map(|labels| storable_json_string(&Value::Object(labels.clone())));
+        row.push_bind(project)
+            .push_bind(host)
+            .push_bind("Container")
+            .push_bind(long_text(&reading.container_name))
+            .push_bind(reading.container_id.as_deref().map(short_text))
+            .push_bind(reading.image_name.as_deref().map(long_text))
+            .push_bind(short_text("running"))
+            .push_bind(reading.cpu_percent.map(js_number_to_string))
+            .push_unseparated("::numeric")
+            .push_bind(reading.memory_bytes.map(|bytes| format!("{bytes:.0}")))
+            .push_unseparated("::bigint")
+            .push_bind(reading.observed_at)
+            .push_bind(reading.observed_at)
+            .push_bind(0_i32)
+            .push_bind(labels)
+            .push_unseparated("::jsonb")
+            .push_bind(reading.started_at)
+            .push("'System'");
+    });
+    query.push(format!(
+        r#" ON CONFLICT ("projectId", "{host_column}", "kind", "name") DO UPDATE SET
+          "containerId" = COALESCE(EXCLUDED."containerId", "{table}"."containerId"),
+          "imageName" = COALESCE(EXCLUDED."imageName", "{table}"."imageName"),
+          "state" = EXCLUDED."state",
+          "latestCpuPercent" = COALESCE(EXCLUDED."latestCpuPercent", "{table}"."latestCpuPercent"),
+          "latestMemoryBytes" = COALESCE(EXCLUDED."latestMemoryBytes", "{table}"."latestMemoryBytes"),
+          "metricsUpdatedAt" = EXCLUDED."metricsUpdatedAt",
+          "lastSeenAt" = EXCLUDED."lastSeenAt",
+          "labels" = CASE
+            WHEN EXCLUDED."labels" IS NULL THEN "{table}"."labels"
+            WHEN lower(left(EXCLUDED."containerId", 12)) <> lower(left("{table}"."containerId", 12))
+              THEN EXCLUDED."labels"
+            WHEN jsonb_typeof("{table}"."labels") = 'object'
+              AND "{table}"."labels" @> EXCLUDED."labels"
+              THEN "{table}"."labels"
+            WHEN jsonb_typeof("{table}"."labels") = 'object'
+              THEN "{table}"."labels" || EXCLUDED."labels"
+            ELSE EXCLUDED."labels"
+          END,
+          "resourceCreationTimestamp" = CASE
+            WHEN EXCLUDED."resourceCreationTimestamp" IS NULL THEN "{table}"."resourceCreationTimestamp"
+            WHEN "{table}"."resourceCreationTimestamp" IS NULL
+              OR lower(left(EXCLUDED."containerId", 12)) <> lower(left("{table}"."containerId", 12))
+              OR EXCLUDED."resourceCreationTimestamp" > "{table}"."resourceCreationTimestamp" + interval '1 minute'
+              THEN EXCLUDED."resourceCreationTimestamp"
+            ELSE "{table}"."resourceCreationTimestamp"
+          END,
+          "updatedAt" = now()
+        WHERE EXCLUDED."lastSeenAt" >= "{table}"."lastSeenAt""#,
+        host_column = runtime.host_column,
+    ));
+    query.build().execute(pool).await?;
     Ok(())
 }
 

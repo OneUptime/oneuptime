@@ -403,7 +403,7 @@ impl Cloud {
             )))
             .bind(self.project)
             .bind(self.cloud)
-            .bind(Value::Object(facts))
+            .bind(ou_db_pg::StorableJson::new(&Value::Object(facts)))
             .bind(
                 scrape
                     .observed_at
@@ -632,7 +632,9 @@ fn upsert_statement(
             .push_bind(int8(part.disk_capacity_bytes))
             .push_bind(int8(part.disk_allocated_bytes))
             .push_bind(int4(part.instance_count))
-            .push_bind(Value::Object(part.facts.clone()))
+            .push_bind(ou_db_pg::StorableJson::new(&Value::Object(
+                part.facts.clone(),
+            )))
             .push_bind(part.observed_at)
             .push_bind(part.observed_at)
             .push_bind(0_i32)

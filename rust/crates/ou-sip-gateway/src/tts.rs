@@ -449,7 +449,8 @@ impl TtsEngine {
             } else {
                 text
             };
-            ou_config::js::substring(ou_config::js::trim(&text.replace('\0', " ")), 4096)
+            let spaced = text.split('\0').collect::<Vec<_>>().join(" ");
+            ou_config::js::substring(ou_config::js::trim(&spaced), 4096)
         };
         if self.engine_preference == TtsPreference::Only(TtsBackendKind::Synthetic) {
             let length = ou_config::js::utf16_len(&cleaned(speech.text)) as f64;

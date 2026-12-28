@@ -645,12 +645,29 @@ impl PgAiPipelinesStore {
         .bind(ai_run_id)
         .bind(user_id)
         .bind(event.sequence)
-        .bind(truncate_chars(&event.event_type, 100))
-        .bind(event.tool_name.as_deref().map(|t| truncate_chars(t, 100)))
-        .bind(event.tool_arguments)
-        .bind(event.result_summary)
-        .bind(event.citation_id.as_deref().map(|c| truncate_chars(c, 100)))
-        .bind(event.content_payload)
+        .bind(ou_db_pg::StorableText::new(truncate_chars(
+            &event.event_type,
+            100,
+        )))
+        .bind(
+            event
+                .tool_name
+                .as_deref()
+                .map(|t| ou_db_pg::StorableText::new(truncate_chars(t, 100))),
+        )
+        .bind(event.tool_arguments.map(ou_db_pg::StorableJson::from_owned))
+        .bind(event.result_summary.map(ou_db_pg::StorableJson::from_owned))
+        .bind(
+            event
+                .citation_id
+                .as_deref()
+                .map(|c| ou_db_pg::StorableText::new(truncate_chars(c, 100))),
+        )
+        .bind(
+            event
+                .content_payload
+                .map(ou_db_pg::StorableJson::from_owned),
+        )
         .fetch_one(&self.pool)
         .await
         .map_err(failed("AIRunEvent"))?;

@@ -36,7 +36,9 @@ use crate::service_resolution::NonServiceResourceKind;
 use chrono::{DateTime, Utc};
 use container_host::{ContainerHostInventory, ContainerRuntime, DOCKER, PODMAN};
 use docker_swarm::{SwarmInventory, SWARM_KIND_ATTRIBUTE};
+use ou_db_pg::{storable_json, storable_text};
 use proxmox_notifications::ProxmoxNotifications;
+use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 
@@ -52,20 +54,42 @@ pub const LONG_TEXT_MAX_LENGTH: usize = 500;
 /// `UPSERT_BATCH_SIZE`: the rows one inventory statement writes at most.
 pub const UPSERT_BATCH_SIZE: usize = 500;
 
-/// Clamps a value to `max` UTF-16 code units, as Node's `truncateShortText` /
-/// `truncateLongText` did (`String.prototype.substring`), never splitting a character.
+/// Cleans NUL bytes via [`ou_db_pg::storable_text`] and clamps a value to `max` UTF-16 code units,
+/// as Node's `truncateShortText` / `truncateLongText` did (`String.prototype.substring`), never
+/// splitting a character.
 pub fn clamp_text(value: &str, max: usize) -> String {
+    let cleaned = storable_text(value);
     let mut units = 0usize;
     let mut end = 0usize;
-    for (index, ch) in value.char_indices() {
+    for (index, ch) in cleaned.char_indices() {
         let width = ch.len_utf16();
         if units + width > max {
-            return value[..index].to_string();
+            return cleaned[..index].to_string();
         }
         units += width;
         end = index + ch.len_utf8();
     }
-    value[..end].to_string()
+    cleaned[..end].to_string()
+}
+
+/// Serializes `value` as NUL-free JSON text suitable for PostgreSQL `::jsonb` casts.
+pub fn storable_json_string(value: &Value) -> String {
+    storable_json(value).to_string()
+}
+
+/// Returns `true` for connection, pool, shutdown, resource, or concurrency PostgreSQL errors
+/// where falling back from a batch statement to row-by-row inserts would only repeat the outage.
+pub(crate) fn is_transient_pg_error(err: &sqlx::Error) -> bool {
+    let Some(db_err) = err.as_database_error() else {
+        return true;
+    };
+    let Some(code) = db_err.code() else {
+        return true;
+    };
+    code.starts_with("08")
+        || code.starts_with("40")
+        || code.starts_with("53")
+        || code.starts_with("57")
 }
 
 /// [`clamp_text`] with `ColumnLength.ShortText`.

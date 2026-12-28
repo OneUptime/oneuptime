@@ -299,7 +299,7 @@ pub fn read_repository_instructions(
 
 /// Node's `RepositoryInstructions.toInstructions`.
 pub fn repository_instructions(file_name: &str, text: &str) -> Option<RepositoryInstructionsFile> {
-    let cleaned = text.replace('\0', "");
+    let cleaned = ou_wire::strip_nul(text);
     if cleaned.trim().is_empty() {
         return None;
     }
@@ -310,7 +310,7 @@ pub fn repository_instructions(file_name: &str, text: &str) -> Option<Repository
             .take(MAX_REPOSITORY_INSTRUCTIONS_LENGTH)
             .collect()
     } else {
-        cleaned
+        cleaned.into_owned()
     };
     Some(RepositoryInstructionsFile {
         file_name: file_name.to_string(),

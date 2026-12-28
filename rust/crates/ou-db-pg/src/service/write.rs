@@ -20,8 +20,8 @@ use crate::named_records::AskedOfUpdate;
 use crate::project_references::{self, RefusedRecords};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
-    compile_delete, compile_update, compile_update_with_row_sql, single_pk_lookup_id,
-    stringify_json_text_columns, ScopePredicate, ScopedQueryBranch,
+    clean_nul_write_columns, compile_delete, compile_update, compile_update_with_row_sql,
+    single_pk_lookup_id, stringify_json_text_columns, ScopePredicate, ScopedQueryBranch,
 };
 use crate::record_actor::{
     refuse_nothing_to_change, stamp_last_change, take_out_what_oneuptime_says,
@@ -482,6 +482,7 @@ impl PgService {
             .await?;
         let update_by = &mut on_update.update_by;
         stringify_json_text_columns(table, &mut update_by.data);
+        clean_nul_write_columns(table, &mut update_by.data);
         refuse_longer_texts(table, &update_by.data, &update_by.props)?;
         store_typed_values(table, &mut update_by.data, true, update_by.props.is_root)?;
         if self.executor.enforces_required_fields() {
@@ -1848,6 +1849,7 @@ impl PgService {
                 .check_update_permission(table, &id_query(id), &data, &props)?;
         let mut patch = checked.data;
         stringify_json_text_columns(table, &mut patch);
+        clean_nul_write_columns(table, &mut patch);
         cut_longer_texts(table, &mut patch);
         self.protect_write_columns(table, &mut patch, true, true)?;
         normalize_bytea_for_wire(table, &mut patch);
