@@ -283,10 +283,12 @@ async fn a_scan_stores_the_security_records_of_every_line_that_arrived_and_opens
     .await?;
     assert_eq!(case.len(), 1);
     assert_eq!(
-        case[0].get::<Option<String>, _>("source").as_deref(),
+        case[0].try_get::<Option<String>, _>("source")?.as_deref(),
         Some("Connected Product")
     );
-    assert!(case[0].get::<String, _>("fingerprint").starts_with("logs:"));
+    assert!(case[0]
+        .try_get::<String, _>("fingerprint")?
+        .starts_with("logs:"));
 
     // The source says where it got to and what it found, by format.
     let row = sqlx::query(
@@ -295,7 +297,7 @@ async fn a_scan_stores_the_security_records_of_every_line_that_arrived_and_opens
     .bind(source)
     .fetch_one(&pool)
     .await?;
-    let cursor_after: String = row.get("cursor");
+    let cursor_after: String = row.try_get("cursor")?;
     let cursor_after = DateTime::parse_from_rfc3339(&cursor_after)?.with_timezone(&Utc);
     assert!(
         (cursor_after - (now - Duration::seconds(15)))
@@ -303,11 +305,11 @@ async fn a_scan_stores_the_security_records_of_every_line_that_arrived_and_opens
             .abs()
             <= 5
     );
-    assert!(row.get::<Option<String>, _>("lastError").is_none());
+    assert!(row.try_get::<Option<String>, _>("lastError")?.is_none());
     assert!(row
-        .get::<Option<DateTime<Utc>>, _>("lastEventFoundAt")
+        .try_get::<Option<DateTime<Utc>>, _>("lastEventFoundAt")?
         .is_some());
-    let result: Value = row.get("lastScanResult");
+    let result: Value = row.try_get("lastScanResult")?;
     assert_eq!(result["byFormat"]["ssh-sign-in"], json!(1203));
     assert_eq!(result["byFormat"]["sudo"], json!(1));
     assert_eq!(result["byFormat"]["cef"], json!(1));

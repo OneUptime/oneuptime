@@ -132,11 +132,11 @@ async fn result_of(pool: &PgPool, source: Uuid) -> TestResult<(DateTime<Utc>, Va
     .bind(source)
     .fetch_one(pool)
     .await?;
-    assert_eq!(row.get::<Option<String>, _>("lastError"), None);
-    let cursor: String = row.get("cursor");
+    assert_eq!(row.try_get::<Option<String>, _>("lastError")?, None);
+    let cursor: String = row.try_get("cursor")?;
     Ok((
         DateTime::parse_from_rfc3339(&cursor)?.with_timezone(&Utc),
-        row.get("lastScanResult"),
+        row.try_get("lastScanResult")?,
     ))
 }
 
@@ -1010,13 +1010,13 @@ async fn a_scan_that_fails_says_so_on_its_source_and_reads_the_same_again() -> T
     .fetch_one(&pool)
     .await?;
     assert!(row
-        .get::<Option<String>, _>("lastError")
+        .try_get::<Option<String>, _>("lastError")?
         .is_some_and(|error| error.starts_with("The project's audit log could not be read")));
     assert!(row
-        .get::<Option<DateTime<Utc>>, _>("lastScannedAt")
+        .try_get::<Option<DateTime<Utc>>, _>("lastScannedAt")?
         .is_some());
     assert_eq!(
-        row.get::<String, _>("cursor"),
+        row.try_get::<String, _>("cursor")?,
         cursor.to_rfc3339_opts(SecondsFormat::Millis, true)
     );
     Ok(())
