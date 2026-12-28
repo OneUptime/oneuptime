@@ -171,7 +171,7 @@ async fn connected_account(
     let account: Option<Option<String>> = sqlx::query_scalar(
         r#"SELECT "workspaceUserId" FROM "WorkspaceUserAuthToken"
            WHERE "projectId" = $1 AND "userId" = $2 AND "workspaceType" = $3
-             AND "deletedAt" IS NULL
+             AND "createdByUserId" IS NULL AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC
            LIMIT 1"#,
     )
@@ -565,5 +565,61 @@ mod tests {
     #[test]
     fn a_refusal_is_said_in_its_own_words() {
         assert_eq!(refused("Rule not found").to_string(), "Rule not found");
+    }
+
+    #[tokio::test]
+    async fn connected_account_ignores_links_with_a_creator(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let typed_user = Uuid::new_v4();
+        let signed_user = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'RuleTest', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project)
+        .bind(format!("rt-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, tag) in [(typed_user, "typed"), (signed_user, "signed")] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(format!("{tag}@example.com"))
+            .bind(tag)
+            .bind(format!("{tag}-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" (
+                   "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken",
+                   "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, $3, 'Slack', 'U_TYPED', '', '{}'::jsonb, $3, NOW(), NOW(), 1),
+                   ($4, $2, $5, 'Slack', 'U_SIGNED', '', '{}'::jsonb, NULL, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(typed_user)
+        .bind(Uuid::new_v4())
+        .bind(signed_user)
+        .execute(&pool)
+        .await?;
+
+        assert_eq!(
+            connected_account(&pool, project, typed_user, WorkspaceType::Slack).await?,
+            None
+        );
+        assert_eq!(
+            connected_account(&pool, project, signed_user, WorkspaceType::Slack).await?,
+            Some("U_SIGNED".to_owned())
+        );
+        Ok(())
     }
 }

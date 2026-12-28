@@ -888,7 +888,7 @@ impl WorkspaceUserGroupSync {
         for row in sqlx::query(
             r#"SELECT "userId", "workspaceUserId" FROM "WorkspaceUserAuthToken"
                WHERE "projectId" = $1 AND "workspaceType" = $2 AND "userId" = ANY($3)
-                 AND "deletedAt" IS NULL
+                 AND "createdByUserId" IS NULL AND "deletedAt" IS NULL
                ORDER BY "createdAt" DESC
                LIMIT $4"#,
         )
@@ -951,6 +951,8 @@ fn keep(previous: Option<&SyncState>, error: UserGroupError, now: DateTime<Utc>)
 
 #[cfg(test)]
 mod tests {
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+
     use super::*;
     use crate::workspace_user_groups::{LeftOut, LeftOutReason, Member};
 
@@ -985,5 +987,107 @@ mod tests {
         let fresh = keep(None, UserGroupError::new(Problem::NotConnected), now);
         assert!(fresh.members.is_empty() && !fresh.is_turned_off);
         assert_eq!(fresh.problem_detail, None);
+    }
+
+    #[tokio::test]
+    async fn people_on_call_ignores_links_with_a_creator() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let team = Uuid::new_v4();
+        let typed_user = Uuid::new_v4();
+        let signed_user = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'UserGroups', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project)
+        .bind(format!("ug-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'OnCall', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(team)
+        .bind(project)
+        .bind(format!("team-{}", team.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, tag) in [(typed_user, "typed"), (signed_user, "signed")] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(format!("{tag}@example.com"))
+            .bind(tag)
+            .bind(format!("{tag}-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, true, NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(team)
+            .bind(uid)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" (
+                   "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken",
+                   "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, $3, 'Slack', 'U_TYPED', '', '{}'::jsonb, $3, NOW(), NOW(), 1),
+                   ($4, $2, $5, 'Slack', 'U_SIGNED', '', '{}'::jsonb, NULL, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(typed_user)
+        .bind(Uuid::new_v4())
+        .bind(signed_user)
+        .execute(&pool)
+        .await?;
+
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let sync = WorkspaceUserGroupSync::new(pool, service);
+        let schedules = vec![
+            ScheduleOnCall {
+                id: Uuid::new_v4().to_string(),
+                name: "Alpha".into(),
+                current_user_id: Some(typed_user.to_string()),
+            },
+            ScheduleOnCall {
+                id: Uuid::new_v4().to_string(),
+                name: "Beta".into(),
+                current_user_id: Some(signed_user.to_string()),
+            },
+        ];
+        let people = sync
+            .people_on_call(&project.to_string(), GroupWorkspace::Slack, &schedules)
+            .await?;
+        assert_eq!(people.len(), 2);
+        let typed = people
+            .iter()
+            .find(|person| person.user_id == typed_user.to_string())
+            .ok_or("typed user missing")?;
+        let signed = people
+            .iter()
+            .find(|person| person.user_id == signed_user.to_string())
+            .ok_or("signed user missing")?;
+        assert_eq!(typed.connected_workspace_user_id, None);
+        assert_eq!(
+            signed.connected_workspace_user_id.as_deref(),
+            Some("U_SIGNED")
+        );
+        Ok(())
     }
 }

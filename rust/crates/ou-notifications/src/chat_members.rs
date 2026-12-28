@@ -315,7 +315,7 @@ async fn connected_account(
     sqlx::query_scalar(
         r#"SELECT "userId" FROM "WorkspaceUserAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = $2 AND "workspaceUserId" = $3
-             AND "deletedAt" IS NULL AND "userId" IS NOT NULL
+             AND "createdByUserId" IS NULL AND "deletedAt" IS NULL AND "userId" IS NOT NULL
            ORDER BY "updatedAt" DESC LIMIT 1"#,
     )
     .bind(project_id)
@@ -394,8 +394,8 @@ pub(crate) async fn memberships(
                          AND p."deletedAt" IS NULL) AS "connectedAt"
                FROM "WorkspaceUserAuthToken" u
                WHERE u."projectId" = ANY($1) AND u."workspaceType" = $2
-                 AND u."workspaceUserId" = $3 AND u."deletedAt" IS NULL
-                 AND u."userId" IS NOT NULL
+                 AND u."workspaceUserId" = $3 AND u."createdByUserId" IS NULL
+                 AND u."deletedAt" IS NULL AND u."userId" IS NOT NULL
                ORDER BY u."projectId", u."updatedAt" DESC
            ) AS "account"
            ORDER BY "connectedAt", "projectId""#,
@@ -1361,6 +1361,110 @@ mod tests {
             ChatRefusal::Said(msg) if msg.contains("your access in this project does not include")
         ));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn connected_account_and_memberships_ignore_links_with_a_creator(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let typed_user = Uuid::new_v4();
+        let signed_user = Uuid::new_v4();
+        let team = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Chat Members', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project)
+        .bind(format!("cm-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, tag) in [(typed_user, "typed"), (signed_user, "signed")] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(format!("{tag}@example.com"))
+            .bind(tag)
+            .bind(format!("{tag}-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Ops', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(team)
+        .bind(project)
+        .bind(format!("t-{}", team.simple()))
+        .execute(&pool)
+        .await?;
+        for uid in [typed_user, signed_user] {
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(team)
+            .bind(uid)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceProjectAuthToken" (
+                   "_id", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'Slack', 'T_CM', 'xoxb-cm', '{}'::jsonb, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" (
+                   "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken",
+                   "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, $3, 'Slack', 'U_TYPED', '', '{}'::jsonb, $3, NOW(), NOW(), 1),
+                   ($4, $2, $5, 'Slack', 'U_SIGNED', '', '{}'::jsonb, NULL, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(typed_user)
+        .bind(Uuid::new_v4())
+        .bind(signed_user)
+        .execute(&pool)
+        .await?;
+
+        let slack = ChatWorkspace::Slack("T_CM");
+        assert_eq!(
+            connected_account(&pool, slack, project, "U_TYPED")
+                .await
+                .map_err(|err| format!("{err:?}"))?,
+            None
+        );
+        assert_eq!(
+            connected_account(&pool, slack, project, "U_SIGNED")
+                .await
+                .map_err(|err| format!("{err:?}"))?,
+            Some(signed_user)
+        );
+        let typed_memberships = memberships(&pool, None, slack, &[project], "U_TYPED")
+            .await
+            .map_err(|err| format!("{err:?}"))?;
+        assert!(typed_memberships.members.is_empty());
+        assert!(typed_memberships.refused.is_empty());
+
+        let signed_memberships = memberships(&pool, None, slack, &[project], "U_SIGNED")
+            .await
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(signed_memberships.members.len(), 1);
+        assert_eq!(signed_memberships.members[0].user_id, signed_user);
         Ok(())
     }
 }

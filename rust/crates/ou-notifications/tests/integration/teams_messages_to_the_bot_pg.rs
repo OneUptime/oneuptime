@@ -386,3 +386,82 @@ async fn a_question_in_a_thread_comes_with_what_was_said_in_it_before() -> TestR
     assert_eq!(reads, Vec::<String>::new());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_personal_teams_message_ignores_links_with_a_creator_when_recording_conversation_id(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let world = world(pool).await?;
+    let keys = bot_keys().await?;
+    let connector = FakeProvider::start(StatusCode::OK, r#"{"id":"1:reply"}"#).await?;
+    let ai = Arc::new(RecordingAi::default());
+    let app = router(NotificationRouterState {
+        chat_ai: Some(Arc::clone(&ai) as Arc<dyn ChatAiAnswerer>),
+        ..teams_state(&world, &keys)
+    });
+    let teams = Teams {
+        app,
+        keys,
+        connector,
+        ai,
+    };
+
+    let typed_user = Uuid::new_v4();
+    let typed_link = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'typed-teams@example.com', 'Typed', $2, NOW(), NOW(), 1)"#,
+    )
+    .bind(typed_user)
+    .bind(format!("typed-{}", typed_user.simple()))
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceUserAuthToken" (
+               "_id", "projectId", "userId", "workspaceType", "workspaceUserId",
+               "authToken", "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, $3, 'MicrosoftTeams', 'aad-typed-creator', 'tok', '{}'::jsonb, $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(typed_link)
+    .bind(world.project)
+    .bind(typed_user)
+    .execute(&world.pool)
+    .await?;
+
+    // Personal message from an account whose link names a creator must NOT update miscData.
+    teams
+        .deliver(&teams.message(
+            "aad-typed-creator",
+            "a:ignored-personal-chat",
+            "personal",
+            "hello",
+        ))
+        .await?;
+    let typed_misc: Value =
+        sqlx::query_scalar(r#"SELECT "miscData" FROM "WorkspaceUserAuthToken" WHERE "_id" = $1"#)
+            .bind(typed_link)
+            .fetch_one(&world.pool)
+            .await?;
+    assert_eq!(typed_misc, json!({}));
+
+    // Personal message from a sign-in link (createdByUserId IS NULL) DOES record conversationId.
+    teams
+        .deliver(&teams.message(RESPONDER_TEAMS, PERSONAL_CHAT, "personal", "hello"))
+        .await?;
+    let responder_misc: Value = sqlx::query_scalar(
+        r#"SELECT "miscData" FROM "WorkspaceUserAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams'
+             AND "workspaceUserId" = $2 AND "createdByUserId" IS NULL"#,
+    )
+    .bind(world.project)
+    .bind(RESPONDER_TEAMS)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(
+        responder_misc["personalConversationId"],
+        json!(PERSONAL_CHAT)
+    );
+    Ok(())
+}

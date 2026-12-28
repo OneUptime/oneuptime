@@ -340,6 +340,18 @@ async fn the_bot_of_the_servers_app_writes_to_people_of_another_organization() -
         user_id: Some(on_call.person),
         ..NotificationAbout::default()
     };
+    // A link that names a creator must not supply a personalConversationId; the DM opens a fresh
+    // conversation instead of posting into the ignored chat.
+    let typed_account = json!({
+        "userId": on_call.person,
+        "workspaceType": "MicrosoftTeams",
+        "workspaceUserId": ACCOUNT,
+        "authToken": "graph-token",
+        "createdByUserId": on_call.person,
+        "miscData": { "personalConversationId": "a:ignored-by-creator" },
+    });
+    let project = on_call.project.to_string();
+    seed_row(&pool, &project, "WorkspaceUserAuthToken", typed_account).await?;
     let sent = server
         .send_workspace_dm(
             "MicrosoftTeams",
@@ -350,6 +362,7 @@ async fn the_bot_of_the_servers_app_writes_to_people_of_another_organization() -
         )
         .await;
     assert!(sent.sent, "{}", sent.status_message);
+    assert!(microsoft.posted_in("a:ignored-by-creator").is_empty());
     let opened = microsoft.chats_opened();
     assert_eq!(opened.len(), 1, "{opened:?}");
     assert_eq!(opened[0]["bot"]["id"], json!(format!("28:{BOT_APP_ID}")));
@@ -357,12 +370,11 @@ async fn the_bot_of_the_servers_app_writes_to_people_of_another_organization() -
     assert_eq!(opened[0]["channelData"]["tenant"]["id"], json!("W1"));
     assert_eq!(microsoft.posted_in("a:chat-with-person-1").len(), 1);
 
-    // To somebody who wrote to the bot before, in the chat they wrote in.
+    // To somebody who wrote to the bot before, in the chat they wrote in (sign-in link).
     let account = json!({
         "userId": on_call.person, "workspaceType": "MicrosoftTeams", "workspaceUserId": ACCOUNT,
         "authToken": "graph-token", "miscData": { "personalConversationId": "a:kept" },
     });
-    let project = on_call.project.to_string();
     seed_row(&pool, &project, "WorkspaceUserAuthToken", account).await?;
     let sent = server
         .send_workspace_dm(

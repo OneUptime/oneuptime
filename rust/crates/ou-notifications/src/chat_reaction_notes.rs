@@ -512,7 +512,8 @@ impl ReactionNotes<'_> {
                 r#"SELECT u."_id", u."name", u."email" FROM "WorkspaceUserAuthToken" t
                    JOIN "User" u ON u."_id" = t."userId"
                    WHERE t."projectId" = $1 AND t."workspaceType" = $2
-                     AND t."workspaceUserId" = $3 AND t."deletedAt" IS NULL
+                     AND t."workspaceUserId" = $3 AND t."createdByUserId" IS NULL
+                     AND t."deletedAt" IS NULL
                    ORDER BY t."createdAt" DESC LIMIT 1"#,
             )
             .bind(note.record.project_id)
@@ -732,5 +733,105 @@ mod tests {
     fn a_long_name_is_cut_and_kept_on_one_line() {
         assert_eq!(clean_name(" Ada \n Lovelace "), "Ada Lovelace");
         assert_eq!(clean_name(&"a".repeat(200)).len(), AUTHOR_NAME_MAX_LENGTH);
+    }
+
+    #[tokio::test]
+    async fn written_by_ignores_links_with_a_creator() -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let typed_user = Uuid::new_v4();
+        let signed_user = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Reaction Notes', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project)
+        .bind(format!("rn-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, name, tag) in [
+            (typed_user, "Typed Person", "typed"),
+            (signed_user, "Signed Person", "signed"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(format!("{tag}@example.com"))
+            .bind(name)
+            .bind(format!("{tag}-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" (
+                   "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken",
+                   "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, $3, 'Slack', 'U_TYPED', '', '{}'::jsonb, $3, NOW(), NOW(), 1),
+                   ($4, $2, $5, 'Slack', 'U_SIGNED', '', '{}'::jsonb, NULL, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(typed_user)
+        .bind(Uuid::new_v4())
+        .bind(signed_user)
+        .execute(&pool)
+        .await?;
+
+        let service = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let notes = ReactionNotes {
+            pool: &pool,
+            service: &service,
+            base_url: "https://oneuptime.test",
+            approvals: None,
+        };
+        let asked = NoteAsked {
+            record: NoteRecord {
+                project_id: project,
+                kind: RecordKind::Incident,
+                id: Uuid::new_v4(),
+            },
+            message: MessagePlace {
+                workspace: WorkspaceType::Slack,
+                channel_id: "C1",
+                message_id: "1.1",
+            },
+            asked: NoteKind::Private,
+            kind: NoteKind::Private,
+        };
+
+        let from_typed = notes
+            .written_by(
+                &asked,
+                &ReadMessage {
+                    author_id: Some("U_TYPED".to_owned()),
+                    author_name: Some("Chat Alias".to_owned()),
+                    ..ReadMessage::default()
+                },
+            )
+            .await;
+        assert!(from_typed.get("authorUserId").is_none(), "{from_typed}");
+        assert_eq!(from_typed["authorName"], json!("Chat Alias"));
+
+        let from_signed = notes
+            .written_by(
+                &asked,
+                &ReadMessage {
+                    author_id: Some("U_SIGNED".to_owned()),
+                    author_name: Some("Chat Alias".to_owned()),
+                    ..ReadMessage::default()
+                },
+            )
+            .await;
+        assert_eq!(from_signed["authorUserId"], json!(signed_user.to_string()));
+        assert_eq!(from_signed["authorName"], json!("Signed Person"));
+        Ok(())
     }
 }

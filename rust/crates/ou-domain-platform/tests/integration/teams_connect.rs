@@ -477,6 +477,24 @@ async fn connect_microsoft_teams_proves_the_tenant_and_keeps_the_teams() -> Test
     .await?;
     assert_eq!(connections, 0);
 
+    // A link that names a creator must be ignored when reading availableTeams during admin consent;
+    // the callback falls back to Microsoft Graph's tenant teams instead.
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceUserAuthToken" (
+               "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken",
+               "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+           ) VALUES (
+               $1, $2, $3, 'MicrosoftTeams', 'aad-admin-typed', '',
+               '{"availableTeams":{"team-ignored":{"id":"team-ignored","name":"Ignored"}}}'::jsonb,
+               $3, NOW(), NOW(), 1
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(admin)
+    .execute(&pool)
+    .await?;
+
     // The sign-in proves the tenant: the project is connected to it.
     microsoft
         .lock()

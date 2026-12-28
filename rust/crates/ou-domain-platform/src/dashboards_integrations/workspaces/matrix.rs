@@ -494,6 +494,7 @@ async fn execute_matrix_appservice_command(
            WHERE "projectId" = $1
              AND "workspaceType" = 'Matrix'
              AND "workspaceUserId" = $2
+             AND "createdByUserId" IS NULL
              AND "deletedAt" IS NULL
              AND "userId" IS NOT NULL
            ORDER BY "updatedAt" DESC LIMIT 1"#,
@@ -966,4 +967,138 @@ pub(in super::super) async fn matrix_appservice_transaction(
         "duplicate": false,
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn execute_matrix_appservice_command_ignores_links_with_a_creator(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let typed_user = Uuid::new_v4();
+        let signed_user = Uuid::new_v4();
+        let state_id = Uuid::new_v4();
+        let severity_id = Uuid::new_v4();
+        let incident_id = Uuid::new_v4();
+        let room_id = "!ops:matrix.test";
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Matrix', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project)
+        .bind(format!("mx-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, tag) in [(typed_user, "typed"), (signed_user, "signed")] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(format!("{tag}@example.com"))
+            .bind(tag)
+            .bind(format!("{tag}-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "IncidentState"
+                 ("_id", "version", "projectId", "name", "slug", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "color")
+               VALUES ($1, 1, $2, 'Investigating', $3, 1, true, false, false, '#ff0000')"#,
+        )
+        .bind(state_id)
+        .bind(project)
+        .bind(format!("inv-{}", state_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity"
+                 ("_id", "version", "projectId", "name", "slug", "order", "color")
+               VALUES ($1, 1, $2, 'Critical', $3, 1, '#ff0000')"#,
+        )
+        .bind(severity_id)
+        .bind(project)
+        .bind(format!("sev-{}", severity_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident"
+                 ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "postUpdatesToWorkspaceChannels")
+               VALUES ($1, 1, $2, 'Matrix Alert', $3, $4, $5, $6)"#,
+        )
+        .bind(incident_id)
+        .bind(project)
+        .bind(format!("inc-{}", incident_id.simple()))
+        .bind(state_id)
+        .bind(severity_id)
+        .bind(json!([{ "id": room_id, "name": "ops", "workspaceType": "Matrix" }]))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" (
+                   "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken",
+                   "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, $3, 'Matrix', '@typed:matrix.test', '', '{}'::jsonb, $3, NOW(), NOW(), 1),
+                   ($4, $2, $5, 'Matrix', '@signed:matrix.test', '', '{}'::jsonb, NULL, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(typed_user)
+        .bind(Uuid::new_v4())
+        .bind(signed_user)
+        .execute(&pool)
+        .await?;
+
+        let state = PlatformDomainState::in_memory();
+        let cfg = MatrixAppserviceConfig {
+            homeserver_url: "https://matrix.test".to_owned(),
+            access_token: String::new(),
+            appservice_hs_token: None,
+            bot_user_id: "@bot:matrix.test".to_owned(),
+        };
+
+        let typed_reply = execute_matrix_appservice_command(
+            &state,
+            &pool,
+            &cfg,
+            project,
+            room_id,
+            "@typed:matrix.test",
+            MatrixCommand::Ack,
+        )
+        .await;
+        assert!(
+            typed_reply
+                .as_str()
+                .contains("is not linked to a OneUptime member in this project"),
+            "unexpected reply for creator-set link: {}",
+            typed_reply.as_str()
+        );
+
+        let signed_reply = execute_matrix_appservice_command(
+            &state,
+            &pool,
+            &cfg,
+            project,
+            room_id,
+            "@signed:matrix.test",
+            MatrixCommand::Ack,
+        )
+        .await;
+        assert!(
+            signed_reply
+                .as_str()
+                .contains("is no longer a member of this project"),
+            "expected NULL-creator link to resolve to user lookup, got: {}",
+            signed_reply.as_str()
+        );
+        Ok(())
+    }
 }

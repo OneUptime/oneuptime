@@ -114,7 +114,7 @@ impl ChatPages<'_> {
         let rows: Vec<(String, Uuid)> = sqlx::query_as(
             r#"SELECT "workspaceUserId", "userId" FROM "WorkspaceUserAuthToken"
                WHERE "projectId" = $1 AND "workspaceType" = $2 AND "workspaceUserId" = ANY($3)
-                 AND "userId" IS NOT NULL AND "deletedAt" IS NULL
+                 AND "userId" IS NOT NULL AND "createdByUserId" IS NULL AND "deletedAt" IS NULL
                ORDER BY "updatedAt""#,
         )
         .bind(self.reader.member.project_id)
@@ -322,4 +322,92 @@ fn schedules_of(row: &Row) -> Vec<Uuid> {
         .flatten()
         .filter_map(|schedule| id_of(schedule.as_object()?))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+
+    use super::*;
+    use crate::chat_members::ChatMember;
+    use crate::chat_reader::ChatReader;
+    use crate::on_call_pages::OnCallPagesRelay;
+
+    #[tokio::test]
+    async fn connected_accounts_ignores_links_with_a_creator(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let typed_user = Uuid::new_v4();
+        let signed_user = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Pages', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project)
+        .bind(format!("pages-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, tag) in [(typed_user, "typed"), (signed_user, "signed")] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(format!("{tag}@example.com"))
+            .bind(tag)
+            .bind(format!("{tag}-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" (
+                   "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken",
+                   "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, $3, 'Slack', 'U_TYPED', '', '{}'::jsonb, $3, NOW(), NOW(), 1),
+                   ($4, $2, $5, 'Slack', 'U_SIGNED', '', '{}'::jsonb, NULL, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(typed_user)
+        .bind(Uuid::new_v4())
+        .bind(signed_user)
+        .execute(&pool)
+        .await?;
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let member = ChatMember {
+            project_id: project,
+            user_id: signed_user,
+            props: InteractionProps::root(),
+        };
+        let relay = OnCallPagesRelay::default();
+        let pages = ChatPages {
+            reader: ChatReader {
+                pool: &pool,
+                service: &service,
+                member: &member,
+                product_name: "OneUptime",
+                base_url: None,
+            },
+            products: None,
+            workspace: WorkspaceType::Slack,
+            on_call: &relay,
+        };
+        let accounts = pages
+            .connected_accounts(&["U_TYPED", "U_SIGNED"])
+            .await
+            .map_err(|err| format!("{err:?}"))?;
+        assert!(!accounts.contains_key("U_TYPED"));
+        assert_eq!(accounts.get("U_SIGNED"), Some(&signed_user));
+        Ok(())
+    }
 }

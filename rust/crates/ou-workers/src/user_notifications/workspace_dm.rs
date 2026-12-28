@@ -439,6 +439,7 @@ impl ChannelDispatcher {
                    WHERE "projectId" = $1
                      AND "userId" = $2
                      AND "workspaceType" = 'MicrosoftTeams'
+                     AND "createdByUserId" IS NULL
                      AND "deletedAt" IS NULL
                    ORDER BY "createdAt" DESC LIMIT 1"#,
             )
