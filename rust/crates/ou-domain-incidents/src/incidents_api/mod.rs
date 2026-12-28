@@ -47,14 +47,14 @@ use crate::public_note_approvals::{NoteDecision, PublicNoteAsks, NOT_A_PERSON};
 use crate::record_access::{build_record_access, parse_record_id, RecordAccessKind};
 use crate::schedule_math::UserOverrideRecord;
 use crate::state::{
-    apply_no_cache_headers, assert_authenticated_project_member,
-    assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
-    assert_credentials_present, assert_tenant_scoped, authenticate_http, holds_any_permission,
-    json_no_cache, parse_uuid, CallSummaryStatus, DomainError, DraftKind, DraftRequest,
-    EpisodeKind, EpisodeMemberRecord, IncidentVideoCallRecord, IncidentsDomainState,
-    MonitorSummary, NoteAudience, NoteKind, OnCallPolicyRecord, OnCallRuleKind,
-    PostmortemActionItemRecord, PrivacyScope, ProviderTranscriptResult, RootCauseSuggestionStatus,
-    StartCodeTaskRequest, StateTimelineRecordKind,
+    assert_authenticated_project_member, assert_authenticated_project_principal,
+    assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
+    assert_tenant_scoped, authenticate_http, holds_any_permission, json_no_cache, parse_uuid,
+    CallSummaryStatus, DomainError, DraftKind, DraftRequest, EpisodeKind, EpisodeMemberRecord,
+    IncidentVideoCallRecord, IncidentsDomainState, MonitorSummary, NoteAudience, NoteKind,
+    OnCallPolicyRecord, OnCallRuleKind, PostmortemActionItemRecord, PrivacyScope,
+    ProviderTranscriptResult, RootCauseSuggestionStatus, StartCodeTaskRequest,
+    StateTimelineRecordKind,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};
@@ -735,15 +735,6 @@ const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_CREATE: TableAccess = TableAccess::from_
     ir_table_permissions::SCHEDULED_MAINTENANCE_PUBLIC_NOTE,
     DatabaseRequestType::Create,
 );
-
-pub(super) fn file_response(file: crate::state::FileRecord) -> Response {
-    let mut resp = (StatusCode::OK, file.bytes).into_response();
-    if let Ok(ct) = HeaderValue::from_str(&file.file_type) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    apply_no_cache_headers(&mut resp);
-    resp
-}
 
 /// What a project that switched AI off is told (`AIService.AI_DISABLED_MESSAGE`).
 pub(super) const AI_DISABLED_MESSAGE: &str =

@@ -1,6 +1,7 @@
 //! `IncidentAPI` HTTP route handlers.
 
 use super::*;
+use ou_base_api::file_response::attachment_file_response;
 use ou_base_api::WithText;
 
 // ============================================================================
@@ -63,7 +64,12 @@ pub(super) async fn get_incident_postmortem_attachment(
         &incident.project_id,
     )
     .await?;
-    Ok(file_response(file))
+    Ok(attachment_file_response(
+        &file.name,
+        &file.file_type,
+        &file.bytes,
+        &headers,
+    ))
 }
 
 pub(super) async fn generate_incident_postmortem_from_ai(

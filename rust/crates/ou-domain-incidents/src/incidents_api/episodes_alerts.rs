@@ -1,6 +1,7 @@
 //! `IncidentEpisodeAPI`, `AlertAPI`, note attachments, and `PublicNoteApprovalRoutes` handlers.
 
 use super::*;
+use ou_base_api::file_response::attachment_file_response;
 
 // ============================================================================
 // IncidentEpisodeAPI, IncidentEpisodeMemberAPI, AlertAPI, AlertEpisodeMemberAPI
@@ -1039,7 +1040,12 @@ pub(super) async fn get_note_attachment_common(
         &note.project_id,
     )
     .await?;
-    Ok(file_response(file))
+    Ok(attachment_file_response(
+        &file.name,
+        &file.file_type,
+        &file.bytes,
+        &headers,
+    ))
 }
 
 pub(super) async fn get_incident_public_note_attachment(

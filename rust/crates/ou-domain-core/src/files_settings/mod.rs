@@ -27,6 +27,7 @@ pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::routing::{get, post};
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::Utc;
+pub(super) use ou_base_api::file_response::{send_file_response, FileResponseOptions};
 pub(super) use ou_base_api::session_token::is_uuid_text;
 pub(super) use ou_base_api::HEADER_PROJECT_ID;
 pub(super) use ou_config::EnvSource;
@@ -311,202 +312,6 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
 // FileAPI & CustomFieldFileAPI
 // ============================================================================
 
-/// Raster images, which carry no script: sent back as their type and shown
-/// in the page (Node's `SAFE_IMAGE_MIME_TYPES`, `Utils/Response.ts`). Not
-/// SVG, which is a document, nor PDF, which runs scripts of its own.
-const SAFE_IMAGE_MIME_TYPES: &[&str] = &[
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "image/x-icon",
-    "image/bmp",
-    "image/tiff",
-    "image/avif",
-    "image/heic",
-    "image/jpg",
-    "image/pjpeg",
-    "image/vnd.microsoft.icon",
-    "image/x-ms-bmp",
-];
-
-/// Browser-playable videos, shown in the page as raster images are (Node's
-/// `SAFE_VIDEO_MIME_TYPES`).
-const SAFE_VIDEO_MIME_TYPES: &[&str] = &[
-    "video/mp4",
-    "video/webm",
-    "video/quicktime",
-    "video/ogg",
-    "video/x-m4v",
-];
-
-/// The other types Node knows (its `MimeType` enum): sent back as they are,
-/// but always downloaded.
-const DOWNLOADED_MIME_TYPES: &[&str] = &[
-    "audio/aac",
-    "image/svg+xml",
-    "application/pdf",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "text/plain",
-    "text/markdown",
-    "text/csv",
-    "application/rtf",
-    "application/vnd.oasis.opendocument.text",
-    "application/json",
-    "application/zip",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.oasis.opendocument.spreadsheet",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.oasis.opendocument.presentation",
-    "application/vnd.tcpdump.pcap",
-];
-
-/// What a type Node does not know goes out as: opaque bytes, never a page.
-const FALLBACK_MIME_TYPE: &str = "application/octet-stream";
-
-/// What every served file carries so that, opened on its own, it has no
-/// origin, runs no script and cannot be framed (Node's `setFileHeaders`).
-const FILE_CONTENT_SECURITY_POLICY: &str =
-    "sandbox; script-src 'none'; object-src 'none'; frame-ancestors 'none'";
-
-/// Node cuts a file's name at 100 UTF-16 code units (`String.slice`).
-const MAX_FILE_NAME_UNITS: usize = 100;
-
-/// The type a stored file goes out as (Node's `Response.getSafeFileType`).
-/// The stored type is whatever its uploader said, and sending back
-/// "text/html" would run the file as a page on OneUptime's own origin, so
-/// only a type Node knows is sent back.
-fn safe_file_type(stored: &str) -> &'static str {
-    let normalized = stored.trim().to_ascii_lowercase();
-    SAFE_IMAGE_MIME_TYPES
-        .iter()
-        .chain(SAFE_VIDEO_MIME_TYPES)
-        .chain(DOWNLOADED_MIME_TYPES)
-        .find(|known| **known == normalized)
-        .copied()
-        .unwrap_or(FALLBACK_MIME_TYPE)
-}
-
-/// `disposition; filename="…"; filename*=UTF-8''…` (RFC 6266), as Node's
-/// `Response.getContentDisposition` writes it: the name trimmed and cut at
-/// 100 UTF-16 units (a character the cut would split is left out), or
-/// "download"; once as ASCII for old clients, every character but letters,
-/// digits, `.`, `_` and `-` an underscore for each of its UTF-16 units, as
-/// JavaScript's replace makes them; and once whole, percent-encoded as
-/// `encodeURIComponent` and Node's escape of `!'()*` leave it. Neither can
-/// close the quoted string or split the header.
-fn content_disposition(disposition: &str, name: &str) -> String {
-    let mut file_name = String::new();
-    let mut units = 0;
-    for c in name.trim().chars() {
-        units += c.len_utf16();
-        if units > MAX_FILE_NAME_UNITS {
-            break;
-        }
-        file_name.push(c);
-    }
-    if file_name.is_empty() {
-        file_name.push_str("download");
-    }
-    let ascii: String = file_name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c.to_string()
-            } else {
-                "_".repeat(c.len_utf16())
-            }
-        })
-        .collect();
-    let encoded: String = file_name
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-                char::from(b).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect();
-    format!("{disposition}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
-}
-
-/// Parsed single-byte-range header result (`#14421` Finding 8, RFC 9110 §14.1.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ByteRange {
-    /// Inclusive byte range `[start, end]` within the file.
-    Valid { start: usize, end: usize },
-    /// Range header was syntactically valid `bytes=...` but outside the file size (`416`).
-    Unsatisfiable,
-    /// No `Range` header, non-`bytes` unit, or multi-range request: serve `200 OK`.
-    Ignore,
-}
-
-fn safe_range_integer(digits: &str) -> Option<usize> {
-    const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-    digits
-        .parse::<u64>()
-        .ok()
-        .filter(|value| *value <= MAX_SAFE_INTEGER)
-        .and_then(|value| usize::try_from(value).ok())
-}
-
-/// Parses one `bytes=start-end` HTTP `Range` header for a file of `total` bytes
-/// (matching Node's `Response.sendFileResponse` & `ou-domain-platform::file_response`).
-pub fn parse_byte_range(range: Option<&str>, total: usize) -> ByteRange {
-    let Some(trimmed) = range.map(str::trim).filter(|r| !r.is_empty()) else {
-        return ByteRange::Ignore;
-    };
-    if trimmed.contains(',') {
-        return ByteRange::Ignore;
-    }
-    let Some(spec) = trimmed
-        .get(..6)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("bytes="))
-        .map(|_| &trimmed[6..])
-    else {
-        return ByteRange::Ignore;
-    };
-    let Some((start, end)) = spec.split_once('-') else {
-        return ByteRange::Ignore;
-    };
-    let is_digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
-    if !is_digits(start) || !is_digits(end) || (start.is_empty() && end.is_empty()) {
-        return ByteRange::Ignore;
-    }
-    if total == 0 {
-        return ByteRange::Unsatisfiable;
-    }
-    if start.is_empty() {
-        return match safe_range_integer(end).filter(|suffix| *suffix > 0) {
-            Some(suffix) => ByteRange::Valid {
-                start: total.saturating_sub(suffix),
-                end: total - 1,
-            },
-            None => ByteRange::Unsatisfiable,
-        };
-    }
-    let Some(first) = safe_range_integer(start).filter(|first| *first < total) else {
-        return ByteRange::Unsatisfiable;
-    };
-    if end.is_empty() {
-        return ByteRange::Valid {
-            start: first,
-            end: total - 1,
-        };
-    }
-    match safe_range_integer(end).filter(|last| *last >= first) {
-        Some(last) => ByteRange::Valid {
-            start: first,
-            end: last.min(total - 1),
-        },
-        None => ByteRange::Unsatisfiable,
-    }
-}
-
 /// A stored file as Node's `Response.sendFileResponse` sends it: its type
 /// made safe; nosniff, a sandboxing policy and no framing, so a crafted file
 /// never runs as a page on OneUptime's origin; shown in the page only when it
@@ -519,11 +324,6 @@ pub(crate) fn build_file_response(
     is_public: bool,
     request_headers: &HeaderMap,
 ) -> Response {
-    let file_type = safe_file_type(&file.mime_type);
-    let shows_inline = !as_attachment
-        && (SAFE_IMAGE_MIME_TYPES.contains(&file_type)
-            || SAFE_VIDEO_MIME_TYPES.contains(&file_type));
-    let disposition = if shows_inline { "inline" } else { "attachment" };
     let cache_control = if as_attachment {
         "no-store, no-cache, must-revalidate"
     } else if is_public {
@@ -531,78 +331,17 @@ pub(crate) fn build_file_response(
     } else {
         "private, no-store"
     };
-    let total = file.bytes.len();
-    let range_header = request_headers
-        .get(header::RANGE)
-        .and_then(|value| value.to_str().ok());
-
-    match parse_byte_range(range_header, total) {
-        ByteRange::Unsatisfiable => (
-            StatusCode::RANGE_NOT_SATISFIABLE,
-            [
-                (header::ACCEPT_RANGES, "bytes".to_string()),
-                (header::CONTENT_RANGE, format!("bytes */{total}")),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                (
-                    header::CONTENT_SECURITY_POLICY,
-                    FILE_CONTENT_SECURITY_POLICY.to_string(),
-                ),
-                (header::X_FRAME_OPTIONS, "DENY".to_string()),
-                (header::CACHE_CONTROL, cache_control.to_string()),
-            ],
-            Vec::<u8>::new(),
-        )
-            .into_response(),
-        ByteRange::Valid { start, end } => {
-            let slice = file.bytes[start..=end].to_vec();
-            (
-                StatusCode::PARTIAL_CONTENT,
-                [
-                    (header::CONTENT_TYPE, file_type.to_string()),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        content_disposition(disposition, &file.name),
-                    ),
-                    (header::ACCEPT_RANGES, "bytes".to_string()),
-                    (
-                        header::CONTENT_RANGE,
-                        format!("bytes {start}-{end}/{total}"),
-                    ),
-                    (header::CONTENT_LENGTH, slice.len().to_string()),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                    (
-                        header::CONTENT_SECURITY_POLICY,
-                        FILE_CONTENT_SECURITY_POLICY.to_string(),
-                    ),
-                    (header::X_FRAME_OPTIONS, "DENY".to_string()),
-                    (header::CACHE_CONTROL, cache_control.to_string()),
-                ],
-                slice,
-            )
-                .into_response()
-        }
-        ByteRange::Ignore => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, file_type.to_string()),
-                (
-                    header::CONTENT_DISPOSITION,
-                    content_disposition(disposition, &file.name),
-                ),
-                (header::ACCEPT_RANGES, "bytes".to_string()),
-                (header::CONTENT_LENGTH, total.to_string()),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                (
-                    header::CONTENT_SECURITY_POLICY,
-                    FILE_CONTENT_SECURITY_POLICY.to_string(),
-                ),
-                (header::X_FRAME_OPTIONS, "DENY".to_string()),
-                (header::CACHE_CONTROL, cache_control.to_string()),
-            ],
-            file.bytes.clone(),
-        )
-            .into_response(),
-    }
+    send_file_response(
+        &file.name,
+        &file.mime_type,
+        &file.bytes,
+        FileResponseOptions {
+            force_attachment: as_attachment,
+            cache_control,
+            legacy_no_cache: false,
+        },
+        request_headers,
+    )
 }
 
 /// Checks if a private image is now shown by an active scheduled announcement
