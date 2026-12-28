@@ -1,4 +1,4 @@
-//! OneUptime AI Engine (`ou-ai`, Phase 6.5 / `#13750`):
+//! OneUptime AI Engine (`ou-ai`):
 //! - `llm`: 7 LLM providers (`OpenAI`, `AzureOpenAI`, `Anthropic`, `Groq`, `Mistral`, `Ollama`,
 //!   `OpenAICompatible`), SSE `chat.completion.chunk` reassembly, reasoning stripping,
 //!   per-endpoint `RequestAdaptation` learned from a provider's refusals, and DNS-pinned SSRF

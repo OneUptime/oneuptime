@@ -1,8 +1,21 @@
 # ADR-003: Unified Rust Agent (`oneuptime-agent`) vs. Retained OTel-Collector Wrapper Scope
 
-- **Status:** Accepted
-- **Date:** 2026-12-11
-- **Tracking:** `#13708` (Parent: `#13707`, Master Epic: `#13706`)
+- **Status:** Partially Superseded (`host`, `host-ai`, `resource-ai`, `k8s-logs`, `k8s-cost`, and `k8s-ai` ship in `oneuptime-agent`; Docker, Podman, Docker Swarm, and Proxmox remain OpenTelemetry Collector wrappers under `agents/`)
+- **Date:** 2026-12-11 (amended 2026-12-28)
+- **Tracking:** `#13708` (Parent: `#13707`, Master Epic: `#13706`), `#21828`
+
+## Implementation Update (What Actually Shipped)
+
+- **`oneuptime-agent` (`rust/bins/oneuptime-agent`, `rust/crates/ou-agent`) ships and is installed for:**
+  - `host` (replaces Go `InfrastructureAgent`)
+  - `host-ai` (replaces `HostAIAgent`)
+  - `resource-ai` (replaces `ResourceAIAgent`)
+  - `k8s-logs`, `k8s-cost`, `k8s-ai` (replace the Node.js Kubernetes DaemonSet agents)
+- **Retained as OpenTelemetry Collector wrappers under `agents/`:**
+  - `DockerAgent`, `PodmanAgent`, `DockerSwarmAgent`, and `ProxmoxAgent` continue to ship as curated OpenTelemetry Collector configs alongside `VMwareAgent`, `CephAgent`, `StorageArrayAgent`, `DatabaseAgent`, and `OpenStackAgent`. No installer, Helm chart, or documentation page starts `--collector=docker|podman|docker-swarm|proxmox` in `oneuptime-agent`.
+- **`agents/AndroidAgent`** remains native Kotlin/Android unchanged.
+
+The original decision record follows below.
 
 ## Context
 

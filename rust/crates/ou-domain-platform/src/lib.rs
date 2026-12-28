@@ -1,5 +1,4 @@
-//! Phase 5 Wave 5 (`#13743`), Wave 6 (`#13744`), and Phase 5.9 (`#13766`)
-//! Platform Domain crate (`ou-domain-platform`).
+//! Platform domain engines and Axum HTTP routers (`ou-domain-platform`).
 //!
 //! Provides complete, zero-unsafe Rust domain engines and Axum routers for:
 //! - SLOs, SLIs, Error Budgets, Burn Rate Rules, Policy Tiers, Deploy Gate,
@@ -621,8 +620,7 @@ fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .merge(workspace_user_group_routes::routes())
 }
 
-/// Registers every real `ou-domain-platform` background worker executor on
-/// `registry` (overriding default stubs in `ou-workers`):
+/// Registers every `ou-domain-platform` background worker executor on `registry`:
 /// - Security SIEM, Detection Rules, Threat Intel, Hunts, Watchlists, Entity Risk,
 ///   Security Cases ops, and Blocklist Feed Health (`#14474`, `#14475`)
 /// - Security Blocklist Reconciler (`#14476`); the playbook runs are `ou-domain-security`'s

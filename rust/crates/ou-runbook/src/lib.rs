@@ -1,7 +1,6 @@
-//! Clean Rust implementation of the OneUptime Runbook Execution Engine,
-//! RunnerJob Governance, Public Webhooks, Runner/AI-Agent HTTP Ingress,
-//! Production Runner Runtime, `InHouseCodeAgent`, and fail-closed `RunnerSandboxDriver`
-//! (`ou-runbook`, Phase 6.4 / `#13749`).
+//! OneUptime Runbook Execution Engine, RunnerJob Governance, Public Webhooks,
+//! Runner/AI-Agent HTTP Ingress, Production Runner Runtime, `InHouseCodeAgent`,
+//! and fail-closed `RunnerSandboxDriver` (`ou-runbook`).
 
 mod agent_ai_settings;
 mod agent_identity;

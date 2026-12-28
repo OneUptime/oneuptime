@@ -4,32 +4,37 @@ This directory records the foundational architectural decisions for the clean Ru
 
 ## Index
 
-| ADR                                                 | Title                                                                                | Status   |
-| :-------------------------------------------------- | :----------------------------------------------------------------------------------- | :------- |
-| [ADR-001](ADR-001-builtin-tls-ingress.md)           | Built-In TLS/Ingress (`rustls` + `instant-acme` SNI) vs. Separate Nginx Container    | Accepted |
-| [ADR-002](ADR-002-zero-broker-wal-and-pg-jobs.md)   | Zero-Broker Local-Disk WAL & Native Postgres Job Queue vs. Optional External Brokers | Accepted |
-| [ADR-003](ADR-003-unified-rust-agent-scope.md)      | Unified Rust Agent (`oneuptime-agent`) vs. Retained OTel-Collector Wrapper Scope     | Accepted |
-| [ADR-004](ADR-004-saml-xmldsig-and-wasm-sandbox.md) | SAML 2.0 XML-DSig Verification & QuickJS-in-WASM Customer Script Sandbox             | Accepted |
-| [ADR-005](ADR-005-home-rust-architecture.md)        | Marketing Site & Blog (`packages/Home` → `ou-home` / `oneuptime-home`) Architecture  | Accepted |
-| [ADR-006](ADR-006-outgoing-tls-on-openssl.md)       | OpenSSL for the TLS Connections the Server and the Probe Open to Others              | Accepted |
+| ADR                                                 | Title                                                                                | Status              |
+| :-------------------------------------------------- | :----------------------------------------------------------------------------------- | :------------------ |
+| [ADR-001](ADR-001-builtin-tls-ingress.md)           | Built-In TLS/Ingress (`rustls` + `instant-acme` SNI) vs. Separate Nginx Container    | Superseded          |
+| [ADR-002](ADR-002-zero-broker-wal-and-pg-jobs.md)   | Zero-Broker Local-Disk WAL & Native Postgres Job Queue vs. Optional External Brokers | Accepted            |
+| [ADR-003](ADR-003-unified-rust-agent-scope.md)      | Unified Rust Agent (`oneuptime-agent`) vs. Retained OTel-Collector Wrapper Scope     | Partially Superseded |
+| [ADR-004](ADR-004-saml-xmldsig-and-wasm-sandbox.md) | SAML 2.0 XML-DSig Verification & QuickJS-in-WASM Customer Script Sandbox             | Amended             |
+| [ADR-005](ADR-005-home-rust-architecture.md)        | Marketing Site & Blog (`packages/Home` → `ou-home` / `oneuptime-home`) Architecture  | Implemented         |
+| [ADR-006](ADR-006-outgoing-tls-on-openssl.md)       | OpenSSL for the TLS Connections the Server and the Probe Open to Others              | Accepted            |
 
 Supporting checklists:
 
 - [Iron Bank Compatibility Checklist](iron-bank-checklist.md)
 
-## Ratified Target Deployment Topologies
+## Shipped Deployment Topologies
 
-### 1. Default Single-Node Self-Hosted Topology (3 Core Containers)
+### 1. Default Single-Node Self-Hosted Topology (`compose.quickstart.yml`)
 
-| Container    | Image / Binary                        | Role                                                                                                                                                                                     | Target Idle Footprint         |
-| :----------- | :------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------- |
-| `oneuptime`  | Distroless `oneuptime` (`--role=all`) | HTTP/gRPC API, built-in HTTPS/ACME SNI ingress, OTLP ingest with bounded local-disk WAL, in-process `moka` cache & Tokio realtime broadcast, native Postgres job workers, built-in probe | `<150 MB` RAM, `<80 MB` image |
-| `postgres`   | PostgreSQL 15/16                      | Transactional store + durable `SKIP LOCKED` / `LISTEN` job queue + cron leases                                                                                                           | Shared DB budget              |
-| `clickhouse` | ClickHouse 26.x                       | Telemetry & analytics store (logs, traces, metrics, exceptions, profiles, RUM)                                                                                                           | Shared DB budget              |
+| Container        | Image / Binary                       | Role                                                                                                                                         |
+| :--------------- | :----------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app`            | Distroless `oneuptime` (`--role=all`) | HTTP/gRPC API, OTLP ingest with local-disk WAL, realtime broadcast, native Postgres job workers, ACME certificate API, and web frontends    |
+| `ingress`        | `packages/Nginx` + `oneuptime-ingress` | Reverse proxy and TLS termination; `oneuptime-ingress` syncs primary and custom-domain certificates from `app` and reloads Nginx             |
+| `postgres`       | PostgreSQL 15                        | Transactional store, durable `SKIP LOCKED` / `LISTEN` job queue, and cron leases                                                             |
+| `clickhouse`     | ClickHouse 26.x                      | Telemetry & analytics store (logs, traces, metrics, exceptions, profiles, RUM)                                                               |
+| `valkey`         | Valkey 9.x                           | Cache, distributed locks, and multi-replica Socket.IO pub/sub (`app` also runs with in-process `moka` cache when Valkey is omitted)          |
+| `probe-1`        | `oneuptime-probe`                    | Synthetic and network monitor probe                                                                                                          |
+| `global-runner`  | `oneuptime-runner`                   | Bundled global runbook and automation runner                                                                                                 |
+| `browser-runner` | `oneuptime-browser-runner`           | Isolated Playwright/Chromium synthetic browser monitor sidecar                                                                               |
+| `clamav`         | ClamAV (optional/bundled)            | File malware scanning                                                                                                                        |
 
-- **Total target RAM:** `<1.5 GB` (down from 7+ containers and 6–12 GB RAM).
-- **Zero mandatory Valkey/Redis, zero mandatory Nginx container, zero mandatory Kafka/NATS/MinIO.**
-- **Local persistent volumes** hold the ClickHouse WAL ring buffer and `object_store` blobs (screenshots, replays, source maps).
+- **Local persistent volumes** hold the ClickHouse WAL ring buffer, datastores, secrets, and `object_store` blobs (screenshots, replays, source maps).
+- See `docker-compose.base.yml` and `compose.quickstart.yml` for the authoritative service list and environment settings.
 
 ### 2. High-Availability (HA) & Optional Profiles
 

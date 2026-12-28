@@ -19,9 +19,8 @@
 //! pick, the runbooks it chooses from. The runbooks a rule names are its own choice, and are
 //! offered whoever owns them.
 //!
-//! The proposal is posted to the record's Slack, Microsoft Teams and Mattermost channels too,
-//! without the buttons Node added to approve or dismiss it there: approving a fix from a channel
-//! is not served by this server yet (#15545).
+//! The proposal is posted to the record's Slack, Microsoft Teams and Mattermost channels with
+//! interactive approve and dismiss buttons so responders can act on it directly from chat.
 
 use std::collections::HashSet;
 use std::sync::Arc;

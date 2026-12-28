@@ -1,4 +1,4 @@
-//! Native Rust OneUptime CLI (`ou-cli`, Phase 2.7 `#13728`, replacing `packages/CLI`).
+//! OneUptime CLI (`ou-cli`).
 //!
 //! Derives all 400+ dynamic API resource commands directly from `ou-schema-ir`, enforces
 //! same-server redirects on all HTTP calls, supports `json`/`yaml`/`table`/`wide`/`-q`

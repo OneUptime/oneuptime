@@ -1,4 +1,4 @@
-//! Standalone `oneuptime-home` binary serving `oneuptime.com` (Phase 1).
+//! Standalone `oneuptime-home` binary serving `oneuptime.com` (`ou-home`).
 
 use clap::Parser;
 use ou_config::{AppConfig, AppRole, ConfigWarning, EnvSource};

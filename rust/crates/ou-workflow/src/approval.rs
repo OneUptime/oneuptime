@@ -14,13 +14,12 @@
 //! every step of a resumed run that it resumed, so one reached after a wait
 //! timed out there before anyone was asked.
 //!
-//! Not ported: Node builds the Slack, Microsoft Teams and Mattermost cards
-//! and the mail for the targets in Notify Channels itself, and sends them.
-//! Here the targets are read as Node reads them, and each is handed a plain
-//! card through the integration backend (`request-approval-notify`), which
-//! delivers it. The step reports what it delivered, as Node's does. Where each
-//! card went is kept with the request, so that it says what became of the
-//! request once somebody decided or its time ran out ([`messages`]).
+//! Targets in Notify Channels are read as in Node 18.7.6 and delivered through
+//! the integration backend (`request-approval-notify`), which posts interactive
+//! approval cards (with Approve/Reject buttons) to Slack, Microsoft Teams, and
+//! Mattermost as well as email. The step reports what it delivered and records
+//! where each message went so it is updated once someone decides or the request
+//! times out ([`messages`]).
 
 mod messages;
 

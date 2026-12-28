@@ -15,9 +15,10 @@ use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
-/// Thin adapter around [`UnifiedVideoCallTokenStore`] (`#16127`, Node's `VideoCallOAuthTokenStore.ts`):
-/// - Acquires a distributed Valkey [`Semaphore`] lock (or PostgreSQL session advisory lock fallback)
-///   per `(provider, connectedAccountId)` — never an unbounded in-process `HashMap`.
+/// Thin adapter around [`UnifiedVideoCallTokenStore`] (`#16127`, Node 18.7.6 `VideoCallOAuthTokenStore.ts`):
+/// - Serializes per-`(provider, connectedAccountId)` refreshes using a PostgreSQL session advisory
+///   lock (or a distributed Valkey [`Semaphore`] when one is configured via `with_locks`) — never
+///   an unbounded in-process `HashMap`.
 /// - Re-reads the newest secrets across all active connections of the sign-in inside the lock.
 /// - Persists rotated refresh tokens to every active connection sharing the sign-in with 3-attempt
 ///   retry and never swallows persistence failures.

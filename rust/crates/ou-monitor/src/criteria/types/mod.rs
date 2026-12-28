@@ -280,7 +280,7 @@ pub(crate) fn judge_extended_filter_with_in_effect(
         monitor_type::LLM => judge_llm_filter(response, filter),
         other => {
             return Err(NotJudged(format!(
-                "checks of {other} monitors are judged by criteria not ported yet"
+                "OneUptime does not check {other} monitors"
             )));
         }
     };
@@ -1807,5 +1807,23 @@ mod tests {
         .ok()
         .flatten()
         .is_some());
+    }
+
+    #[test]
+    fn unsupported_monitor_type_reports_it_is_not_checked() -> Result<(), String> {
+        let now = Utc::now();
+        let err = match judge_extended_filter(
+            monitor("Manual", now),
+            &json!({}),
+            &filter_map(json!({
+                "checkOn": "Is Online",
+                "filterType": filter_type::TRUE
+            })),
+        ) {
+            Err(err) => err,
+            Ok(other) => return Err(format!("expected NotJudged for Manual, got {other:?}")),
+        };
+        assert_eq!(err.0, "OneUptime does not check Manual monitors");
+        Ok(())
     }
 }

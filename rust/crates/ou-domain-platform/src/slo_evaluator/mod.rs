@@ -1,7 +1,6 @@
 //! Unified SLO evaluation worker engine (`Slo:EvaluateSlos`, `#14461` Finding 1).
 //!
-//! Replaces the broken stub in `ou-workers/src/executors/monitors.rs` with the
-//! real, unified SLO engine sharing all math with [`crate::slo`]:
+//! Shares all SLI and burn-rate math with [`crate::slo`]:
 //! - Measures ALL 4 SLI types:
 //!   1. `Monitor Uptime`: honors `multiMonitorMode` (`AnyDown` vs `MonitorSecondsAverage`),
 //!      counts the time the status pages count (`slo::read_monitored_time`), honors configured

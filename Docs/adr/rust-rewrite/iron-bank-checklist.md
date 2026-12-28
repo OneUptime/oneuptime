@@ -1,6 +1,6 @@
 # Iron Bank Compatibility Checklist for Rust Images
 
-This checklist tracks parity requirements between the Rust distroless Dockerfiles (`rust/Dockerfile.oneuptime`, `rust/Dockerfile.oneuptime-home`) and OneUptime's Iron Bank Hardening pipeline (`IronBank/`, `Tests/Ops/IronBankApp.test.js`, `Tests/Ops/IronBankProjects.test.js`).
+This checklist tracks parity requirements between the shipped Rust Dockerfiles (`rust/Dockerfile.app`, `packages/Home/Dockerfile`, `rust/Dockerfile.probe`, `rust/Dockerfile.runner`, `rust/Dockerfile.oneuptime-agent`, `rust/Dockerfile.resource-ai-agent`, `rust/Dockerfile.sip-voice-gateway`, and `packages/Nginx/Dockerfile.tpl`) and OneUptime's Iron Bank Hardening pipeline (`IronBank/`, `Tests/Ops/IronBankApp.test.js`, `Tests/Ops/IronBankProjects.test.js`).
 
 ## Mandatory Requirements Before Iron Bank Cutover (Phase 8)
 
@@ -11,6 +11,6 @@ This checklist tracks parity requirements between the Rust distroless Dockerfile
 - [ ] **FIPS 140-3 Crypto Readiness:** Use `aws-lc-rs` (with FIPS mode feature toggle) for `rustls` TLS and symmetric/asymmetric crypto where required by federal deployments; keep `ou-crypto` legacy AES-256-CBC decryption strictly scoped to in-place database migration compatibility.
 - [ ] **SBOM & License Audit:** `rust/deny.toml` enforces SPDX-compliant licenses (`Apache-2.0`, `MIT`, `BSD-*`, `ISC`, `MPL-2.0`, `Zlib`, `Unicode-3.0`) and fails CI on known RustSec advisories (`cargo deny check`).
 - [ ] **Minimal Shared Libraries:**
-  - `oneuptime-home`, `oneuptime-probe`, `oneuptime-agent`, `oneuptime-cli`: fully static or glibc-only (`<50 MB`).
-  - `oneuptime` server: glibc + `ca-certificates` + `tzdata` (+ `libxmlsec1` when SAML feature is enabled per ADR-004, `<80 MB`).
+  - `oneuptime-home`, `oneuptime-probe`, `oneuptime-agent`, `oneuptime-cli`: fully static or minimal glibc/OpenSSL runtime (`<50 MB`).
+  - `oneuptime` server: glibc + `ca-certificates` + `tzdata` + OpenSSL (`ou-auth` verifies SAML 2.0 XML-DSig in pure Rust per the amended ADR-004, so no `libxmlsec1` or `libxml2` is linked).
 - [ ] **Zero Secrets or Test Assets in Image:** Never copy `Tests/`, `.git/`, `ee/` (in Community builds), or private keys into any build or runtime stage.

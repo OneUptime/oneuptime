@@ -1,8 +1,5 @@
 //! OneUptime Identity, Sessions, Passkeys/WebAuthn, OIDC, Google/Microsoft Sign-In,
-//! StatusPage/Dashboard/Form Private Auth, and Hardened SAML 2.0 Service Provider.
-//!
-//! Implements Phase 4.4 (#13733) and Phase 4.5 (#13734) with strict wire parity
-//! to OneUptime's Node.js Identity feature set.
+//! StatusPage/Dashboard/Form Private Auth, and Hardened SAML 2.0 Service Provider (`ou-auth`).
 
 pub mod account_links;
 pub mod account_mail;
