@@ -351,9 +351,16 @@ pub(super) fn member_run(
             WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE,
         ));
     }
+    let started_by_user_id = member.user_id.filter(|id| !id.trim().is_empty());
+    if !wf.is_enabled && started_by_user_id.is_none() {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            WORKFLOW_TURNED_OFF_MESSAGE,
+        ));
+    }
     Ok(ExecuteWorkflowRequest {
-        is_test_run: !wf.is_enabled,
-        started_by_user_id: Some(member.user_id),
+        is_test_run: !wf.is_enabled && started_by_user_id.is_some(),
+        started_by_user_id,
         ..run_request(wf.id, data)
     })
 }

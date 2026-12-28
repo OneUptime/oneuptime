@@ -65,6 +65,7 @@ const MAX_CONTAINERS_PER_ACCOUNT: usize = 10;
 const CONTAINER_STATES_KEY: &str = "containers";
 const OBJECT_READ_MAX_BYTES: usize = 10 * 1024 * 1024;
 const AZURE_STORAGE_SERVICE_VERSION: &str = "2023-11-03";
+const AZURE_MAX_BLOB_NAME_CHARS: usize = 1_024;
 const BLOB_LIST_MAX_RESULTS: usize = 5_000;
 const CONTAINER_LIST_MAX_PAGES: usize = 10;
 const GCS_LIST_MAX_RESULTS: usize = 1_000;
@@ -1237,15 +1238,10 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
     }
 
     async fn read_object_start(&self, key: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+        validate_object_key(key)?;
         let limit = max_bytes.min(OBJECT_READ_MAX_BYTES);
         if limit == 0 {
             return Ok(Vec::new());
-        }
-        if key.is_empty() || key.split('/').any(|seg| seg == "." || seg == "..") {
-            let prefix: String = key.chars().take(100).collect();
-            return Err(format!(
-                "The object \"{prefix}\" has a \".\" or \"..\" in its key and is not read."
-            ));
         }
         let call = self.call().await?;
         let range = format!("bytes=0-{}", limit - 1);
@@ -1352,11 +1348,31 @@ fn listed_query(listed: Listed<'_>) -> String {
     }
 }
 
-fn encode_blob_path(key: &str) -> String {
-    key.split('/')
+/// Rejects an empty object key or one containing a `.` or `..` path segment before it is
+/// placed into a request URL (URL normalization folds dot segments away, which could read a
+/// different object or container). Shared by S3, Azure Blob, and Google Cloud Storage readers.
+fn validate_object_key(key: &str) -> Result<(), String> {
+    if key.is_empty() || key.split('/').any(|seg| seg == "." || seg == "..") {
+        let prefix: String = key.chars().take(100).collect();
+        return Err(format!(
+            "The object \"{prefix}\" has a \".\" or \"..\" in its key and is not read."
+        ));
+    }
+    Ok(())
+}
+
+fn encode_blob_path(key: &str) -> Result<String, String> {
+    validate_object_key(key)?;
+    if key.chars().count() > AZURE_MAX_BLOB_NAME_CHARS {
+        return Err(format!(
+            "A blob's name is 1 to {AZURE_MAX_BLOB_NAME_CHARS} characters."
+        ));
+    }
+    Ok(key
+        .split('/')
         .map(|seg| utf8_percent_encode(seg, URI_COMPONENT).to_string())
         .collect::<Vec<_>>()
-        .join("/")
+        .join("/"))
 }
 
 /// Lists all Blob containers of an Azure Storage Account (`listAzureBlobContainers`).
@@ -1535,12 +1551,13 @@ impl ObjectStoreReader for AzureBlobObjectStoreReader {
     }
 
     async fn read_object_start(&self, key: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+        let encoded_path = encode_blob_path(key)?;
         let limit = max_bytes.min(OBJECT_READ_MAX_BYTES);
         if limit == 0 {
             return Ok(Vec::new());
         }
         let token = self.token().await?;
-        let url = format!("{}/{}", self.container_url, encode_blob_path(key));
+        let url = format!("{}/{encoded_path}", self.container_url);
         let range = format!("bytes=0-{}", limit - 1);
         match send_azure_http(
             &self.clouds,
@@ -1712,7 +1729,8 @@ impl ObjectStoreReader for GcsObjectStoreReader {
     }
 
     async fn read_object_start(&self, key: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
-        if key.is_empty() || key == "." || key == ".." || key.len() > GCS_MAX_OBJECT_NAME_BYTES {
+        validate_object_key(key)?;
+        if key.len() > GCS_MAX_OBJECT_NAME_BYTES {
             return Err(format!(
                 "An object's name is 1 to {GCS_MAX_OBJECT_NAME_BYTES} bytes, and not \".\" or \"..\"."
             ));
@@ -2081,7 +2099,35 @@ mod tests {
         assert!(validate_azure_container_name("bad--name").is_err());
         assert_eq!(decode_s3_url_key("dir/a+b%20c.csv"), "dir/a b c.csv");
         assert_eq!(unquote("\"abc\""), "abc");
-        assert_eq!(encode_blob_path("dir/a b/c.csv"), "dir/a%20b/c.csv");
+        assert_eq!(
+            encode_blob_path("dir/a b/c.csv").as_deref(),
+            Ok("dir/a%20b/c.csv")
+        );
+        assert_eq!(
+            encode_blob_path("dir/.hidden/file..v1.csv").as_deref(),
+            Ok("dir/.hidden/file..v1.csv")
+        );
+        for bad in [
+            "",
+            ".",
+            "..",
+            "./a.csv",
+            "../a.csv",
+            "a/./dot.csv",
+            "a/../up.csv",
+            "a/../../other/x.csv",
+            "a/.",
+            "a/..",
+        ] {
+            assert!(
+                encode_blob_path(bad).is_err_and(|err| {
+                    err.contains("has a \".\" or \"..\" in its key and is not read.")
+                }),
+                "dot-segment or empty blob key must be refused: {bad:?}"
+            );
+        }
+        let overlong = "a".repeat(AZURE_MAX_BLOB_NAME_CHARS + 1);
+        assert!(encode_blob_path(&overlong).is_err());
 
         let bad_tenant = conn_settings("azure", json!({"tenantId":"bad"}), json!({}));
         assert!(validate_azure_settings(&bad_tenant).is_err());
@@ -2684,6 +2730,23 @@ mod tests {
         assert_eq!(inside.folders, ["dir/a+b c/x & y/"]);
         assert_eq!(inside.next_token.as_deref(), Some("bm2"));
         assert!(az.read_object_start("a/b.csv", 0).await?.is_empty());
+        for bad in [
+            "a/./dot.csv",
+            "a/../up.csv",
+            "a/../../other/x.csv",
+            ".",
+            "..",
+        ] {
+            let err = az
+                .read_object_start(bad, 10)
+                .await
+                .err()
+                .ok_or("expected azure dot-segment refusal")?;
+            assert!(
+                err.contains("has a \".\" or \"..\" in its key and is not read."),
+                "unexpected azure error for {bad}: {err}"
+            );
+        }
         assert_eq!(az.read_object_start("a/b.csv", 5).await?, b"hello");
         assert!(az.read_object_start("empty.csv", 10).await?.is_empty());
         assert!(az.read_object_start("denied.csv", 10).await.is_err());
@@ -2708,6 +2771,8 @@ mod tests {
         assert_eq!(inside.objects[0].key, "dir/a+b c/1.csv");
         assert_eq!(inside.folders, ["dir/a+b c/x & y/"]);
         assert!(gcs.read_object_start("..", 10).await.is_err());
+        assert!(gcs.read_object_start("a/./dot.csv", 10).await.is_err());
+        assert!(gcs.read_object_start("a/../up.csv", 10).await.is_err());
         assert!(gcs.read_object_start("first.csv", 0).await?.is_empty());
         assert_eq!(gcs.read_object_start("first.csv", 5).await?, b"hello");
         assert!(gcs.read_object_start("empty.csv", 10).await?.is_empty());
@@ -3420,6 +3485,52 @@ mod tests {
             assert_eq!(account.plaintext_password_fields, known);
             state = account.next_state;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn azure_blob_reader_refuses_dot_segments_and_long_names() -> TestResult {
+        let clouds = Clouds::local("http://127.0.0.1:1", test_aws_keys())?;
+        let az_settings = conn_settings(
+            "azure",
+            json!({
+                "tenantId": "contoso.onmicrosoft.com",
+                "clientId": "11111111-2222-3333-4444-555555555555"
+            }),
+            json!({ "clientSecret": "test-secret" }),
+        );
+        let reader = AzureBlobObjectStoreReader::new(clouds, az_settings, "acmedata01", "watched")?;
+        for bad in [
+            "",
+            ".",
+            "..",
+            "./a.csv",
+            "../a.csv",
+            "a/./dot.csv",
+            "a/../up.csv",
+            "a/../../other/x.csv",
+            "a/.",
+            "a/..",
+        ] {
+            let err = reader
+                .read_object_start(bad, 64)
+                .await
+                .err()
+                .ok_or("expected Azure blob reader to reject dot segment or empty name")?;
+            assert!(
+                err.contains("has a \".\" or \"..\" in its key and is not read."),
+                "unexpected error for {bad:?}: {err}"
+            );
+            // Even a 0-byte read refuses dot-segment keys before touching the network.
+            assert!(reader.read_object_start(bad, 0).await.is_err());
+        }
+        let overlong = "x".repeat(AZURE_MAX_BLOB_NAME_CHARS + 1);
+        let err = reader
+            .read_object_start(&overlong, 64)
+            .await
+            .err()
+            .ok_or("expected Azure blob reader to reject overlong blob name")?;
+        assert!(err.contains("1024"), "unexpected overlong error: {err}");
         Ok(())
     }
 }

@@ -50,7 +50,8 @@ fn fixture() -> Fixture {
     state.register_member_token(
         "tok-runner",
         AuthenticatedMember {
-            user_id: "user-1".to_string(),
+            user_id: Some("user-1".to_string()),
+            api_key_id: None,
             project_id: "proj-1".to_string(),
             can_run_workflows: true,
             can_edit_workflows: true,
@@ -1135,7 +1136,8 @@ const WF_MISSING: &str = "6f9b2c1e-0000-4000-8000-000000000003";
 
 fn member(user: &str, project: &str, run: bool, edit: bool, read: bool) -> AuthenticatedMember {
     AuthenticatedMember {
-        user_id: user.to_string(),
+        user_id: Some(user.to_string()),
+        api_key_id: None,
         project_id: project.to_string(),
         can_run_workflows: run,
         can_edit_workflows: edit,
@@ -3310,7 +3312,8 @@ async fn member_routes_accept_uppercase_and_mixed_case_project_uuids() -> TestRe
     state.register_member_token(
         "tok-uuid",
         AuthenticatedMember {
-            user_id: "user-1".to_string(),
+            user_id: Some("user-1".to_string()),
+            api_key_id: None,
             project_id: project_lower.to_string(),
             can_run_workflows: true,
             can_edit_workflows: true,

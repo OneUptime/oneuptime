@@ -42,7 +42,8 @@ fn setup_state() -> (
     state.register_member_token(
         "tok-runner",
         AuthenticatedMember {
-            user_id: "user-1".to_string(),
+            user_id: Some("user-1".to_string()),
+            api_key_id: None,
             project_id: "proj-1".to_string(),
             can_run_workflows: true,
             can_edit_workflows: true,
@@ -52,7 +53,8 @@ fn setup_state() -> (
     state.register_member_token(
         "tok-viewer",
         AuthenticatedMember {
-            user_id: "user-2".to_string(),
+            user_id: Some("user-2".to_string()),
+            api_key_id: None,
             project_id: "proj-1".to_string(),
             can_run_workflows: false,
             can_edit_workflows: false,
