@@ -42,7 +42,9 @@ use ou_db_pg::{
     WorkflowTriggerEmitter,
 };
 use ou_domain_core::message_limits::{MessageLimitConfig, MessageLimits};
+use ou_http_kit::ssrf::SsrfPolicy;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::email_service::MailService;
 use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
@@ -776,6 +778,7 @@ impl PlatformDomainState {
         .with_rate_limits(rate_limits, env);
         state.mail_service = mail_service;
         state.external_calendar_reader = external_calendar_reader;
+        state.form_automations.webhook_policy = webhook_ssrf_policy(env);
         state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
         state.slack_connect = crate::slack_connect::SlackConnectApp::from_env(env);
         let shared_cache = Arc::clone(&oauth_states) as Arc<dyn CacheBackend>;
@@ -1065,6 +1068,13 @@ impl PlatformDomainState {
     /// Starts the workflow a form names on its On Submit page through `runs`.
     pub fn with_form_workflow_runs(mut self, runs: Arc<ou_workflow::PgRunQueue>) -> Self {
         self.form_automations.workflow_runs = Some(runs);
+        self
+    }
+
+    /// Sets the SSRF policy applied when a form's On Submit page posts to its webhook
+    /// (`ALLOW_PRIVATE_NETWORK_WEBHOOKS`, `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`).
+    pub fn with_form_webhook_policy(mut self, policy: SsrfPolicy) -> Self {
+        self.form_automations.webhook_policy = policy;
         self
     }
 

@@ -62,6 +62,7 @@ These sinks are covered, because the target is a URL an authenticated member of 
 - Project webhook notifications (incidents, alerts, monitors, on-call, scheduled maintenance, status page events)
 - On-call **user webhooks**
 - Status page webhook subscribers your team adds, from the dashboard, with an API key or by a workflow
+- Form **On Submit** webhooks
 
 **Not** covered, and never will be: **webhook subscribers who sign up on a status page**. Any visitor to a public status page can sign one up, so relaxing that sink would let anyone on the internet make your server POST into your private network. Their webhooks reach public addresses only, even after someone on your team edits one. This is not configurable.
 
