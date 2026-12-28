@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt;
 
 // ============================================================================
 // 4. Span & Log Exception Extraction (Pre-Scrub Fingerprint, Post-Scrub Storage)
@@ -439,7 +440,7 @@ pub struct LogExceptionContents {
 /// A log record as the ingest read it for the exception it may hold (Node's
 /// `collectExceptionFromLog`): as it arrived, before the scrub rules; as the rules left it,
 /// before the pipelines; and as stored, after both.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct LogRecordReadings<'a> {
     /// The record as it arrived, before the scrub rules.
     pub arrived: &'a LogItemV3,
@@ -456,6 +457,20 @@ pub struct LogRecordReadings<'a> {
     pub encryption_secret: &'a str,
     /// When the record is read.
     pub now: DateTime<Utc>,
+}
+
+impl fmt::Debug for LogRecordReadings<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LogRecordReadings")
+            .field("arrived", &self.arrived)
+            .field("scrub_changed", &self.scrub_changed)
+            .field("stored", &self.stored)
+            .field("pipelines", &self.pipelines)
+            .field("earlier_rules", &self.earlier_rules)
+            .field("encryption_secret", &"[REDACTED]")
+            .field("now", &self.now)
+            .finish()
+    }
 }
 
 /// Whether the scrub rules changed a record: its body, or any of its attributes (Node's
@@ -938,5 +953,50 @@ pub(super) fn non_empty_opt(s: &str) -> Option<String> {
         None
     } else {
         Some(s.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::{ScalarEntityKeys, SentAttributes};
+
+    #[test]
+    fn log_record_readings_debug_redacts_encryption_secret() {
+        let log = LogItemV3 {
+            id: String::new(),
+            created_at: String::new(),
+            project_id: String::new(),
+            primary_entity_id: String::new(),
+            primary_entity_type: None,
+            time: String::new(),
+            time_unix_nano: 0,
+            severity_text: String::new(),
+            severity_number: 0,
+            attributes: BTreeMap::new(),
+            sent: SentAttributes::default(),
+            entity_keys: Vec::new(),
+            scalar_entity_keys: ScalarEntityKeys::default(),
+            trace_id: None,
+            span_id: None,
+            session_id: String::new(),
+            body: None,
+            observed_time_unix_nano: None,
+            dropped_attributes_count: None,
+            flags: None,
+            retention_date: String::new(),
+        };
+        let readings = LogRecordReadings {
+            arrived: &log,
+            scrub_changed: false,
+            stored: &log,
+            pipelines: &[],
+            earlier_rules: None,
+            encryption_secret: "super-secret-installation-key-21424",
+            now: Utc::now(),
+        };
+        let rendered = format!("{readings:?}");
+        assert!(rendered.contains("encryption_secret: \"[REDACTED]\""));
+        assert!(!rendered.contains("super-secret-installation-key-21424"));
     }
 }
