@@ -195,6 +195,7 @@ impl GitSmartHttp {
                     return Err(CodeHostHttpError {
                         kind: error.kind,
                         status: error.status,
+                        retry_after: error.retry_after,
                         message: clean(&error.message, &[self.password.as_str()]),
                     });
                 }

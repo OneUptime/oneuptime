@@ -542,7 +542,14 @@ impl CodeFixBackendClient {
         &self,
         req: &OpenPullRequestRequest,
     ) -> Result<Value, CodeAgentError> {
-        let payload = serde_json::to_value(req).map_err(backend_failure("serialize PR request"))?;
+        let mut payload =
+            serde_json::to_value(req).map_err(backend_failure("serialize PR request"))?;
+        // Send Node 18.7.6 field spellings (`headRefName` / `baseRefName`) alongside
+        // `headBranch` / `baseBranch` so a newer Runner works with servers not yet upgraded (#21731).
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("headRefName".to_string(), json!(req.head_branch));
+            obj.insert("baseRefName".to_string(), json!(req.base_branch));
+        }
         self.post_until_answered("/api/ai-agent-data/open-pull-request", payload)
             .await
             .map_err(|(_, err)| err)

@@ -130,6 +130,58 @@ async fn investigation_starter_covers_product_off_cooldown_and_error_skip_paths(
             .is_cooling_down(project_id, RuleEntity::Incident, &rec, 30)
             .await?
     );
+    // #21728: Terminal Error or Cancelled investigations (nextAttemptAt IS NULL) do NOT start
+    // cooldown, since there is no analysis for subsequent incidents/alerts to reuse.
+    for status in ["Error", "Cancelled"] {
+        sqlx::query(
+            r#"INSERT INTO "AIRun" (
+                   "_id", "version", "projectId", "runType", "status",
+                   "monitorId", "triggeredByIncidentId", "nextAttemptAt"
+               ) VALUES ($1, 1, $2, 'Investigation', $3, $4, $5, NULL)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(status)
+        .bind(monitor_id)
+        .bind(inc_id)
+        .execute(&pool)
+        .await?;
+    }
+    assert!(
+        !starter
+            .is_cooling_down(project_id, RuleEntity::Incident, &rec, 30)
+            .await?,
+        "terminal Error/Cancelled runs must not suppress subsequent investigations"
+    );
+    // An Error run that IS scheduled to retry (nextAttemptAt IS NOT NULL) still cools down.
+    let retrying_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status",
+               "monitorId", "triggeredByIncidentId", "nextAttemptAt"
+           ) VALUES ($1, 1, $2, 'Investigation', 'Error', $3, $4, now() + interval '1 minute')"#,
+    )
+    .bind(retrying_id)
+    .bind(project_id)
+    .bind(monitor_id)
+    .bind(inc_id)
+    .execute(&pool)
+    .await?;
+    assert!(
+        starter
+            .is_cooling_down(project_id, RuleEntity::Incident, &rec, 30)
+            .await?,
+        "retrying Error run should still hold cooldown"
+    );
+    sqlx::query(r#"DELETE FROM "AIRun" WHERE "_id" = $1"#)
+        .bind(retrying_id)
+        .execute(&pool)
+        .await?;
+    assert!(
+        !starter
+            .is_cooling_down(project_id, RuleEntity::Incident, &rec, 30)
+            .await?
+    );
     sqlx::query(
         r#"INSERT INTO "AIRun" (
                "_id", "version", "projectId", "runType", "status",

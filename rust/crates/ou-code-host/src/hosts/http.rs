@@ -200,6 +200,8 @@ pub struct CodeHostHttpError {
     pub message: String,
     /// The server's status, when it answered.
     pub status: Option<u16>,
+    /// Delay requested by the server's `Retry-After` header, when present.
+    pub retry_after: Option<Duration>,
 }
 
 impl CodeHostHttpError {
@@ -209,12 +211,19 @@ impl CodeHostHttpError {
             kind,
             message: message.into(),
             status: None,
+            retry_after: None,
         }
     }
 
     /// The error, with the status the server answered.
     pub fn with_status(mut self, status: u16) -> Self {
         self.status = Some(status);
+        self
+    }
+
+    /// The error, with the `Retry-After` wait requested by the server.
+    pub fn with_retry_after(mut self, retry_after: Duration) -> Self {
+        self.retry_after = Some(retry_after);
         self
     }
 
@@ -491,7 +500,9 @@ pub(crate) fn header_map(
                 format!("Refused to send a request to {host} with an invalid header name."),
             )
         })?;
-        let header_value = HeaderValue::from_str(value).map_err(|_| {
+        // HeaderValue::from_bytes preserves non-ASCII UTF-8 bytes (RFC 7230 obs-text, e.g.
+        // customer headers with accented letters) while still rejecting CR/LF and control chars.
+        let header_value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| {
             CodeHostHttpError::new(
                 CodeHostHttpErrorKind::Rejected,
                 format!(
@@ -1068,6 +1079,25 @@ mod tests {
             .err()
             .ok_or("expected TooLarge")?;
         assert_eq!(too_big.kind, CodeHostHttpErrorKind::TooLarge);
+        Ok(())
+    }
+
+    #[test]
+    fn header_map_allows_utf8_obs_text_and_rejects_crlf() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let headers = vec![("X-Team".to_string(), "Équipe".to_string())];
+        let map = header_map(&headers, "git.example.test")?;
+        assert_eq!(
+            map.get("x-team").map(HeaderValue::as_bytes),
+            Some("Équipe".as_bytes())
+        );
+
+        let bad = vec![("X-Bad".to_string(), "val\r\ninjected".to_string())];
+        let err = header_map(&bad, "git.example.test")
+            .err()
+            .ok_or("expected CRLF header to be rejected")?;
+        assert_eq!(err.kind, CodeHostHttpErrorKind::Rejected);
+        assert!(err.message.contains("x-bad"), "{}", err.message);
         Ok(())
     }
 }

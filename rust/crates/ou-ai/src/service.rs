@@ -302,6 +302,13 @@ pub trait ProjectLlm: Send + Sync + fmt::Debug {
         None
     }
 
+    /// [`NO_LLM_PROVIDER_MESSAGE`] when `project_id` has no usable LLM provider configured, or
+    /// `None` when a provider is available (or on transient read errors, since
+    /// `execute_with_logging` enforces provider resolution again on the call).
+    async fn missing_provider_refusal_message(&self, _project_id: Uuid) -> Option<String> {
+        None
+    }
+
     /// [`PROJECT_AI_CREDITS_USED_UP_MESSAGE`] when a billed AI call in `project_id` would be
     /// refused for want of AI credits (`WorkspaceAiRefusal.getCreditsRefusal`), or `None` when
     /// it may run. Fails open on transient read errors since `execute_with_logging` enforces
@@ -1558,6 +1565,21 @@ impl ProjectLlm for AiService {
         AiService::reached_project_daily_limit(self, project_id, Utc::now())
             .await
             .map(|status| project_daily_limit_message(&status))
+    }
+
+    async fn missing_provider_refusal_message(&self, project_id: Uuid) -> Option<String> {
+        match provider_for_project(self.providers.as_ref(), project_id).await {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(NO_LLM_PROVIDER_MESSAGE.to_owned()),
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    %error,
+                    "AI: could not check LLM provider for chat pre-check; not stopping"
+                );
+                None
+            }
+        }
     }
 
     async fn credits_refusal_message(&self, project_id: Uuid) -> Option<String> {

@@ -52,7 +52,10 @@ use crate::project_llm_backend::{
 };
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_shared::{offer_reader, RunShared};
-use crate::service::{ProjectLlm, PROJECT_AI_CREDITS_USED_UP_MESSAGE};
+use crate::service::{
+    ProjectLlm, NO_LLM_PROVIDER_MESSAGE, PINNED_LLM_PROVIDER_GONE_MESSAGE,
+    PROJECT_AI_CREDITS_USED_UP_MESSAGE,
+};
 use crate::tool_answers::redact_tool_answer;
 use crate::tool_frame::{fit_to_frame, frame};
 
@@ -306,7 +309,11 @@ fn join_record_title(number: &str, title: &str) -> String {
 /// directly (`WorkspaceAiRefusal.getRefusalMessage`).
 pub fn extract_chat_refusal_message(message: &str) -> Option<String> {
     let trimmed = message.trim();
-    if trimmed == PROJECT_AI_CREDITS_USED_UP_MESSAGE || trimmed == AI_DISABLED_MESSAGE {
+    if trimmed == PROJECT_AI_CREDITS_USED_UP_MESSAGE
+        || trimmed == AI_DISABLED_MESSAGE
+        || trimmed == NO_LLM_PROVIDER_MESSAGE
+        || trimmed == PINNED_LLM_PROVIDER_GONE_MESSAGE
+    {
         return Some(trimmed.to_owned());
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -330,6 +337,9 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
     async fn check_before_answering(&self, project_id: Uuid) -> Option<String> {
         if !self.llm.is_project_ai_enabled(project_id).await {
             return Some(AI_DISABLED_MESSAGE.to_owned());
+        }
+        if let Some(msg) = self.llm.missing_provider_refusal_message(project_id).await {
+            return Some(msg);
         }
         if let Some(msg) = self
             .llm

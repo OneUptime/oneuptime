@@ -1010,10 +1010,11 @@ pub(super) fn http_utc_date(year: i32, month: &str, day: u32, time: &str) -> Opt
 pub(super) struct ProviderCall<'a> {
     pub(super) policy: &'a SsrfPolicy,
     pub(super) attempt: &'a RetryConfig,
+    pub(super) method: http::Method,
     pub(super) endpoint: &'a str,
     pub(super) resolved_ips: &'a [IpAddr],
     pub(super) headers: &'a HeaderMap,
-    pub(super) body: Bytes,
+    pub(super) body: Option<Bytes>,
 }
 
 /// The model each OpenAI-compatible server listed first, by whose list it was

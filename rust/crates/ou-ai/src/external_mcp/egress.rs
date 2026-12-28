@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use http::header::{HeaderName, HeaderValue};
 use ou_http_kit::egress::{check_address, BlockedAddress};
 use ou_http_kit::{
     causes, certificate_name_mismatch, certificate_problem, connecting_within,
@@ -236,7 +237,22 @@ impl McpEgress {
         let client = builder.build().map_err(failed)?;
         let mut request = client.request(method, url);
         for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
+            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+                McpError::new(
+                    FailureKind::Other,
+                    format!("Header \"{name}\" has an invalid header name."),
+                )
+            })?;
+            // HeaderValue::from_bytes allows non-ASCII UTF-8 bytes (RFC 7230 obs-text, e.g.
+            // `X-Team: Équipe`) just as Node's HTTP client sent them, while still rejecting
+            // CR/LF and control characters.
+            let header_value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| {
+                McpError::new(
+                    FailureKind::Other,
+                    format!("Header \"{name}\" contains invalid characters."),
+                )
+            })?;
+            request = request.header(header_name, header_value);
         }
         if let Some(body) = body {
             request = request.body(body);
@@ -520,6 +536,66 @@ mod tests {
         assert_eq!(err.kind, FailureKind::NotAnMcpServer);
         assert_eq!(err.status, Some(302));
         assert!(err.message.contains("redirect"), "{}", err.message);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn send_preserves_non_ascii_utf8_header_values_and_refuses_crlf(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let received = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+        let received_bg = Arc::clone(&received);
+        let server = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt as _;
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                if let Ok(n) = stream.read(&mut buf).await {
+                    buf.truncate(n);
+                    *received_bg.lock().await = buf;
+                }
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .await;
+            }
+        });
+        let allow_ip =
+            AllowlistEntry::parse("127.0.0.1").ok_or("failed to parse loopback allowlist")?;
+        let egress = McpEgress {
+            block_private: false,
+            allowlist: vec![allow_ip],
+            ..McpEgress::default()
+        };
+        let answer = egress
+            .send(
+                reqwest::Method::POST,
+                &format!("http://127.0.0.1:{}/mcp", addr.port()),
+                &[("X-Team".to_string(), "Équipe".to_string())],
+                Some("{}".to_string()),
+                1024,
+            )
+            .await?;
+        assert_eq!(answer.status, 200);
+        let _ = server.await;
+        let raw = received.lock().await;
+        let expected = "Équipe".as_bytes();
+        assert!(
+            raw.windows(expected.len()).any(|w| w == expected),
+            "expected UTF-8 header value bytes in raw request"
+        );
+
+        let crlf_err = egress
+            .send(
+                reqwest::Method::POST,
+                &format!("http://127.0.0.1:{}/mcp", addr.port()),
+                &[("X-Bad".to_string(), "one\r\ntwo".to_string())],
+                Some("{}".to_string()),
+                1024,
+            )
+            .await
+            .err()
+            .ok_or("expected CRLF header refusal")?;
+        assert!(crlf_err.message.contains("X-Bad"), "{}", crlf_err.message);
         Ok(())
     }
 }

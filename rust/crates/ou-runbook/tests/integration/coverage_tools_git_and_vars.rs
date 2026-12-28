@@ -1055,6 +1055,7 @@ async fn code_fix_git_log_and_pull_request_opener_cover_errors_debug_and_codeown
     transport.responses.lock().push_back(Err(CodeHostHttpError {
         kind: CodeHostHttpErrorKind::Conflict,
         status: Some(409),
+        retry_after: None,
         message: "already exists".to_string(),
     }));
     let conflict = open_on_code_host(

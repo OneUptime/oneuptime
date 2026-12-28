@@ -1414,3 +1414,127 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn runner_completes_llm_and_open_pr_against_node_18_7_6_wire_shapes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Mock server enforcing Node 18.7.6's exact AIAgentDataAPI request validation and response
+    // shapes: `tools[0].inputSchema` required, completion returned under `message.{content, toolCalls}`,
+    // and `open-pull-request` requiring `headRefName` and `baseRefName` (#21731).
+    let router = Router::new()
+        .route(
+            "/api/ai-agent-data/llm-completion",
+            post(|Json(body): Json<Value>| async move {
+                let tools = body
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let valid = tools.first().is_some_and(|tool| {
+                    tool.get("name").and_then(Value::as_str).is_some()
+                        && tool.get("description").and_then(Value::as_str).is_some()
+                        && tool.get("inputSchema").is_some_and(Value::is_object)
+                });
+                if !valid {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "message": "tools[0] must carry string name, string description and an inputSchema object"
+                        })),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "message": {
+                            "content": "Updated timeout to 5000.",
+                            "toolCalls": [{
+                                "id": "call-1",
+                                "name": "read_file",
+                                "arguments": { "path": "src/db.js" }
+                            }]
+                        },
+                        "contextWindowTokens": 128000
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/api/ai-agent-data/open-pull-request",
+            post(|Json(body): Json<Value>| async move {
+                let head = body
+                    .get("headRefName")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let base = body
+                    .get("baseRefName")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                if head.is_none() || base.is_none() {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "message": "The request names no headRefName. Send the name of the branch."
+                        })),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "pullRequestUrl": "https://gitlab.example.test/acme/api/-/merge_requests/99",
+                        "pullRequestNumber": 99
+                    })),
+                )
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = CodeFixBackendClient::new(&format!("http://{addr}"), "agent-18-8", "secret-key")?;
+    let tool = LlmToolDefinition {
+        name: "read_file".to_string(),
+        description: "Reads a file".to_string(),
+        parameters: json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        }),
+    };
+    let user_msg = LlmMessage {
+        role: "user".to_string(),
+        content: "Fix timeout".to_string(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    };
+    let completion =
+        CodeAgentServer::llm_completion(&client, "task-1", &[user_msg], &[tool]).await?;
+    assert_eq!(completion.content, "Updated timeout to 5000.");
+    assert_eq!(completion.tool_calls.len(), 1);
+    assert_eq!(completion.tool_calls[0].name, "read_file");
+    assert_eq!(completion.context_window_tokens, Some(128_000));
+
+    let pr_url = CodeAgentServer::open_pull_request(
+        &client,
+        &OpenPullRequestRequest {
+            task_id: "task-1".to_string(),
+            code_repository_id: "repo-1".to_string(),
+            head_branch: "oneuptime-task-1-abcdef01".to_string(),
+            base_branch: "main".to_string(),
+            title: "Fix timeout".to_string(),
+            body: "Updates PAYMENT_TIMEOUT_MS.".to_string(),
+            ..OpenPullRequestRequest::default()
+        },
+    )
+    .await?;
+    assert_eq!(
+        pr_url,
+        "https://gitlab.example.test/acme/api/-/merge_requests/99"
+    );
+
+    server.abort();
+    Ok(())
+}

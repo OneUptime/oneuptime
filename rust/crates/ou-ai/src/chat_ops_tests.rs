@@ -27,6 +27,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[derive(Debug)]
 struct MockChatLlm {
     ai_enabled: bool,
+    missing_provider_msg: Option<String>,
     daily_limit_msg: Option<String>,
     credits_msg: Option<String>,
     mode: &'static str,
@@ -37,6 +38,7 @@ impl MockChatLlm {
     fn ok_with_tool() -> Self {
         Self {
             ai_enabled: true,
+            missing_provider_msg: None,
             daily_limit_msg: None,
             credits_msg: None,
             mode: "tool_then_answer",
@@ -53,6 +55,10 @@ impl ProjectLlm for MockChatLlm {
         } else {
             Err(DbError::BadData(AI_DISABLED_MESSAGE.to_string()))
         }
+    }
+
+    async fn missing_provider_refusal_message(&self, _project_id: Uuid) -> Option<String> {
+        self.missing_provider_msg.clone()
     }
 
     async fn reached_project_daily_limit_message(&self, _project_id: Uuid) -> Option<String> {
@@ -277,6 +283,26 @@ async fn live_chat_ai_answerer_covers_gates_channel_lookup_tools_refusals_and_su
     assert_eq!(
         daily.check_before_answering(project_id).await.as_deref(),
         Some("daily limit")
+    );
+
+    let no_provider = make_answerer(MockChatLlm {
+        missing_provider_msg: Some(crate::service::NO_LLM_PROVIDER_MESSAGE.to_string()),
+        ..MockChatLlm::ok_with_tool()
+    });
+    assert_eq!(
+        no_provider
+            .check_before_answering(project_id)
+            .await
+            .as_deref(),
+        Some(crate::service::NO_LLM_PROVIDER_MESSAGE)
+    );
+    assert_eq!(
+        extract_chat_refusal_message(crate::service::NO_LLM_PROVIDER_MESSAGE).as_deref(),
+        Some(crate::service::NO_LLM_PROVIDER_MESSAGE)
+    );
+    assert_eq!(
+        extract_chat_refusal_message(crate::service::PINNED_LLM_PROVIDER_GONE_MESSAGE).as_deref(),
+        Some(crate::service::PINNED_LLM_PROVIDER_GONE_MESSAGE)
     );
 
     let no_credits = make_answerer(MockChatLlm {

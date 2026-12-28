@@ -737,7 +737,8 @@ impl InvestigationStarter<'_> {
                    SELECT 1 FROM "AIRun"
                     WHERE "projectId" = $1 AND "monitorId" = ANY($2)
                       AND "runType" = 'Investigation' AND "createdAt" > $3
-                      AND {} IS NOT NULL AND {other} IS NULL AND "deletedAt" IS NULL)"#,
+                      AND {} IS NOT NULL AND {other} IS NULL AND "deletedAt" IS NULL
+                      AND NOT ("status" IN ('Error', 'Cancelled') AND "nextAttemptAt" IS NULL))"#,
             run_column(entity)
         );
         sqlx::query_scalar(AssertSqlSafe(sql.as_str()))
