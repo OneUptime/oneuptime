@@ -433,3 +433,113 @@ async fn a_blank_row_of_resolved_by_attributes_resolves_no_group() -> Result<(),
     }
     Ok(())
 }
+
+/// Issue #21670: a Ceph, Kubernetes, Host or Metrics monitor whose settings name neither a query
+/// nor a formula nor a PromQL expression is refused as NotJudged rather than evaluated with no
+/// data points (which would falsely trigger `onNoDataPolicy: Trigger`).
+#[tokio::test]
+async fn a_metric_monitor_without_queries_is_not_evaluated() -> Result<(), TestError> {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let on_no_data_trigger = json!({
+        "checkOn": "Metric Value",
+        "filterType": "Greater Than",
+        "value": 90,
+        "metricMonitorOptions": { "metricAlias": "a", "onNoDataPolicy": "Trigger" },
+    });
+    for (mtype, key, step) in [
+        (
+            monitor_type::CEPH,
+            "cephMonitor",
+            json!({ "clusterIdentifier": "ceph-prod" }),
+        ),
+        (
+            monitor_type::KUBERNETES,
+            "kubernetesMonitor",
+            json!({ "clusterIdentifier": "k8s-prod" }),
+        ),
+        (monitor_type::HOST, "hostMonitor", json!({})),
+        (monitor_type::METRICS, "metricMonitor", json!({})),
+        (
+            monitor_type::METRICS,
+            "metricMonitor",
+            json!({ "metricViewConfig": { "queryConfigs": [], "formulaConfigs": [] } }),
+        ),
+        (
+            monitor_type::METRICS,
+            "metricMonitor",
+            json!({
+                "metricViewConfig": {
+                    "queryConfigs": [{ "metricAliasData": { "metricVariable": "a" }, "metricQueryData": { "filterData": {} } }],
+                    "formulaConfigs": [],
+                }
+            }),
+        ),
+    ] {
+        let monitor = project
+            .monitor(mtype, (key, step.clone()), on_no_data_trigger.clone())
+            .await?;
+        assert_eq!(
+            project.incidents_opened(monitor, project.now).await?,
+            0,
+            "{mtype} {step}"
+        );
+        let events = project.events_of_check(monitor, project.now).await?;
+        assert_eq!(events.len(), 1, "{mtype} {step}: {events:?}");
+        assert_eq!(events[0]["type"], "not-evaluated", "{mtype} {step}");
+        let message = events[0]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("has no settings that say what it checks"),
+            "{mtype} {step}: {message}"
+        );
+    }
+
+    // A step that DOES name a query (or a formula) is still evaluated normally.
+    let with_query = json!({
+        "metricViewConfig": {
+            "queryConfigs": [{
+                "metricAliasData": { "metricVariable": "a" },
+                "metricQueryData": { "filterData": { "metricName": "cpu.usage" } },
+            }],
+            "formulaConfigs": [],
+        }
+    });
+    let mon_q = project
+        .monitor(
+            monitor_type::METRICS,
+            ("metricMonitor", with_query),
+            on_no_data_trigger.clone(),
+        )
+        .await?;
+    let _ = project.incidents_opened(mon_q, project.now).await?;
+    let events_q = project.events_of_check(mon_q, project.now).await?;
+    assert!(
+        events_q.iter().all(|e| e["type"] != "not-evaluated"),
+        "step with a query should be evaluated: {events_q:?}"
+    );
+
+    let with_formula = json!({
+        "metricViewConfig": {
+            "queryConfigs": [],
+            "formulaConfigs": [{
+                "metricAliasData": { "metricVariable": "f" },
+                "metricFormulaData": { "metricFormula": "1 + 1" },
+            }],
+        }
+    });
+    let mon_f = project
+        .monitor(
+            monitor_type::METRICS,
+            ("metricMonitor", with_formula),
+            on_no_data_trigger,
+        )
+        .await?;
+    let _ = project.incidents_opened(mon_f, project.now).await?;
+    let events_f = project.events_of_check(mon_f, project.now).await?;
+    assert!(
+        events_f.iter().all(|e| e["type"] != "not-evaluated"),
+        "step with a formula should be evaluated: {events_f:?}"
+    );
+    Ok(())
+}

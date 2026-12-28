@@ -488,7 +488,19 @@ impl TelemetryMonitorEvaluator {
         let query_configs = view_config
             .and_then(|vc| vc.get("queryConfigs"))
             .and_then(Value::as_array);
+        let formula_configs = view_config
+            .and_then(|vc| vc.get("formulaConfigs"))
+            .and_then(Value::as_array);
         let StepQueries { specs, group_by } = queries_of_step(query_configs, cfg, mtype);
+        let parsed_formulas = named_formulas(formula_configs);
+        let has_query = specs.iter().any(|spec| spec.metric_name.is_some());
+        let has_formula = parsed_formulas
+            .iter()
+            .any(|(_, formula)| !formula.trim().is_empty());
+        if !has_query && !has_formula {
+            let why = format!("This {mtype} monitor has no settings that say what it checks.");
+            return Err(NotJudged(why).into());
+        }
         let names = specs.iter().filter_map(|spec| spec.metric_name.clone());
         let names: Vec<String> = names.collect();
         let catalog = load_metric_catalog(&self.pool, project_id, &names).await;
@@ -563,15 +575,11 @@ impl TelemetryMonitorEvaluator {
             None => false,
         };
 
-        let formula_configs = view_config
-            .and_then(|vc| vc.get("formulaConfigs"))
-            .and_then(Value::as_array);
         let zero_fill = ZeroFill::new(
             bucket_secs.map(longest_bucket_ms),
             now.timestamp_millis(),
             counting,
         );
-        let parsed_formulas = named_formulas(formula_configs);
         append_formulas(&parsed_formulas, &zero_fill, is_grouped, &mut named_series);
         let metric_results: Vec<Value> = named_series
             .iter()

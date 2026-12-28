@@ -1846,7 +1846,10 @@ async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
     let reply = fx
         .post(uri)
         .by_member()
-        .json(json!({ "monitorTemplateId": TEMPLATE.to_ascii_uppercase() }))
+        .json(json!({
+            "monitorTemplateId": TEMPLATE.to_ascii_uppercase(),
+            "allLinkedToTemplate": true,
+        }))
         .send()
         .await?;
     reply.assert_ok();
@@ -1862,6 +1865,61 @@ async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
     assert_eq!(stored.status, "Queued");
     assert_eq!(stored.settings.kind, "link");
     assert_eq!(stored.target_monitor_ids, vec![MONITOR]);
+
+    // Issue #21675: without `allLinkedToTemplate: true`, missing, null, or non-list `monitorIds`
+    // must be refused instead of silently applying the change to every monitor linked to the
+    // template.
+    for body in [
+        json!({ "monitorTemplateId": TEMPLATE }),
+        json!({
+            "monitorTemplateId": TEMPLATE,
+            "settings": { "kind": "unlink", "clearTemplateSettings": true },
+        }),
+        json!({
+            "monitorTemplateId": TEMPLATE,
+            "monitorIds": null,
+            "settings": { "kind": "unlink", "clearTemplateSettings": true },
+        }),
+        json!({
+            "monitorTemplateId": TEMPLATE,
+            "monitorIds": MONITOR,
+            "settings": { "kind": "unlink", "clearTemplateSettings": true },
+        }),
+        json!({
+            "monitorTemplateId": TEMPLATE,
+            "allLinkedToTemplate": false,
+            "settings": { "kind": "unlink", "clearTemplateSettings": true },
+        }),
+        json!({
+            "monitorTemplateId": TEMPLATE,
+            "monitorIds": [],
+            "settings": { "kind": "unlink", "clearTemplateSettings": true },
+        }),
+    ] {
+        fx.post(uri)
+            .by_member()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "Select the monitors to change, then try again.",
+            );
+    }
+
+    // Explicit `monitorIds` list still succeeds.
+    let explicit = fx
+        .post(uri)
+        .by_member()
+        .json(json!({
+            "monitorTemplateId": TEMPLATE,
+            "monitorIds": [MONITOR],
+            "settings": { "kind": "unlink", "clearTemplateSettings": true },
+        }))
+        .send()
+        .await?;
+    explicit.assert_ok();
+    assert_eq!(explicit.json["change"]["progress"]["total"], 1);
 
     // deleteTemplateWhenDone requires Delete on MonitorTemplate (`#13942`).
     fx.make_member(&["EditProjectMonitor", "ReadMonitorTemplate"]);

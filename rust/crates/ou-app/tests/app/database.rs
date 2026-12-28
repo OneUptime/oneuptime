@@ -1996,3 +1996,217 @@ async fn the_server_notes_for_which_projects_it_stored_security_data() -> TestRe
     assert_eq!(noted.get(1), Some(&(began - 3_600_000)));
     Ok(())
 }
+
+/// Issue #21671: turning monitoring off while a monitor is down with an open auto-resolvable
+/// incident records the actor-attributed "turned off monitoring" status event BEFORE resolving
+/// the incident flips the monitor back to Operational.
+#[tokio::test]
+async fn turning_monitoring_off_records_the_switch_before_auto_resolving_incidents() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[]);
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let database = AppDatabase::new(&env, &datastores)?;
+    let pool = &datastores.postgres;
+    let svc = database.service();
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let op_status = Uuid::new_v4();
+    let off_status = Uuid::new_v4();
+    let open_state = Uuid::new_v4();
+    let resolved_state = Uuid::new_v4();
+    let severity_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    let tpl_id = Uuid::new_v4().to_string();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'SwitchTrace', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("switch-trace-{}", project_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Alice Operator', $3, NOW(), NOW())"#,
+    )
+    .bind(user_id)
+    .bind(format!("alice-{}@example.test", user_id.simple()))
+    .bind(format!("alice-{}", user_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $3, 'Operational', $4, '#2ab57d', 1, TRUE, FALSE, NOW(), NOW()),
+                  ($2, 1, $3, 'Offline', $5, '#e53e3e', 2, FALSE, TRUE, NOW(), NOW())"#,
+    )
+    .bind(op_status)
+    .bind(off_status)
+    .bind(project_id)
+    .bind(format!("op-{}", op_status.simple()))
+    .bind(format!("off-{}", off_status.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $3, 'Investigating', $4, '#e53e3e', 1, TRUE, FALSE, NOW(), NOW()),
+                  ($2, 1, $3, 'Resolved', $5, '#2ab57d', 2, FALSE, TRUE, NOW(), NOW())"#,
+    )
+    .bind(open_state)
+    .bind(resolved_state)
+    .bind(project_id)
+    .bind(format!("inv-{}", open_state.simple()))
+    .bind(format!("res-{}", resolved_state.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Critical', $3, '#e53e3e', 1, NOW(), NOW())"#,
+    )
+    .bind(severity_id)
+    .bind(project_id)
+    .bind(format!("crit-{}", severity_id.simple()))
+    .execute(pool)
+    .await?;
+
+    let steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "defaultMonitorStatusId": op_status.to_string(),
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorDestination": { "_type": "URL", "value": "https://example.test" },
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-down",
+                                    "name": "Down",
+                                    "filterCondition": "All",
+                                    "changeMonitorStatus": true,
+                                    "createIncidents": true,
+                                    "monitorStatusId": off_status.to_string(),
+                                    "filters": [{ "checkOn": "Is Online", "filterType": "False" }],
+                                    "incidents": [{
+                                        "id": tpl_id,
+                                        "title": "Site down",
+                                        "autoResolveIncident": true
+                                    }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps", "disableActiveMonitoring", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Checkout', $3, 'Website', $4, $5, FALSE, NOW(), NOW())"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .bind(format!("checkout-{}", monitor_id.simple()))
+    .bind(off_status)
+    .bind(&steps)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatusTimeline" ("_id", "version", "projectId", "monitorId", "monitorStatusId", "startsAt", "isMonitoringOff", "isOwnerNotified", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, NOW() - INTERVAL '5 minutes', FALSE, TRUE, NOW() - INTERVAL '5 minutes', NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(monitor_id)
+    .bind(off_status)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "changeMonitorStatusToId", "createdCriteriaId", "createdIncidentTemplateId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Site down', $3, $4, $5, $6, 'crit-down', $7, NOW(), NOW())"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(format!("site-down-{}", incident_id.simple()))
+    .bind(open_state)
+    .bind(severity_id)
+    .bind(off_status)
+    .bind(&tpl_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(incident_id)
+        .bind(monitor_id)
+        .execute(pool)
+        .await?;
+
+    let monitor_table = find_table("Monitor").ok_or("Monitor table")?;
+    let mut actor = InteractionProps::root();
+    actor.tenant_id = Some(project_id.to_string());
+    actor.user_id = Some(user_id.to_string());
+    svc.update_one_by_id(
+        monitor_table,
+        monitor_id,
+        json!({ "disableActiveMonitoring": true })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        None,
+        &actor,
+    )
+    .await?;
+
+    type TimelineEventRow = (Uuid, Option<bool>, Option<Uuid>, Option<String>);
+    let events: Vec<TimelineEventRow> = sqlx::query_as(
+        r#"SELECT "monitorStatusId", "isMonitoringOff", "createdByUserId", "rootCause"
+           FROM "MonitorStatusTimeline"
+           WHERE "monitorId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "startsAt" ASC, "createdAt" ASC"#,
+    )
+    .bind(monitor_id)
+    .fetch_all(pool)
+    .await?;
+
+    assert_eq!(
+        events.len(),
+        3,
+        "expected Offline, Offline(monitoring off by Alice), Operational(monitoring off); got: {events:?}"
+    );
+    assert_eq!(events[0].0, off_status);
+    assert_eq!(events[0].1, Some(false));
+
+    assert_eq!(events[1].0, off_status);
+    assert_eq!(events[1].1, Some(true));
+    assert_eq!(events[1].2, Some(user_id));
+    let switch_cause = events[1].3.as_deref().unwrap_or_default();
+    assert!(
+        switch_cause.contains("turned off monitoring."),
+        "missing switch reason: {switch_cause}"
+    );
+    assert!(
+        switch_cause.contains("Alice Operator"),
+        "missing actor name in switch reason: {switch_cause}"
+    );
+
+    assert_eq!(events[2].0, op_status);
+    assert_eq!(events[2].1, Some(true));
+
+    let inc_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(incident_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(inc_state, resolved_state);
+    Ok(())
+}
