@@ -1,8 +1,21 @@
 //! ClickHouse table-health collection over HTTP (`ClickHouseHttpApi.ts` + `ClickHouseCatalog`).
 
-use super::egress::resolve_and_pin_host;
+use super::egress::{
+    execute_checks_and_freshness_with_restarts, resolve_and_pin_host, CheckQueryRunner,
+};
 use super::*;
+use async_trait::async_trait;
+use http::Method;
+use ou_data_source_reader::http::{
+    busy_of_exchange, classify_clickhouse_answer, read_clickhouse_exception, read_error_code,
+    DataCheckRestarts, DataSourceHttpRetry, EngineError,
+};
 use ou_http_kit::{pinned_client, read_answer, PinnedRequestError, SsrfPolicy};
+use ou_security_connectors::transport::{
+    ConnectorTransport, HttpBody, HttpRequest, HttpResponse, TransportError,
+};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 // ============================================================================
 // ClickHouse over HTTP (`ClickHouseHttpApi.ts` + `ClickHouseCatalog`)
@@ -285,9 +298,62 @@ pub(super) fn with_json_format(statement: &str) -> String {
     format!("{trimmed}\nFORMAT JSON")
 }
 
-pub(super) struct ClickHouseHttpClient {
-    connection: ClickHouseConnection,
+#[derive(Debug)]
+struct PinnedClickHouseTransport {
     http: Client,
+}
+
+#[async_trait]
+impl ConnectorTransport for PinnedClickHouseTransport {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        let mut builder = self.http.request(request.method, &request.url);
+        for (name, value) in &request.headers {
+            builder = builder.header(name, value);
+        }
+        if let Some(body) = request.body {
+            match body {
+                HttpBody::Text(text) => builder = builder.body(text),
+                HttpBody::Form(fields) => {
+                    let encoded = url::form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs(fields)
+                        .finish();
+                    builder = builder
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .body(encoded);
+                }
+            }
+        }
+        let resp = builder
+            .timeout(request.timeout)
+            .send()
+            .await
+            .map_err(|err| TransportError::new(err.to_string()))?;
+        let status = resp.status().as_u16();
+        let mut headers = BTreeMap::new();
+        for (name, value) in resp.headers() {
+            if let Ok(val) = value.to_str() {
+                headers.insert(name.as_str().to_ascii_lowercase(), val.to_string());
+            }
+        }
+        let body_text = match read_answer(resp, MAX_ANSWER_MB * 1024 * 1024).await {
+            Ok(body) => String::from_utf8_lossy(&body).into_owned(),
+            Err(PinnedRequestError::TooLarge { .. }) => {
+                return Err(TransportError::new(format!(
+                    "answer was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read."
+                )));
+            }
+            Err(error @ PinnedRequestError::TooManyValues { .. }) => {
+                return Err(TransportError::new(error.to_string()));
+            }
+            Err(_) => String::new(),
+        };
+        Ok(HttpResponse::new(status, body_text, headers))
+    }
+}
+
+struct ClickHouseHttpClient {
+    connection: ClickHouseConnection,
+    retry: DataSourceHttpRetry,
     sends_settings: bool,
 }
 
@@ -309,11 +375,18 @@ impl ClickHouseHttpClient {
         let http = pinned_client(builder, &address, pinned_ips)
             .build()
             .map_err(|e| e.to_string())?;
+        let transport: Arc<dyn ConnectorTransport> = Arc::new(PinnedClickHouseTransport { http });
         Ok(Self {
             connection,
-            http,
+            retry: DataSourceHttpRetry::new(transport, classify_clickhouse_answer, "ClickHouse"),
             sends_settings: true,
         })
+    }
+
+    #[cfg(test)]
+    fn without_sleep(mut self) -> Self {
+        self.retry = self.retry.without_sleep();
+        self
     }
 
     fn url(&self, params: &[String]) -> Result<Url, String> {
@@ -352,7 +425,7 @@ impl ClickHouseHttpClient {
         statement: &str,
         params: &[String],
         operation: &str,
-    ) -> Result<Vec<Row>, String> {
+    ) -> Result<Vec<Row>, EngineError> {
         let body_text = with_json_format(statement);
         let auth = format!(
             "Basic {}",
@@ -361,92 +434,84 @@ impl ClickHouseHttpClient {
                 self.connection.user, self.connection.password
             ))
         );
+        let timeout = Duration::from_secs(CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS + 15);
 
         let mut readonly_fallback_tried = false;
-        let mut attempt = 0u32;
         loop {
-            let url = self.url(params)?;
-            let resp = match self
-                .http
-                .post(url)
-                .header(reqwest::header::AUTHORIZATION, &auth)
-                .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                .body(body_text.clone())
-                .send()
-                .await
-            {
-                Ok(r) => r,
-                Err(err) => {
-                    if attempt < 2 {
-                        attempt += 1;
-                        tokio::time::sleep(Duration::from_millis(250 * u64::from(attempt))).await;
-                        continue;
+            let url = self.url(params).map_err(EngineError::plain)?.to_string();
+            let auth_clone = auth.clone();
+            let body_clone = body_text.clone();
+            let exchange = self
+                .retry
+                .exchange(true, true, move |_attempt| {
+                    let url = url.clone();
+                    let auth = auth_clone.clone();
+                    let body = body_clone.clone();
+                    async move {
+                        let mut req = HttpRequest::new(Method::POST, url, timeout)
+                            .header("Authorization", auth)
+                            .header("Content-Type", "text/plain; charset=utf-8");
+                        req.body = Some(HttpBody::Text(body));
+                        Ok(req)
                     }
-                    return Err(format!(
-                        "ClickHouse could not be reached while {operation}: {err}"
-                    ));
-                }
-            };
-
-            let status = resp.status();
-            let exc_code = resp
-                .headers()
-                .get("x-clickhouse-exception-code")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.trim().parse::<u32>().ok());
-            let resp_text = match read_answer(resp, MAX_ANSWER_MB * 1024 * 1024).await {
-                Ok(body) => String::from_utf8_lossy(&body).into_owned(),
-                Err(PinnedRequestError::TooLarge { .. }) => {
-                    return Err(format!(
-                        "ClickHouse's answer while {operation} was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read."
+                })
+                .await
+                .map_err(|err| {
+                    EngineError::network(format!(
+                        "ClickHouse could not be reached while {operation}: {}",
+                        err.message
                     ))
-                }
-                Err(error @ PinnedRequestError::TooManyValues { .. }) => {
-                    return Err(error.to_string())
-                }
-                Err(_) => String::new(),
-            };
+                })?;
 
-            if status.is_redirection() {
-                return Err(format!(
+            let resp = &exchange.response;
+            if (300..400).contains(&resp.status) {
+                return Err(EngineError::plain(format!(
                     "ClickHouse returned HTTP {} redirect while {operation}; redirects are not followed.",
-                    status.as_u16()
-                ));
+                    resp.status
+                )));
             }
 
-            if status.is_client_error() || status.is_server_error() {
+            if resp.status >= 400 {
                 if self.sends_settings
                     && !readonly_fallback_tried
-                    && (resp_text.contains("(READONLY)")
-                        || resp_text.to_ascii_lowercase().contains("in readonly mode"))
+                    && (resp.body_text.contains("(READONLY)")
+                        || resp
+                            .body_text
+                            .to_ascii_lowercase()
+                            .contains("in readonly mode"))
                 {
                     self.sends_settings = false;
                     readonly_fallback_tried = true;
                     continue;
                 }
 
-                let is_retryable = matches!(exc_code, Some(202 | 210))
-                    || status.as_u16() == 503
-                    || (exc_code.is_none() && matches!(status.as_u16(), 429 | 502 | 504));
-                if is_retryable && attempt < 2 {
-                    attempt += 1;
-                    tokio::time::sleep(Duration::from_millis(500 * u64::from(attempt))).await;
-                    continue;
-                }
-
-                let first_line = resp_text.lines().next().unwrap_or_default().trim();
-                return Err(format!(
+                let exception = read_clickhouse_exception(resp);
+                let error_code = read_error_code(
+                    exception
+                        .name
+                        .as_ref()
+                        .map(|n| Value::String(n.clone()))
+                        .or_else(|| exception.code.map(|c| Value::String(c.to_string())))
+                        .as_ref(),
+                );
+                let first_line = resp.body_text.lines().next().unwrap_or_default().trim();
+                let message = format!(
                     "ClickHouse returned HTTP {} while {operation}: {first_line}",
-                    status.as_u16()
-                ));
+                    resp.status
+                );
+                let busy = busy_of_exchange(&exchange, error_code, Utc::now().timestamp_millis());
+                return Err(match busy {
+                    Some(busy) => EngineError::busy(message, busy),
+                    None => EngineError::plain(message),
+                });
             }
 
-            let json_body: Value = serde_json::from_str(&resp_text)
-                .map_err(|_| "ClickHouse did not answer with valid JSON.".to_string())?;
+            let json_body: Value = serde_json::from_str(&resp.body_text)
+                .map_err(|_| EngineError::plain("ClickHouse did not answer with valid JSON."))?;
             let data = json_body
                 .get("data")
                 .and_then(Value::as_array)
-                .ok_or_else(|| "ClickHouse did not answer with rows.".to_string())?;
+                .ok_or_else(|| EngineError::plain("ClickHouse did not answer with rows."))?;
 
             let rows = data
                 .iter()
@@ -462,6 +527,18 @@ impl ClickHouseHttpClient {
                 .collect();
             return Ok(rows);
         }
+    }
+}
+
+#[async_trait]
+impl CheckQueryRunner for ClickHouseHttpClient {
+    async fn run_check_query(
+        &mut self,
+        sql: &str,
+        params: &[String],
+        _max_bytes_scanned: Option<u64>,
+    ) -> Result<Vec<Row>, EngineError> {
+        self.query(sql, params, "running a check").await
     }
 }
 
@@ -514,9 +591,14 @@ pub(super) async fn collect_clickhouse(
     let connection = read_clickhouse_connection(connection_string)?;
     let database = connection.database.clone();
     let mut api = ClickHouseHttpClient::new(connection, trusted_cas, policy).await?;
+    #[cfg(test)]
+    {
+        api = api.without_sleep();
+    }
 
     api.query("SELECT 1 AS reachable", &[], "checking the connection")
-        .await?;
+        .await
+        .map_err(EngineError::into_message)?;
 
     let collected_at = Utc::now();
     let mut warnings = Vec::new();
@@ -580,10 +662,11 @@ pub(super) async fn collect_clickhouse(
                     &filter_params,
                     "listing the tables (system.tables)",
                 )
-                .await?;
+                .await
+                .map_err(EngineError::into_message)?;
             warnings.push(format!(
                 "Inserts are seen by a table's rows alone (system.parts could not be read): {}",
-                utf16_prefix(&error, 200),
+                utf16_prefix(&error.message, 200),
             ));
             r
         }
@@ -652,7 +735,7 @@ pub(super) async fn collect_clickhouse(
             Err(error) => {
                 warnings.push(format!(
                     "When each table was last read was left out (system.query_log could not be read): {}",
-                    utf16_prefix(&error, 200),
+                    utf16_prefix(&error.message, 200),
                 ));
             }
         }
@@ -734,7 +817,7 @@ pub(super) async fn collect_clickhouse(
         Err(error) => {
             warnings.push(format!(
                 "Columns were left out (system.columns could not be read): {}",
-                utf16_prefix(&error, 200),
+                utf16_prefix(&error.message, 200),
             ));
             Vec::new()
         }
@@ -742,8 +825,13 @@ pub(super) async fn collect_clickhouse(
 
     let (dep_sql, dep_params) = db_filter("database");
     let lineage = read_clickhouse_lineage(&mut api, &dep_sql, &dep_params).await;
+    #[cfg(test)]
+    let restarts = DataCheckRestarts::new().without_sleep();
+    #[cfg(not(test))]
+    let restarts = DataCheckRestarts::new();
     let (extra_warnings, reported_checks, freshness_ages) =
-        run_clickhouse_checks_and_freshness(&mut api, work, secrets, collected_at).await;
+        execute_checks_and_freshness_with_restarts(work, secrets, collected_at, &mut api, restarts)
+            .await;
 
     let catalog = CatalogRead {
         tables,
@@ -828,106 +916,15 @@ async fn read_clickhouse_lineage(
     }
 }
 
-async fn run_clickhouse_checks_and_freshness(
-    api: &mut ClickHouseHttpClient,
-    work: &DataObservabilityProbeStoreWork,
-    secrets: &[String],
-    collected_at: DateTime<Utc>,
-) -> (
-    Vec<String>,
-    Option<Vec<DataCheckRunResult>>,
-    HashMap<String, Option<u64>>,
-) {
-    let mut extra_warnings = Vec::new();
-    let mut check_results = Vec::new();
-    for check in &work.checks {
-        match api
-            .query(&check.sql, &check.params, "running a check")
-            .await
-        {
-            Ok(rows) => {
-                let values: Vec<DataCheckSegmentValue> =
-                    read_check_rows(&check.check_type, check.is_segmented, &rows)
-                        .into_iter()
-                        .map(Into::into)
-                        .collect();
-                let failing_rows = match &check.sample {
-                    None => None,
-                    Some(sample) => {
-                        if values.iter().any(|v| v.value > 0.0) {
-                            match api
-                                .query(&sample.sql, &sample.params, "reading failing rows")
-                                .await
-                            {
-                                Ok(sample_rows) => {
-                                    Some(mask_failing_rows(&sample_rows, &sample.masked_columns))
-                                }
-                                Err(_) => None,
-                            }
-                        } else {
-                            Some(Vec::new())
-                        }
-                    }
-                };
-                check_results.push(DataCheckRunResult {
-                    check_id: check.check_id.clone(),
-                    values,
-                    error: None,
-                    failing_rows,
-                    restarted_after: None,
-                });
-            }
-            Err(error) => {
-                check_results.push(DataCheckRunResult {
-                    check_id: check.check_id.clone(),
-                    values: Vec::new(),
-                    error: Some(
-                        utf16_prefix(
-                            &sanitize_error_message(&error, secrets),
-                            MAX_CHECK_ERROR_LENGTH,
-                        )
-                        .to_string(),
-                    ),
-                    failing_rows: None,
-                    restarted_after: None,
-                });
-            }
-        }
-    }
-
-    let mut freshness_ages = HashMap::new();
-    for read in &work.freshness_reads {
-        let Some(sql) = read.sql.as_deref() else {
-            freshness_ages.insert(read.table_key.clone(), None);
-            continue;
-        };
-        match api
-            .query(sql, &read.params, "reading a freshness column")
-            .await
-        {
-            Ok(rows) => {
-                let age = rows
-                    .first()
-                    .and_then(|row| read_freshness_age(row.get("value"), collected_at));
-                freshness_ages.insert(read.table_key.clone(), age);
-            }
-            Err(error) => {
-                extra_warnings.push(format!(
-                    "The freshness column of {} could not be read: {}",
-                    read.table_key,
-                    utf16_prefix(&error, 200),
-                ));
-            }
-        }
-    }
-
-    let reported_checks = (!work.checks.is_empty()).then_some(check_results);
-    (extra_warnings, reported_checks, freshness_ages)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::TcpListener;
 
     #[tokio::test]
@@ -946,15 +943,108 @@ mod tests {
             &default_data_observability_ssrf_policy(),
         )
         .await
-        .map_err(|e| format!("client init failed: {e}"))?;
+        .map_err(|e| format!("client init failed: {e}"))?
+        .without_sleep();
 
         let err = client
             .query("SELECT 1", &[], "running health check")
             .await
             .err()
             .ok_or("expected unreachable error")?;
-        assert!(err.contains("ClickHouse could not be reached"));
-        assert!(err.contains("running health check"));
+        assert!(err.message.contains("ClickHouse could not be reached"));
+        assert!(err.message.contains("running health check"));
+        assert!(err.busy.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clickhouse_check_restarts_once_after_exhausted_busy_retries_and_reports_restarted_after(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/",
+            post(move || {
+                let hits = Arc::clone(&hits_clone);
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    // First 3 tries exhaust DataSourceHttpRetry (HTTP 503); 4th try is the
+                    // DataCheckRestarts restart and succeeds.
+                    if n <= 3 {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "Code: 202. DB::Exception: Too many simultaneous queries (TOO_MANY_SIMULTANEOUS_QUERIES)",
+                        )
+                            .into_response()
+                    } else {
+                        (StatusCode::OK, Json(json!({ "data": [{ "value": 7 }] }))).into_response()
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let connection =
+            read_clickhouse_connection(&format!("http://default:secret@{addr}/default"))
+                .map_err(|e| format!("parse conn: {e}"))?;
+        let mut client = ClickHouseHttpClient::new(
+            connection,
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+        )
+        .await
+        .map_err(|e| format!("init: {e}"))?
+        .without_sleep();
+
+        let work = DataObservabilityProbeStoreWork {
+            data_store_id: "store-ch".to_string(),
+            engine: Some("clickhouse".to_string()),
+            probe_connection_variable: "CH_CONN".to_string(),
+            max_tables: 100,
+            max_columns: 1000,
+            exclusions: Vec::new(),
+            checks: vec![PlannedDataCheck {
+                check_id: "chk-ch-1".to_string(),
+                check_type: "null_rate".to_string(),
+                is_segmented: false,
+                sql: "SELECT 7 AS value".to_string(),
+                params: Vec::new(),
+                sample: None,
+                limits: None,
+            }],
+            freshness_reads: Vec::new(),
+            wait_when_busy: false,
+            query_history_lookback_in_seconds: 0,
+            watched_tables: Vec::new(),
+            skipped_tables: None,
+        };
+
+        let (_, results, _) = execute_checks_and_freshness_with_restarts(
+            &work,
+            &["secret".to_string()],
+            Utc::now(),
+            &mut client,
+            DataCheckRestarts::new().without_sleep(),
+        )
+        .await;
+        let checks = results.ok_or("expected check results")?;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].error, None);
+        assert_eq!(checks[0].values.len(), 1);
+        assert_eq!(checks[0].values[0].value, 7.0);
+        assert!(
+            checks[0]
+                .restarted_after
+                .as_deref()
+                .is_some_and(|note| note.contains("HTTP 503")),
+            "expected restarted_after note, got {:?}",
+            checks[0].restarted_after
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
         Ok(())
     }
 }

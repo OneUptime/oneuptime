@@ -41,13 +41,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 const FINISHED_STATES: &[&str] = &["SUCCEEDED", "FAILED", "CANCELED", "CLOSED"];
 
-/// Transient statement failure codes Databricks says to retry.
-pub const DATABRICKS_BUSY_STATEMENT_CODES: &[&str] = &[
-    "TEMPORARILY_UNAVAILABLE",
-    "WORKSPACE_TEMPORARILY_UNAVAILABLE",
-    "SERVICE_UNDER_MAINTENANCE",
-    "ABORTED",
-];
+pub use crate::data_observability::engines::http::DATABRICKS_BUSY_STATEMENT_CODES;
 
 /// Parsed Databricks connection (`DatabricksConnection`).
 #[derive(Clone, PartialEq, Eq)]

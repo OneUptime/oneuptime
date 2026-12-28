@@ -39,8 +39,7 @@ use uuid::Uuid;
 
 const PROVIDER_TITLE: &str = "Amazon Athena";
 const GLUE_TITLE: &str = "AWS Glue";
-/// Error types Athena's error catalog calls "Query timed out": one would time out again.
-pub const ATHENA_TIMED_OUT_ERROR_TYPES: [i64; 2] = [206, 210];
+pub use crate::data_observability::engines::http::ATHENA_TIMED_OUT_ERROR_TYPES;
 const MAX_TABLE_PAGES: usize = 100;
 /// How long an Athena check query is followed before being stopped (4 minutes).
 pub const ATHENA_QUERY_DEADLINE_IN_MS: i64 = 4 * 60 * 1000;

@@ -1,153 +1,24 @@
-//! What the HTTP engines share beside `ou_data_source_reader::http`: check restarts and the signing
-//! of AWS requests (Node's `DataObservability/DataCheckRestart.ts` and
-//! `CloudConnection/Aws/AwsApi.ts` at `9d77202ce4e`).
+//! What the HTTP engines share beside `ou_data_source_reader::http`: signing of AWS requests
+//! (Node's `CloudConnection/Aws/AwsApi.ts` at `9d77202ce4e`).
 
-use crate::data_observability::js::clamp_utf16;
 use chrono::{DateTime, Utc};
 use ou_http_kit::aws_sigv4::{sign_aws_request, AwsSignInput};
 use ou_security_connectors::transport::{HttpBody, HttpRequest};
 use serde_json::Value;
-use std::future::Future;
 use std::time::Duration;
 
 pub use ou_data_source_reader::http::{
     as_sentence, aws_error_code_of, busy_of_exchange, classify_aws_answer,
-    classify_bigquery_answer, classify_databricks_answer, classify_snowflake_answer,
-    failed_answer_error, is_request_id, read_body_text, read_error_code, read_google_error,
-    read_request_id_header, redact_answer, retry_after_ms, rpc_error_detail, unreached_error,
-    DataSourceBusy, DataSourceHttpRetry, EngineError, EngineErrorInner, FailedAnswer,
-    HttpRetryExchange, HttpRetryVerdict,
+    classify_bigquery_answer, classify_clickhouse_answer, classify_databricks_answer,
+    classify_snowflake_answer, failed_answer_error, is_request_id, read_body_text,
+    read_clickhouse_exception, read_error_code, read_google_error, read_request_id_header,
+    redact_answer, retry_after_ms, rpc_error_detail, unreached_error, CheckRunError,
+    ClickHouseException, DataCheckRestarts, DataCheckRun, DataSourceBusy, DataSourceHttpRetry,
+    EngineError, EngineErrorInner, FailedAnswer, HttpRetryExchange, HttpRetryVerdict,
+    ATHENA_TIMED_OUT_ERROR_TYPES, BIGQUERY_BUSY_JOB_REASONS, DATABRICKS_BUSY_STATEMENT_CODES,
+    DATA_CHECK_RESTART_BUDGET_IN_MS, DATA_CHECK_RESTART_WAIT_IN_MS,
+    MAX_DATA_CHECK_RESTART_WAIT_IN_MS, MAX_RESTARTED_AFTER_LENGTH,
 };
-
-/// How long a check waits before it is started again (ms).
-pub const DATA_CHECK_RESTART_WAIT_IN_MS: u64 = 10_000;
-/// Longest wait a warehouse may ask for before a check restart (ms).
-pub const MAX_DATA_CHECK_RESTART_WAIT_IN_MS: u64 = 30_000;
-/// Most a collection waits in all to start checks again (ms).
-pub const DATA_CHECK_RESTART_BUDGET_IN_MS: u64 = 60_000;
-/// Most of the first try's failure a result keeps.
-pub const MAX_RESTARTED_AFTER_LENGTH: usize = 300;
-/// Result of one check run through [`DataCheckRestarts`].
-#[derive(Debug)]
-pub struct DataCheckRun<T> {
-    pub value: T,
-    pub restarted_after: Option<String>,
-}
-
-/// Failure after a check was restarted once and failed again.
-#[derive(Debug, Clone)]
-pub struct CheckRunError {
-    pub message: String,
-    pub restart_note: Option<String>,
-}
-
-impl CheckRunError {
-    /// Formats a check failure sanitized and capped at `max_length`, keeping any restart note whole.
-    pub fn describe(&self, sanitize: &dyn Fn(&str) -> String, max_length: usize) -> String {
-        let Some(note) = &self.restart_note else {
-            return clamp_utf16(&sanitize(&self.message), max_length).into_owned();
-        };
-        let room = max_length.saturating_sub(note.encode_utf16().count() + 1);
-        let sentence = as_sentence(&sanitize(&self.message));
-        let failure = clamp_utf16(&sentence, room);
-        format!("{} {note}", failure.trim()).trim().to_string()
-    }
-}
-
-/// Restarts a check once when its warehouse fails for a transient reason (`DataCheckRestarts`).
-#[derive(Debug, Default)]
-pub struct DataCheckRestarts {
-    waited_in_ms: u64,
-    is_warehouse_down: bool,
-    skip_sleep: bool,
-}
-
-impl DataCheckRestarts {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    #[cfg(test)]
-    pub fn without_sleep(mut self) -> Self {
-        self.skip_sleep = true;
-        self
-    }
-
-    /// Checks whether a failed attempt may be restarted once, sleeps if needed, and returns the
-    /// reserved wait duration in milliseconds (`None` if no restart is permitted).
-    pub async fn begin_restart(&mut self, first: &EngineError) -> Option<u64> {
-        let wait_ms = self.reserve_wait(first.busy.as_ref())?;
-        if !self.skip_sleep && wait_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
-        }
-        Some(wait_ms)
-    }
-
-    /// Formats the `restarted_after` note when the second attempt succeeded.
-    pub fn finish_restart_ok(first: &EngineError) -> String {
-        let words = first.reason_or_message().trim();
-        clamp_utf16(&as_sentence(words), MAX_RESTARTED_AFTER_LENGTH).into_owned()
-    }
-
-    /// Records a failed second attempt and builds a [`CheckRunError`].
-    pub fn finish_restart_err(&mut self, again: EngineError, wait_ms: u64) -> CheckRunError {
-        if again.busy.is_some() {
-            self.is_warehouse_down = true;
-        }
-        let secs = (wait_ms + 500) / 1000;
-        let note = format!(
-            "The check was started again {secs} seconds after its first try failed for a moment, and failed again."
-        );
-        CheckRunError {
-            message: again.into_message(),
-            restart_note: Some(note),
-        }
-    }
-
-    pub async fn run<T, F, Fut>(&mut self, mut read: F) -> Result<DataCheckRun<T>, CheckRunError>
-    where
-        F: FnMut() -> Fut,
-        Fut: Future<Output = Result<T, EngineError>>,
-    {
-        let first = match read().await {
-            Ok(value) => {
-                return Ok(DataCheckRun {
-                    value,
-                    restarted_after: None,
-                })
-            }
-            Err(err) => err,
-        };
-        let Some(wait_ms) = self.begin_restart(&first).await else {
-            return Err(CheckRunError {
-                message: first.into_message(),
-                restart_note: None,
-            });
-        };
-        match read().await {
-            Ok(value) => Ok(DataCheckRun {
-                value,
-                restarted_after: Some(Self::finish_restart_ok(&first)),
-            }),
-            Err(again) => Err(self.finish_restart_err(again, wait_ms)),
-        }
-    }
-
-    fn reserve_wait(&mut self, busy: Option<&DataSourceBusy>) -> Option<u64> {
-        let busy = busy?;
-        if self.is_warehouse_down {
-            return None;
-        }
-        let wait = DATA_CHECK_RESTART_WAIT_IN_MS.max(busy.wait_in_ms.unwrap_or(0));
-        if wait > MAX_DATA_CHECK_RESTART_WAIT_IN_MS
-            || self.waited_in_ms.saturating_add(wait) > DATA_CHECK_RESTART_BUDGET_IN_MS
-        {
-            return None;
-        }
-        self.waited_in_ms = self.waited_in_ms.saturating_add(wait);
-        Some(wait)
-    }
-}
 
 // ============================================================================
 // AWS SigV4 JSON & REST helpers (shared by Athena/Glue and S3)

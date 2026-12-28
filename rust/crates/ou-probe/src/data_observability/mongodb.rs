@@ -9,6 +9,7 @@ use ::mongodb::results::CollectionType;
 use ::mongodb::{Client as MongoClient, Collection, Database};
 use async_trait::async_trait;
 use futures::TryStreamExt;
+use ou_data_source_reader::http::EngineError;
 use ou_database_agent::check_types::MAX_SEGMENTS_PER_CHECK;
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::SsrfPolicy;
@@ -693,8 +694,10 @@ impl CheckQueryRunner for MongoCheckRunner<'_> {
         sql: &str,
         _params: &[String],
         _max_bytes_scanned: Option<u64>,
-    ) -> Result<Vec<Row>, String> {
-        run_mongo_check_query(self.client, self.default_db, sql).await
+    ) -> Result<Vec<Row>, EngineError> {
+        run_mongo_check_query(self.client, self.default_db, sql)
+            .await
+            .map_err(EngineError::plain)
     }
 }
 

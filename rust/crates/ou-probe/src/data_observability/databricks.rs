@@ -2,14 +2,17 @@
 //! (`DatabricksApi.ts` and `DatabricksCatalog` in `TableHealthCollector.ts`).
 
 use super::egress::{
-    execute_checks_and_freshness, json_map_to_row, read_count_json, stringify_json,
+    execute_checks_and_freshness_with_restarts, json_map_to_row, read_count_json, stringify_json,
     CheckQueryRunner, CollectCtx, GuardedHttpClient,
 };
 use super::*;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use http::Method;
-use ou_data_source_reader::http::{classify_databricks_answer, DataSourceHttpRetry};
+use ou_data_source_reader::http::{
+    busy_of_exchange, classify_databricks_answer, read_error_code, DataCheckRestarts,
+    DataSourceBusy, DataSourceHttpRetry, EngineError, DATABRICKS_BUSY_STATEMENT_CODES,
+};
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::SsrfPolicy;
 use ou_security_connectors::transport::{HttpBody, HttpRequest};
@@ -271,7 +274,7 @@ impl DatabricksApiClient {
         self
     }
 
-    async fn bearer_token(&mut self) -> Result<String, String> {
+    async fn bearer_token(&mut self) -> Result<String, EngineError> {
         if let Some(pat) = &self.connection.token {
             return Ok(pat.clone());
         }
@@ -302,23 +305,32 @@ impl DatabricksApiClient {
                 }
             })
             .await
-            .map_err(|e| format!("Databricks OAuth2 sign-in failed: {}", e.message))?;
-        let resp = exchange.response;
+            .map_err(|e| {
+                EngineError::network(format!("Databricks OAuth2 sign-in failed: {}", e.message))
+            })?;
+        let resp = &exchange.response;
         if resp.status >= 400 {
-            return Err(format!(
+            let message = format!(
                 "Databricks OAuth2 sign-in returned HTTP {}: {}",
                 resp.status,
                 utf16_prefix(&resp.body_text, 200)
-            ));
+            );
+            let busy = busy_of_exchange(&exchange, None, Utc::now().timestamp_millis());
+            return Err(match busy {
+                Some(busy) => EngineError::busy(message, busy),
+                None => EngineError::plain(message),
+            });
         }
         let parsed: Value = serde_json::from_str(&resp.body_text)
-            .map_err(|_| "Databricks OAuth2 did not return valid JSON.".to_string())?;
+            .map_err(|_| EngineError::plain("Databricks OAuth2 did not return valid JSON."))?;
         let tok = parsed
             .get("access_token")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|t| !t.is_empty())
-            .ok_or_else(|| "Databricks OAuth2 response contained no access_token.".to_string())?
+            .ok_or_else(|| {
+                EngineError::plain("Databricks OAuth2 response contained no access_token.")
+            })?
             .to_string();
         let expires_in = parsed
             .get("expires_in")
@@ -335,7 +347,7 @@ impl DatabricksApiClient {
         path: &str,
         body: Option<&Value>,
         operation: &str,
-    ) -> Result<Map<String, Value>, String> {
+    ) -> Result<Map<String, Value>, EngineError> {
         let token = self.bearer_token().await?;
         let url = format!("{}{path}", self.base_url);
         let payload = body.map(Value::to_string);
@@ -360,37 +372,43 @@ impl DatabricksApiClient {
             })
             .await
             .map_err(|e| {
-                format!(
+                EngineError::network(format!(
                     "Databricks could not be reached while {operation}: {}",
                     e.message
-                )
+                ))
             })?;
-        let resp = exchange.response;
+        let resp = &exchange.response;
         if (300..400).contains(&resp.status) {
-            return Err(format!(
+            return Err(EngineError::plain(format!(
                 "Databricks returned HTTP {} redirect while {operation}; redirects are not followed.",
                 resp.status
-            ));
+            )));
         }
         let parsed = serde_json::from_str::<Value>(&resp.body_text)
             .ok()
             .and_then(|v| v.as_object().cloned());
         if resp.status >= 400 {
+            let error_code = read_error_code(parsed.as_ref().and_then(|o| o.get("error_code")));
             let msg = parsed
                 .as_ref()
                 .and_then(|o| o.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or(&resp.body_text);
-            return Err(format!(
+            let message = format!(
                 "Databricks returned HTTP {} while {operation}: {msg}",
                 resp.status
-            ));
+            );
+            let busy = busy_of_exchange(&exchange, error_code, Utc::now().timestamp_millis());
+            return Err(match busy {
+                Some(busy) => EngineError::busy(message, busy),
+                None => EngineError::plain(message),
+            });
         }
+        let status = resp.status;
         parsed.ok_or_else(|| {
-            format!(
-                "Databricks returned non-JSON body (HTTP {}) while {operation}.",
-                resp.status
-            )
+            EngineError::plain(format!(
+                "Databricks returned non-JSON body (HTTP {status}) while {operation}."
+            ))
         })
     }
 
@@ -399,7 +417,7 @@ impl DatabricksApiClient {
         base_path: &str,
         array_key: &str,
         operation: &str,
-    ) -> Result<Vec<Map<String, Value>>, String> {
+    ) -> Result<Vec<Map<String, Value>>, EngineError> {
         let mut items = Vec::new();
         let mut next_token: Option<String> = None;
         let mut seen_tokens: HashSet<String> = HashSet::new();
@@ -440,13 +458,13 @@ impl DatabricksApiClient {
         statement: &str,
         params: &[String],
         operation: &str,
-    ) -> Result<Vec<Map<String, Value>>, String> {
+    ) -> Result<Vec<Map<String, Value>>, EngineError> {
         let warehouse_id = self
             .connection
             .warehouse_id
             .as_deref()
             .ok_or_else(|| {
-                "Databricks SQL checks require a warehouseId on the connection.".to_string()
+                EngineError::plain("Databricks SQL checks require a warehouseId on the connection.")
             })?
             .to_string();
         let mut payload = Map::new();
@@ -503,12 +521,34 @@ impl DatabricksApiClient {
                         .and_then(|e| e.get("message"))
                         .and_then(Value::as_str)
                         .unwrap_or("no reason given");
-                    return Err(format!("Databricks statement {state}: {msg}"));
+                    let message = format!("Databricks statement {state}: {msg}");
+                    let err_code = answer
+                        .get("status")
+                        .and_then(|s| s.get("error"))
+                        .and_then(|e| e.get("error_code"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_uppercase();
+                    if state == "FAILED"
+                        && DATABRICKS_BUSY_STATEMENT_CODES.contains(&err_code.as_str())
+                    {
+                        return Err(EngineError::busy(
+                            message,
+                            DataSourceBusy {
+                                code: Some(err_code),
+                                wait_in_ms: None,
+                            },
+                        ));
+                    }
+                    return Err(EngineError::plain(message));
                 }
                 break;
             }
             if stmt_id.is_empty() {
-                return Err("Databricks did not return a statement_id.".to_string());
+                return Err(EngineError::plain(
+                    "Databricks did not return a statement_id.",
+                ));
             }
             if started.elapsed() > self.statement_deadline {
                 let _ = self
@@ -519,7 +559,9 @@ impl DatabricksApiClient {
                         "cancelling statement",
                     )
                     .await;
-                return Err("Databricks statement did not finish in time.".to_string());
+                return Err(EngineError::plain(
+                    "Databricks statement did not finish in time.",
+                ));
             }
             if !self.poll_wait.is_zero() {
                 tokio::time::sleep(self.poll_wait).await;
@@ -571,7 +613,7 @@ impl CheckQueryRunner for DatabricksApiClient {
         sql: &str,
         params: &[String],
         _max_bytes_scanned: Option<u64>,
-    ) -> Result<Vec<Row>, String> {
+    ) -> Result<Vec<Row>, EngineError> {
         let rows = self.query_sql(sql, params, "running a check").await?;
         Ok(rows.iter().map(json_map_to_row).collect())
     }
@@ -638,7 +680,8 @@ async fn collect_databricks_at(
             "schemas",
             "listing Unity Catalog schemas",
         )
-        .await?;
+        .await
+        .map_err(EngineError::into_message)?;
 
     for schema_obj in schemas {
         let schema_name = stringify_json(schema_obj.get("name"), MAX_IDENTIFIER_LENGTH);
@@ -767,7 +810,7 @@ async fn collect_databricks_at(
             }
             Err(err) => warnings.push(format!(
                 "Tables of schema {schema_name} were left out: {}",
-                utf16_prefix(&err, 200)
+                utf16_prefix(&err.message, 200)
             )),
         }
     }
@@ -778,8 +821,14 @@ async fn collect_databricks_at(
         warnings: Vec::new(),
     });
 
+    let restarts = if poll_wait.is_zero() {
+        DataCheckRestarts::new().without_sleep()
+    } else {
+        DataCheckRestarts::new()
+    };
     let (extra_warnings, check_results, freshness_ages) =
-        execute_checks_and_freshness(work, secrets, collected_at, &mut api).await;
+        execute_checks_and_freshness_with_restarts(work, secrets, collected_at, &mut api, restarts)
+            .await;
 
     let catalog = CatalogRead {
         tables,
@@ -894,30 +943,31 @@ mod tests {
             .await
             .err()
             .ok_or("expected 403")?;
-        assert!(err_json.contains("HTTP 403"));
-        assert!(err_json.contains("Permission denied"));
+        assert!(err_json.message.contains("HTTP 403"));
+        assert!(err_json.message.contains("Permission denied"));
+        assert!(err_json.busy.is_none());
 
         let err_plain = client
             .send_api(Method::GET, "/plain-err", None, "listing schemas")
             .await
             .err()
             .ok_or("expected 502")?;
-        assert!(err_plain.contains("HTTP 502"));
-        assert!(err_plain.contains("gateway down"));
+        assert!(err_plain.message.contains("HTTP 502"));
+        assert!(err_plain.message.contains("gateway down"));
 
         let err_redir = client
             .send_api(Method::GET, "/redirect", None, "listing schemas")
             .await
             .err()
             .ok_or("expected 302")?;
-        assert!(err_redir.contains("redirect"));
+        assert!(err_redir.message.contains("redirect"));
 
         let err_non_json = client
             .send_api(Method::GET, "/not-json", None, "listing schemas")
             .await
             .err()
             .ok_or("expected non-json")?;
-        assert!(err_non_json.contains("non-JSON"));
+        assert!(err_non_json.message.contains("non-JSON"));
         Ok(())
     }
 
@@ -1013,8 +1063,9 @@ mod tests {
             .await
             .err()
             .ok_or("expected FAILED error")?;
-        assert!(fail_err.contains("FAILED"));
-        assert!(fail_err.contains("Syntax error"));
+        assert!(fail_err.message.contains("FAILED"));
+        assert!(fail_err.message.contains("Syntax error"));
+        assert!(fail_err.busy.is_none());
 
         client.statement_deadline = Duration::ZERO;
         let timeout_err = client
@@ -1022,7 +1073,8 @@ mod tests {
             .await
             .err()
             .ok_or("expected timeout error")?;
-        assert!(timeout_err.contains("did not finish in time"));
+        assert!(timeout_err.message.contains("did not finish in time"));
+        assert!(timeout_err.busy.is_none());
         assert_eq!(cancels.load(Ordering::SeqCst), 1);
         Ok(())
     }
@@ -1149,23 +1201,115 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("v"), Some(&json!("42")));
 
-        // Bare 503 without error_code may have accepted the statement -> NOT retried for POST.
+        // Bare 503 without error_code may have accepted the statement -> NOT retried for POST,
+        // but still marked busy so DataCheckRestarts can restart the check once.
         let bare_err = client
             .query_sql("SELECT BARE_503", &[], "testing bare 503")
             .await
             .err()
             .ok_or("expected bare 503 error")?;
-        assert!(bare_err.contains("HTTP 503"));
+        assert!(bare_err.message.contains("HTTP 503"));
+        assert!(bare_err.busy.is_some());
         assert_eq!(stmt_bare_503_hits.load(Ordering::SeqCst), 1);
 
-        // 429 RESOURCE_EXHAUSTED with no RetryInfo/Retry-After -> NOT retried.
+        // 429 RESOURCE_EXHAUSTED with no RetryInfo/Retry-After -> NOT retried and NOT busy.
         let quota_err = client
             .query_sql("SELECT QUOTA_429", &[], "testing hard 429")
             .await
             .err()
             .ok_or("expected 429 error")?;
-        assert!(quota_err.contains("HTTP 429"));
+        assert!(quota_err.message.contains("HTTP 429"));
+        assert!(quota_err.busy.is_none());
         assert_eq!(stmt_quota_429_hits.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn databricks_check_restarts_once_on_transient_statement_failure_and_reports_restarted_after(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/api/2.0/sql/statements",
+            post(move || {
+                let hits = Arc::clone(&hits_clone);
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        Json(json!({
+                            "statement_id": "stmt-busy-1",
+                            "status": {
+                                "state": "FAILED",
+                                "error": {
+                                    "error_code": "TEMPORARILY_UNAVAILABLE",
+                                    "message": "SQL warehouse restarting"
+                                }
+                            }
+                        }))
+                    } else {
+                        Json(json!({
+                            "statement_id": "stmt-ok-2",
+                            "status": { "state": "SUCCEEDED" },
+                            "manifest": { "schema": { "columns": [{ "name": "value" }] } },
+                            "result": { "data_array": [["3"]] }
+                        }))
+                    }
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let mut client = DatabricksApiClient::new(
+            test_connection(),
+            format!("http://{addr}"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        )
+        .without_sleep();
+
+        let work = DataObservabilityProbeStoreWork {
+            data_store_id: "store-dbx".to_string(),
+            engine: Some("databricks".to_string()),
+            probe_connection_variable: "DBX_CONN".to_string(),
+            max_tables: 100,
+            max_columns: 1000,
+            exclusions: Vec::new(),
+            checks: vec![PlannedDataCheck {
+                check_id: "chk-dbx-1".to_string(),
+                check_type: "null_rate".to_string(),
+                is_segmented: false,
+                sql: "SELECT 3 AS value".to_string(),
+                params: Vec::new(),
+                sample: None,
+                limits: None,
+            }],
+            freshness_reads: Vec::new(),
+            wait_when_busy: false,
+            query_history_lookback_in_seconds: 0,
+            watched_tables: Vec::new(),
+            skipped_tables: None,
+        };
+        let (_, results, _) = execute_checks_and_freshness_with_restarts(
+            &work,
+            &[],
+            Utc::now(),
+            &mut client,
+            DataCheckRestarts::new().without_sleep(),
+        )
+        .await;
+        let checks = results.ok_or("expected check results")?;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].error, None);
+        assert_eq!(checks[0].values[0].value, 3.0);
+        assert!(
+            checks[0]
+                .restarted_after
+                .as_deref()
+                .is_some_and(|note| note.contains("SQL warehouse restarting")),
+            "expected restarted_after note, got {:?}",
+            checks[0].restarted_after
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
         Ok(())
     }
 }
