@@ -15,7 +15,9 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use http_body_util::BodyExt;
 use ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
 use ou_base_api::{
-    AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
+    authenticate_request, AuthRequestInput, AuthResolver, InMemoryAuthResolver,
+    McpDelegationClaims, PgAuthResolver, PgAuthSettings, ProjectAuthState, UserSessionClaims,
+    HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
 use ou_billing::{
     BillingError, BillingProvider, BillingSettings, BillingSubscription, ChangePlanOutcome,
@@ -25,8 +27,8 @@ use ou_billing::{
     SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::redis_semaphore::Semaphore;
-use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
-use ou_crypto::encrypt as encrypt_secret_value;
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend, PubSubBackend};
+use ou_crypto::{encrypt as encrypt_secret_value, legacy_hash_bare};
 use ou_db_ch::testing::fresh_clickhouse;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
@@ -74,10 +76,18 @@ use ou_domain_core::{
     GitHubInstallationRepository, GitHubUserInstallation, InMemoryCoreStore, ProjectRecord,
     TeamMemberRecord, UserRecord,
 };
+use ou_model_hooks::api_key::API_KEY_CACHE_GENERATION_NAMESPACE;
+use ou_model_hooks::cache_generations::format_cache_key;
+use ou_model_hooks::deps::HookCache;
+use ou_model_hooks::resource_defaults::TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE;
 use ou_model_hooks::ScheduleRosterRefresherRelay;
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::slack::SlackClient;
 use ou_security::ManualClock;
+use ou_telemetry::ingestion_keys::{
+    BillingDisabled, IngestionKeyError, KeySecrets, PgIngestionKeys, ProjectAdmission,
+};
+use ou_telemetry::ttl_cache::ManualClock as TelemetryManualClock;
 use ou_testkit::or_skip;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -6100,5 +6110,341 @@ async fn project_hooks_create_checks_plan_gated_columns_against_new_project_plan
         Some(&json!(true))
     );
 
+    Ok(())
+}
+
+/// Deleting a project through `ProjectHooks` (soft delete and hard delete) must immediately:
+/// 1. Forget cached permissions for everyone in the project (Valkey marks + in-memory),
+/// 2. Announce `ProjectBlockChanged`, `SignInRulesChanged`, and `PermissionsChanged`,
+/// 3. Bump `API_KEY_CACHE_GENERATION_NAMESPACE` (`"all"`) so cached API keys are rejected right
+///    away even when `billing_enabled = false`,
+/// 4. Reject cached MCP delegation tokens for that project right away,
+/// 5. Snapshot and bump `TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE` for the project's
+///    telemetry ingestion keys (surviving PostgreSQL `ON DELETE CASCADE` on hard delete) and
+///    evict `ProjectAdmission`.
+#[tokio::test]
+async fn project_delete_invalidates_permissions_sign_in_rules_api_keys_and_ingestion_keys(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_table = find_table("Project").ok_or("Project table missing")?;
+    let shared_cache = Arc::new(LocalCacheBackend::new(256));
+    let hook_cache: Arc<dyn HookCache> = shared_cache.clone();
+    let cache_backend: Arc<dyn CacheBackend> = shared_cache.clone();
+    let pubsub_backend: Arc<dyn PubSubBackend> = shared_cache.clone();
+
+    let auth = Arc::new(
+        PgAuthResolver::with_signing_key(
+            pool.clone(),
+            PgAuthSettings {
+                encryption_secret: Some(ENC_SECRET.to_string()),
+                billing_enabled: false,
+                ..PgAuthSettings::default()
+            },
+            JWT_SECRET.to_string(),
+        )
+        .with_shared_cache(cache_backend.clone())
+        .with_announcements(pubsub_backend.clone()),
+    );
+    let recorded_changes = Arc::new(RecordingAccessAnnouncer::default());
+    let perm_relay = PermissionRefreshRelay::new();
+    assert!(perm_relay.relay_to(auth.clone()));
+    let access_relay = AccessChangeRelay::new();
+    assert!(access_relay.relay_to(recorded_changes.clone()));
+
+    // Wire a real ProjectHooks with HookCache + PermissionRefreshRelay + AccessChangeRelay.
+    let mut registry = PgHookRegistry::new();
+    registry.register(
+        "Project",
+        Arc::new(
+            ProjectHooks::with_billing_config(ProjectBillingConfig {
+                billing_enabled: false,
+                cache: Some(cache_backend.clone()),
+                pool: Some(pool.clone()),
+                ..ProjectBillingConfig::default()
+            })
+            .with_permissions(perm_relay)
+            .with_access_changes(access_relay)
+            .with_hook_cache(Some(hook_cache)),
+        ),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    // Seed Project A (for soft delete) with a User, Team, TeamMember, TeamPermission,
+    // ApiKey, and TelemetryIngestionKey.
+    let user_id = Uuid::new_v4();
+    let project_a = Uuid::new_v4();
+    let project_a_str = project_a.to_string();
+    let team_a = Uuid::new_v4();
+    let api_key_id = Uuid::new_v4();
+    let raw_api_key = Uuid::new_v4();
+    let hashed_api_key = legacy_hash_bare(&raw_api_key.to_string(), ENC_SECRET);
+    let ingest_key_a_id = Uuid::new_v4();
+    let raw_ingest_a = Uuid::new_v4().to_string();
+    let key_secrets = KeySecrets::new(ENC_SECRET, None);
+    let (enc_ingest_a, hash_ingest_a) = key_secrets.stored(&raw_ingest_a);
+
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+           VALUES ($1, 1, 'ProjDel Owner', 'projdel@example.com', 'projdel-owner')"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdByUserId", "isBlocked")
+           VALUES ($1, 1, 'Soft Delete Proj', 'soft-del-proj', $2, false)"#,
+    )
+    .bind(project_a)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Owners', 'owners-a')"#,
+    )
+    .bind(team_a)
+    .bind(project_a)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_a)
+    .bind(team_a)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "scope")
+           VALUES ($1, 1, $2, $3, 'ProjectOwner', false, 'All')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_a)
+    .bind(team_a)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "expiresAt", "apiKey", "isEnabled")
+           VALUES ($1, 1, $2, 'Active Key', 'active-key', NOW() + INTERVAL '30 days', $3, true)"#,
+    )
+    .bind(api_key_id)
+    .bind(project_a)
+    .bind(&hashed_api_key)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey" ("_id", "version", "projectId", "name", "secretKey", "secretKeyHash", "keyType", "isEnabled")
+           VALUES ($1, 1, $2, 'Ingest A', $3, $4, 'Server', true)"#,
+    )
+    .bind(ingest_key_a_id)
+    .bind(project_a)
+    .bind(&enc_ingest_a)
+    .bind(&hash_ingest_a)
+    .execute(&pool)
+    .await?;
+
+    let telemetry_clock = TelemetryManualClock::new();
+    let admission = Arc::new(ProjectAdmission::new(
+        pool.clone(),
+        Arc::new(BillingDisabled),
+        telemetry_clock.clone(),
+    ));
+    let ingestion_keys = PgIngestionKeys::new(
+        pool.clone(),
+        key_secrets.clone(),
+        Some(cache_backend.clone()),
+        Some(pubsub_backend.clone()),
+        admission.clone(),
+        telemetry_clock.clone(),
+    );
+
+    // Warm EVERY cache before deletion.
+    let mut api_key_headers = HeaderMap::new();
+    api_key_headers.insert("apikey", HeaderValue::from_str(&raw_api_key.to_string())?);
+    let api_props = authenticate_request(
+        auth.as_ref(),
+        &AuthRequestInput {
+            headers: api_key_headers.clone(),
+            ..AuthRequestInput::default()
+        },
+    )
+    .await?;
+    assert_eq!(api_props.tenant_id.as_deref(), Some(project_a_str.as_str()));
+    assert!(auth
+        .get_user_tenant_permissions(&user_id.to_string(), &project_a_str)
+        .await?
+        .is_some());
+    assert!(auth.get_project(&project_a_str).await?.is_some());
+    assert!(ingestion_keys.resolve(&raw_ingest_a).await?.is_some());
+    assert!(!admission.is_project_blocked(&project_a_str).await?);
+
+    // Soft-delete Project A through PgService + ProjectHooks.
+    let mut query_a = Map::new();
+    query_a.insert("_id".to_string(), json!(project_a_str));
+    service
+        .delete_by(
+            project_table,
+            DeleteBy::new(query_a, InteractionProps::root()),
+        )
+        .await?;
+
+    // Forward the recorded access changes to PgAuthResolver (as Valkey Pub/Sub does on peers).
+    let announced = recorded_changes.changes.lock().clone();
+    assert!(
+        announced.contains(&AccessChange::ProjectBlockChanged {
+            project_id: project_a_str.clone()
+        }),
+        "expected ProjectBlockChanged in {announced:?}"
+    );
+    assert!(
+        announced.contains(&AccessChange::SignInRulesChanged {
+            project_id: Some(project_a_str.clone())
+        }),
+        "expected SignInRulesChanged in {announced:?}"
+    );
+    assert!(
+        announced.contains(&AccessChange::PermissionsChanged {
+            user_id: None,
+            project_id: Some(project_a_str.clone())
+        }),
+        "expected PermissionsChanged in {announced:?}"
+    );
+    for change in &announced {
+        auth.announce(change.clone()).await;
+    }
+
+    // Cache generation tokens must be written for both API keys and telemetry ingestion keys.
+    let api_gen_key = format_cache_key(API_KEY_CACHE_GENERATION_NAMESPACE, "all");
+    assert!(
+        cache_backend.get(&api_gen_key).await?.is_some(),
+        "expected API_KEY_CACHE_GENERATION_NAMESPACE bump"
+    );
+    let ingest_gen_a = format_cache_key(
+        TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE,
+        &ingest_key_a_id.to_string().to_ascii_lowercase(),
+    );
+    assert!(
+        cache_backend.get(&ingest_gen_a).await?.is_some(),
+        "expected TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE bump on soft delete"
+    );
+
+    // Cached API key is rejected immediately (0s elapsed, billing_enabled = false).
+    let api_err = authenticate_request(
+        auth.as_ref(),
+        &AuthRequestInput {
+            headers: api_key_headers,
+            ..AuthRequestInput::default()
+        },
+    )
+    .await
+    .err()
+    .ok_or("soft-deleted project's API key must be rejected immediately")?;
+    assert_eq!(api_err.http_status(), 400);
+
+    // Cached project standing is evicted immediately -> MCP delegation also rejected immediately.
+    assert!(auth.get_project(&project_a_str).await?.is_none());
+    let mcp_resolver = InMemoryAuthResolver::new(JWT_SECRET);
+    mcp_resolver.set_user_tenant_permissions(
+        user_id.to_string(),
+        &project_a_str,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        vec![team_a.to_string()],
+    );
+    mcp_resolver.add_mcp_token(
+        "mcp-deleted-a",
+        McpDelegationClaims {
+            grant_id: Uuid::new_v4().to_string(),
+            client_id: "claude".into(),
+            client_name: "Claude".into(),
+            user_id: user_id.to_string(),
+            project_id: project_a_str.clone(),
+            can_write: true,
+        },
+    );
+    let mut mcp_headers = HeaderMap::new();
+    mcp_headers.insert(
+        HEADER_MCP_DELEGATION,
+        HeaderValue::from_static("mcp-deleted-a"),
+    );
+    let mcp_err = authenticate_request(
+        &mcp_resolver,
+        &AuthRequestInput {
+            headers: mcp_headers,
+            ..AuthRequestInput::default()
+        },
+    )
+    .await
+    .err()
+    .ok_or("deleted project's MCP delegation token must be rejected")?;
+    assert_eq!(mcp_err.http_status(), 401);
+
+    // Telemetry ingestion key and ProjectAdmission are evicted and rejected immediately (0s).
+    assert!(admission.is_project_blocked(&project_a_str).await?);
+    assert!(matches!(
+        admission.admit(&project_a_str).await,
+        Err(IngestionKeyError::ProjectBlocked(_))
+    ));
+    assert!(ingestion_keys.resolve(&raw_ingest_a).await?.is_none());
+
+    // Now test HARD DELETE of Project B: Postgres ON DELETE CASCADE removes TelemetryIngestionKey
+    // before on_hard_delete_success runs, so on_before_delete MUST have snapshotted the key ID.
+    let project_b = Uuid::new_v4();
+    let project_b_str = project_b.to_string();
+    let ingest_key_b_id = Uuid::new_v4();
+    let raw_ingest_b = Uuid::new_v4().to_string();
+    let (enc_ingest_b, hash_ingest_b) = key_secrets.stored(&raw_ingest_b);
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdByUserId", "isBlocked")
+           VALUES ($1, 1, 'Hard Delete Proj', 'hard-del-proj', $2, false)"#,
+    )
+    .bind(project_b)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey" ("_id", "version", "projectId", "name", "secretKey", "secretKeyHash", "keyType", "isEnabled")
+           VALUES ($1, 1, $2, 'Ingest B', $3, $4, 'Server', true)"#,
+    )
+    .bind(ingest_key_b_id)
+    .bind(project_b)
+    .bind(&enc_ingest_b)
+    .bind(&hash_ingest_b)
+    .execute(&pool)
+    .await?;
+
+    assert!(ingestion_keys.resolve(&raw_ingest_b).await?.is_some());
+    let mut query_b = Map::new();
+    query_b.insert("_id".to_string(), json!(project_b_str));
+    service
+        .hard_delete_by(
+            project_table,
+            DeleteBy::new(query_b, InteractionProps::root()),
+        )
+        .await?;
+
+    let ingest_gen_b = format_cache_key(
+        TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE,
+        &ingest_key_b_id.to_string().to_ascii_lowercase(),
+    );
+    assert!(
+        cache_backend.get(&ingest_gen_b).await?.is_some(),
+        "expected TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE bump after hard delete cascade"
+    );
+    assert!(ingestion_keys.resolve(&raw_ingest_b).await?.is_none());
+    assert!(admission.is_project_blocked(&project_b_str).await?);
     Ok(())
 }

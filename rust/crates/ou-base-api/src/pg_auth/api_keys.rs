@@ -347,11 +347,17 @@ impl PgAuthResolver {
         }
     }
 
-    /// A project's key: refused for a plan without API keys, else with its permissions, and
-    /// stamped as used. A blocked project's key is answered at once: the pipeline refuses it.
+    /// A project's key: refused when its project is missing/deleted or on a plan without API keys,
+    /// else returned with its permissions and stamped as used. A blocked project's key is answered
+    /// at once so the auth pipeline refuses it with `ProjectBlocked`.
     async fn resolve_project_key(&self, found: FoundApiKey) -> Result<ResolvedApiKey, DbError> {
-        let access = self.project_access(&found.project_id).await?;
-        let permissions = if access.as_ref().is_some_and(|access| access.is_blocked) {
+        let Some(access) = self.project_access(&found.project_id).await? else {
+            return Err(DbError::BadData(format!(
+                "Project {} is not on this server any more, so nothing was changed or charged.",
+                found.project_id
+            )));
+        };
+        let permissions = if access.is_blocked {
             UserTenantAccessPermission::default()
         } else {
             if self.settings.billing_enabled {

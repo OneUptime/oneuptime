@@ -312,10 +312,11 @@ async fn read_team_ids(
     project_id: &str,
 ) -> Result<Vec<String>, DbError> {
     let team_ids: Vec<Option<String>> = sqlx::query_scalar(
-        r#"SELECT "teamId"::text FROM "TeamMember"
-        WHERE "userId" = $1::uuid AND "projectId" = $2::uuid AND "hasAcceptedInvitation" = true
-            AND "deletedAt" IS NULL
-        ORDER BY "createdAt" DESC, "_id" ASC LIMIT $3"#,
+        r#"SELECT tm."teamId"::text FROM "TeamMember" tm
+        INNER JOIN "Team" t ON t."_id" = tm."teamId" AND t."deletedAt" IS NULL
+        WHERE tm."userId" = $1::uuid AND tm."projectId" = $2::uuid AND tm."hasAcceptedInvitation" = true
+            AND tm."deletedAt" IS NULL
+        ORDER BY tm."createdAt" DESC, tm."_id" ASC LIMIT $3"#,
     )
     .bind(user_id)
     .bind(project_id)
@@ -351,7 +352,7 @@ async fn read_tenant_permission(
                 WHERE tpl."teamPermissionId" = tp."_id" ORDER BY tpl."labelId"
             ) AS "labelIds"
         FROM "TeamPermission" tp
-        LEFT JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
+        INNER JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
         WHERE tp."teamId" = ANY($1::uuid[]) AND tp."projectId" = $2::uuid
             AND tp."deletedAt" IS NULL
         ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,
@@ -673,9 +674,10 @@ impl PgAuthResolver {
         self.take_mark_away(&person[0]).await?;
         let person = self.marks_for_new_sets(&person).await?;
         let memberships: Vec<(String, Option<String>)> = sqlx::query_as(
-            r#"SELECT "projectId"::text, "teamId"::text FROM "TeamMember"
-            WHERE "userId" = $1::uuid AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL
-            ORDER BY "createdAt" DESC, "_id" ASC"#,
+            r#"SELECT tm."projectId"::text, t."_id"::text FROM "TeamMember" tm
+            LEFT JOIN "Team" t ON t."_id" = tm."teamId" AND t."deletedAt" IS NULL
+            WHERE tm."userId" = $1::uuid AND tm."hasAcceptedInvitation" = true AND tm."deletedAt" IS NULL
+            ORDER BY tm."createdAt" DESC, tm."_id" ASC"#,
         )
         .bind(user_id)
         .fetch_all(&self.pool)
@@ -777,7 +779,7 @@ impl PgAuthResolver {
                     WHERE tpl."teamPermissionId" = tp."_id" ORDER BY tpl."labelId"
                 ) AS "labelIds"
             FROM "TeamPermission" tp
-            LEFT JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
+            INNER JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
             WHERE tp."teamId" = ANY($1::uuid[]) AND tp."projectId" = ANY($2::uuid[])
                 AND tp."deletedAt" IS NULL
             ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,

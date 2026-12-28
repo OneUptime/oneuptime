@@ -13,13 +13,17 @@ use super::pg_auth_node::{
 };
 use async_trait::async_trait;
 use http::HeaderMap;
+use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_base_api::{
-    announce_access_change, AccessChange, AuthResolver, PgAuthResolver, ProjectAuthState,
-    ResolvedApiKey, SsoCheckStatus, ACCESS_CHANGES_CHANNEL, PERMISSION_MARK_KEYS_START,
+    announce_access_change, AccessChange, AuthResolver, PgAuthResolver, PgAuthSettings,
+    ProjectAuthState, ResolvedApiKey, SsoCheckStatus, ACCESS_CHANGES_CHANNEL,
+    PERMISSION_MARK_KEYS_START,
 };
 use ou_cache::generations::CACHE_GENERATIONS_CHANNEL;
 use ou_cache::testing::each_server_cache;
-use ou_cache::{CacheBackend, CacheError, PubSubBackend, PubSubEvent, ServerCache};
+use ou_cache::{
+    CacheBackend, CacheError, LocalCacheBackend, PubSubBackend, PubSubEvent, ServerCache,
+};
 use ou_db_pg::DbError;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -922,5 +926,119 @@ async fn after_a_restore_every_server_asks_again() -> TestResult {
             listening.abort();
         }
     }
+    Ok(())
+}
+
+/// Self-hosted (`billing_enabled = false`) API key resolution must reject keys belonging to a
+/// soft-deleted project and must not stamp `lastUsedAt` on them.
+#[tokio::test]
+async fn deleted_project_api_key_is_rejected_without_billing() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let gone_key: Uuid = "5e000000-0000-4000-8000-00000000000b".parse()?;
+    let gone_key_id = "90000000-0000-4000-8000-00000000000b";
+    let gone_project = "b0000000-0000-4000-8000-000000000008";
+
+    let resolver = PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            billing_enabled: false,
+            ..settings()
+        },
+        SECRET.to_string(),
+    )
+    .with_clock(FixedClock::at(NOW_MS));
+
+    let err = resolver
+        .resolve_api_key(gone_key)
+        .await
+        .err()
+        .ok_or("deleted project API key must be refused when billing is disabled")?;
+    assert_eq!(err.http_status(), 400);
+    assert!(
+        err.to_string().contains(gone_project),
+        "unexpected error: {err}"
+    );
+    let last_used: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar(r#"SELECT "lastUsedAt" FROM "ApiKey" WHERE "_id" = $1::uuid"#)
+            .bind(gone_key_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        last_used.is_none(),
+        "refused deleted-project key must not be stamped as used"
+    );
+    Ok(())
+}
+
+/// A soft-deleted team must not confer team membership or `TeamPermission` rows, even if its
+/// `TeamMember` and `TeamPermission` rows still have `deletedAt IS NULL`.
+#[tokio::test]
+async fn soft_deleted_team_confers_no_permissions_or_membership() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let user_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let member_id = Uuid::new_v4();
+    let perm_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin", "isBlocked")
+           VALUES ($1, 1, 'Deleted Team User', 'deleted-team-user@example.com', 'deleted-team-user', false, false)"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "deletedAt")
+           VALUES ($1, 1, $2::uuid, 'Deleted Team', 'deleted-team', NOW())"#,
+    )
+    .bind(team_id)
+    .bind(ACME)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "deletedAt")
+           VALUES ($1, 1, $2::uuid, $3, $4, true, NULL)"#,
+    )
+    .bind(member_id)
+    .bind(ACME)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "scope", "deletedAt")
+           VALUES ($1, 1, $2::uuid, $3, 'ProjectOwner', false, 'All', NULL)"#,
+    )
+    .bind(perm_id)
+    .bind(ACME)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+
+    let uid = user_id.to_string();
+    let shared_cache = Arc::new(LocalCacheBackend::new(256));
+    let stale_key = format!("project-permissions-{uid}:{ACME}");
+    shared_cache
+        .set(&stale_key, "stale-tenant-set".to_string(), HOUR)
+        .await?;
+    let resolver = PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
+        .with_clock(FixedClock::at(NOW_MS))
+        .with_shared_cache(shared_cache.clone());
+    assert!(resolver.get_user_team_ids(&uid, ACME).await?.is_empty());
+
+    resolver.refresh_all_permissions(&uid).await?;
+    assert_eq!(
+        shared_cache.get(&stale_key).await?,
+        None,
+        "refresh_all_permissions must drop stale cached permissions when all teams are soft-deleted"
+    );
+    assert!(resolver
+        .get_user_tenant_permissions(&uid, ACME)
+        .await?
+        .is_none());
+
+    let props = props_of_person_in_project(&pool, &uid, ACME).await?;
+    assert!(props.user_team_ids.is_empty());
+    assert!(props.user_tenant_access_permission.is_empty());
     Ok(())
 }

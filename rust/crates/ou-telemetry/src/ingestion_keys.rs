@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::OnceCell;
@@ -82,21 +82,22 @@ const PROJECT_BLOCKED_SQL: &str =
 const MARK_USED_SQL: &str =
     r#"UPDATE "TelemetryIngestionKey" SET "lastUsedAt" = $1 WHERE _id = $2::uuid"#;
 
-/// Every column a key's policy is built from, and its secret.
+/// Every column a key's policy is built from, and its secret. Joined against `"Project"` so keys
+/// belonging to a soft-deleted project are no longer resolved.
 macro_rules! select_key {
     ($condition:literal) => {
         concat!(
-            r#"SELECT _id::text AS id, "projectId"::text AS project_id, "secretKey" AS secret_key, "keyType" AS key_type, "allowedOrigins" AS allowed_origins, "pinnedServiceName" AS pinned_service_name, "isEnabled" AS is_enabled, "expiresAt" AS expires_at, "requestsPerMinuteLimit" AS requests_per_minute_limit FROM "TelemetryIngestionKey" WHERE "deletedAt" IS NULL AND "#,
+            r#"SELECT k._id::text AS id, k."projectId"::text AS project_id, k."secretKey" AS secret_key, k."keyType" AS key_type, k."allowedOrigins" AS allowed_origins, k."pinnedServiceName" AS pinned_service_name, k."isEnabled" AS is_enabled, k."expiresAt" AS expires_at, k."requestsPerMinuteLimit" AS requests_per_minute_limit FROM "TelemetryIngestionKey" k INNER JOIN "Project" p ON p._id = k."projectId" AND p."deletedAt" IS NULL WHERE k."deletedAt" IS NULL AND "#,
             $condition,
             " LIMIT 1"
         )
     };
 }
 
-const BY_LOOKUP_HASH_SQL: &str = select_key!(r#""secretKeyHash" = $1"#);
+const BY_LOOKUP_HASH_SQL: &str = select_key!(r#"k."secretKeyHash" = $1"#);
 const BY_KEY_AS_WRITTEN_SQL: &str =
-    select_key!(r#""secretKey" = $1 AND "secretKey" NOT LIKE 'U2FsdGVkX1%'"#);
-const BY_ID_SQL: &str = select_key!("_id = $1::uuid");
+    select_key!(r#"k."secretKey" = $1 AND k."secretKey" NOT LIKE 'U2FsdGVkX1%'"#);
+const BY_ID_SQL: &str = select_key!("k._id = $1::uuid");
 
 /// Why a key, or its project, cannot be used now.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -248,15 +249,45 @@ impl PayAsYouGo for BillingDisabled {
     }
 }
 
+type BlockedProjectCache = Mutex<TtlCache<bool>>;
+
+/// Live [`ProjectAdmission`] blocked-project caches in this process so blocking or deleting a
+/// project evicts its cached admission decision immediately.
+static ADMISSIONS_OF_THIS_PROCESS: LazyLock<Mutex<Vec<Weak<BlockedProjectCache>>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Drops cached project-admission standing for `project_id` in every live [`ProjectAdmission`]
+/// instance of this process (called when a project is blocked, unblocked, or deleted).
+pub fn forget_project_admission(project_id: &str) {
+    let key = project_id.to_ascii_lowercase();
+    let caches: Vec<Arc<BlockedProjectCache>> = {
+        let mut live = ADMISSIONS_OF_THIS_PROCESS.lock();
+        let mut collected = Vec::new();
+        live.retain(|weak| {
+            if let Some(strong) = weak.upgrade() {
+                collected.push(strong);
+                true
+            } else {
+                false
+            }
+        });
+        collected
+    };
+    for cache in caches {
+        cache.lock().delete(&key);
+    }
+}
+
 /// The admission every key, device credential and cloud stream is held to
-/// on every use: a blocked project is refused (`ProjectService.isProjectBlocked`,
-/// kept a minute per project), then pay-as-you-go billing is asked.
+/// on every use: a blocked or missing/deleted project is refused
+/// (`ProjectService.isProjectBlocked`, kept a minute per project), then
+/// pay-as-you-go billing is asked.
 #[derive(Debug)]
 pub struct ProjectAdmission {
     pool: PgPool,
     pay_as_you_go: Arc<dyn PayAsYouGo>,
     clock: Arc<dyn CacheClock>,
-    blocked: Mutex<TtlCache<bool>>,
+    blocked: Arc<BlockedProjectCache>,
 }
 
 impl ProjectAdmission {
@@ -266,12 +297,22 @@ impl ProjectAdmission {
         pay_as_you_go: Arc<dyn PayAsYouGo>,
         clock: Arc<dyn CacheClock>,
     ) -> Self {
+        let blocked = Arc::new(Mutex::new(TtlCache::new(MAX_CACHED_LOOKUPS)));
+        let mut live = ADMISSIONS_OF_THIS_PROCESS.lock();
+        live.retain(|weak| weak.strong_count() > 0);
+        live.push(Arc::downgrade(&blocked));
+        drop(live);
         Self {
             pool,
             pay_as_you_go,
             clock,
-            blocked: Mutex::new(TtlCache::new(MAX_CACHED_LOOKUPS)),
+            blocked,
         }
+    }
+
+    /// Evicts any cached blocked/deleted standing for `project_id`.
+    pub fn forget_project(&self, project_id: &str) {
+        self.blocked.lock().delete(&project_id.to_ascii_lowercase());
     }
 
     /// `Ok` when `project_id` may send telemetry now.
@@ -284,21 +325,25 @@ impl ProjectAdmission {
         self.pay_as_you_go.require(project_id).await
     }
 
-    /// Whether a master admin blocked `project_id`; a project there is no row
-    /// of is not blocked.
+    /// Whether `project_id` is blocked or no longer present (deleted or invalid); fails closed so
+    /// a missing or soft-deleted project is never admitted.
     pub async fn is_project_blocked(&self, project_id: &str) -> Result<bool, IngestionKeyError> {
         let key = project_id.to_ascii_lowercase();
         if let Some(is_blocked) = self.blocked.lock().get(&key, self.clock.now()) {
             return Ok(is_blocked);
         }
         let is_blocked = match Uuid::parse_str(&key) {
-            Ok(id) => sqlx::query_scalar::<_, Option<bool>>(PROJECT_BLOCKED_SQL)
+            Ok(id) => match sqlx::query_scalar::<_, Option<bool>>(PROJECT_BLOCKED_SQL)
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?
-                .flatten()
-                .unwrap_or(false),
-            Err(_) => false,
+            {
+                // Only a live, unblocked project row is admitted; blocked, missing, or
+                // soft-deleted projects are refused.
+                Some(Some(true)) | None => true,
+                Some(Some(false) | None) => false,
+            },
+            Err(_) => true,
         };
         self.blocked.lock().set(
             &key,
